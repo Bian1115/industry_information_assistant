@@ -121,7 +121,6 @@ export function deepsearch(
      */
     allowed_domains?: string[]
     /** 假设机制开关；未传使用后端默认值，单次运行固定。 */
-    hypothesis_enabled?: boolean
     agent_compression?: Partial<Record<'ChiefArchitect' | 'DeepScout' | 'DataAnalyst' | 'LeadWriter' | 'CriticMaster', {
       enabled?: boolean
       reference_materials?: boolean
@@ -296,7 +295,6 @@ export interface ResearchRunState {
   quality_verdict: string
   /** 独立报告论断与引用核验审计；开关关闭时为 not_executed。 */
   citation_verification: Record<string, unknown>
-  hypothesis_enabled: boolean
   allowed_domains: string[]
   final_report: string
   outline: unknown[]

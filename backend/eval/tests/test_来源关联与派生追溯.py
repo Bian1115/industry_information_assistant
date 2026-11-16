@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 from service.deep_research_v2.evidence import (
     normalize_evidence_state, fact_views, build_evidence_view,
-    hypothesis_evidence_views, data_point_views,
+    data_point_views,
 )
 from service.deep_research_v2.quality_pipeline import (
     bind_verified_evidence,
@@ -31,14 +31,12 @@ NEWS_URL = "https://news.example.org/report"
 
 
 def state_fixture():
-    return {
+    state = {
         "raw_sources": [
             {"id": "s1", "url": URL, "title": "官方报告", "content": "期初100，期末121。", "source_type": "official"},
             {"id": "s2", "url": NEWS_URL, "title": "新闻", "content": "期末121。", "source_type": "news"},
         ],
         "facts": [{"id": "f1", "source_id": "s1", "content": "期初100。", "related_sections": ["sec_1"]}],
-        "hypotheses": [{"id": "h1", "content": "收入增长", "status": "partially_supported"}],
-        "hypothesis_evidence": [{"id": "r1", "fact_id": "f1", "hypothesis_id": "h1", "evidence_type": "supports", "evidence_quote": "期初100"}],
         "data_points": [
             {"id": "dp1", "source_id": "s1", "entity": "甲", "name": "期初", "value": 100, "year": 2022},
             {"id": "dp2", "source_id": "s2", "entity": "甲", "name": "期末", "value": 121, "year": 2024},
@@ -49,121 +47,21 @@ def state_fixture():
         "allowed_domains": ["example.gov.cn", "news.example.org"],
         "final_report": f"期初100（[官方报告]({URL})）。",
     }
-
-
-def legacy_fixture():
-    state = state_fixture()
-    source = state["raw_sources"][0]
-    source.update(snapshot_id="old_snapshot", source_url=URL, fetched_at="2026-09-09T12:00:00")
-    fact = state["facts"][0]
-    fact.pop("source_id")
-    fact.update(source_url=URL, source_name="官方报告", source_type="official", verified=True,
-                metadata={"source_id": "old_snapshot", "evidence_excerpt": "重复摘录", "snapshot_fetched_at": "时间"})
-    relation = state["hypothesis_evidence"][0]
-    relation.update(snapshot_id="old_snapshot", snapshot={"content_sha256": "旧哈希"}, source_url=URL)
-    state["hypotheses"][0]["evidence_for"] = [copy.deepcopy(relation)]
-    state["evidence_ledger"] = [{"claim_id": "f1", "excerpt": "旧账本", "source_url": URL}]
+    from service.web_document import index_document, sentence_records
+    from service.deep_research_v2.outline_evidence import merge_proposals
+    state['outline']=[{'id':'sec_1'}]; state['facts']=[]
+    for i,source in enumerate(state['raw_sources'],1):
+        source.update(index_document(source['content'],source['url']), extraction_status='completed')
+        merge_proposals(state,source,[{'content':source['content'],'sentence_ids':['s000001'],'related_sections':['sec_1']}],
+                        sentence_records(source),{'extracted_at':'test'})
+        state['facts'][-1]['id']=f'f{i}'
+        state['data_points'][i-1]['fact_id']=f'f{i}'
     return state
 
 
-class SourceReferenceTests(unittest.TestCase):
-    def test_legacy_migration_is_idempotent_and_preserves_only_canonical_provenance(self):
-        state = legacy_fixture()
-        normalize_evidence_state(state)
-        first = copy.deepcopy(state)
-        normalize_evidence_state(state)
-        self.assertEqual(state, first)
-        self.assertEqual(state["facts"][0]["source_id"], "s1")
-        for key in ("source_url", "source_name", "source_type", "verified", "snapshot_id"):
-            self.assertNotIn(key, state["facts"][0])
-        self.assertEqual(state["facts"][0]["metadata"], {})
-        self.assertEqual(state["raw_sources"][0]["fetched_at"], "2026-09-09T12:00:00")
-        self.assertEqual(state["raw_sources"][0]["content_sha256"], hashlib.sha256("期初100，期末121。".encode()).hexdigest())
-        for collection in (state["raw_sources"], state["hypothesis_evidence"], state["hypotheses"][0]["evidence_for"]):
-            for record in collection:
-                self.assertNotIn("snapshot_id", record)
-                self.assertNotIn("snapshot", record)
-                self.assertNotIn("source_url", record)
-        self.assertNotIn("evidence_ledger", state)
 
-    def test_views_are_read_only_and_reflect_changed_source_and_relationship(self):
-        state = state_fixture()
-        before = copy.deepcopy(state)
-        self.assertEqual(build_evidence_view(state)[0]["hypothesis_evidence_ids"], ["r1"])
-        self.assertEqual(hypothesis_evidence_views(state)[0]["source_url"], URL)
-        payload = json.loads(LeadWriter.__new__(LeadWriter)._format_hypothesis_ledger(state))
-        self.assertEqual(payload[0]["evidence"][0]["fact_id"], "f1")
-        self.assertNotIn("source_id", payload[0]["evidence"][0])
-        self.assertEqual(state, before)
-        state["raw_sources"][0]["title"] = "更新的标题"
-        self.assertEqual(fact_views(state)[0]["source_name"], "更新的标题")
-        self.assertNotIn("source_name", state["facts"][0])
 
-    def test_wrong_explicit_reference_does_not_fall_back_to_available_url(self):
-        for source_id in ("missing", "s2"):
-            with self.subTest(source_id=source_id):
-                state = state_fixture()
-                state["facts"][0].update(source_id=source_id, source_url=URL, reader_verified=True)
-                bind_verified_evidence(state)
-                self.assertEqual(state["facts"], [])
 
-    def test_ledger_excerpt_alone_cannot_authorize_evidence(self):
-        state = state_fixture()
-        state["raw_sources"] = []
-        state["facts"][0].update(reader_verified=True, source_url=URL)
-        state["evidence_ledger"] = [{"source_url": URL, "reader_verified": True, "excerpt": "期初100"}]
-        bind_verified_evidence(state)
-        self.assertEqual(state["facts"], [])
-        self.assertEqual(state["data_points"], [])
-        self.assertNotIn("evidence_ledger", state)
-
-    def test_report_gate_only_enforces_source_scope(self):
-        state = state_fixture()
-        self.assertTrue(evaluate_report_gate(state)["passed"])
-        # 同一来源范围内的其它链接不再被发布门禁拦截：
-        # 这条链路已不做引用核验，门禁只管非空与来源范围。
-        state["final_report"] = f"另见[新闻]({NEWS_URL})。"
-        self.assertTrue(evaluate_report_gate(state)["passed"])
-        state["final_report"] = "另见[范围外](https://outside.example/x)。"
-        self.assertFalse(evaluate_report_gate(state)["passed"])
-
-    def test_fingerprint_reads_whole_content_and_relation_and_ignores_legacy_ledger(self):
-        state = state_fixture()
-        state["raw_sources"][0]["content"] = "前文" * 2000 + "甲"
-        initial = evidence_fingerprint(state)
-        state["raw_sources"][0]["content"] = "前文" * 2000 + "乙"
-        self.assertNotEqual(initial, evidence_fingerprint(state))
-        changed = evidence_fingerprint(state)
-        state["hypothesis_evidence"][0]["evidence_type"] = "refutes"
-        self.assertNotEqual(changed, evidence_fingerprint(state))
-        current = evidence_fingerprint(state)
-        state["raw_sources"].reverse()
-        state["evidence_ledger"] = [{"excerpt": "不应使用"}]
-        self.assertEqual(current, evidence_fingerprint(state))
-
-    def test_graph_checkpoint_update_keeps_business_data_and_drops_runtime_fields(self):
-        from service.deep_research_v2.graph import pack_state
-
-        state = legacy_fixture()
-        state["messages"] = [{"type": "旧进度", "content": "旧检查点临时队列"}]
-        state["_run_id"] = "run-1"
-        state["_emit_event"] = lambda event: None
-        before = copy.deepcopy({k: v for k, v in state.items() if not k.startswith("_")})
-
-        saved = pack_state(state)["research"]
-
-        # 运行期字段不进检查点；业务数据原样保留，输入也不被改写。
-        self.assertEqual([k for k in saved if k.startswith("_")], [])
-        self.assertEqual(saved["facts"], before["facts"])
-        self.assertNotIn("messages", saved)
-        self.assertEqual(state["messages"], before["messages"])
-        self.assertEqual(state["_run_id"], "run-1")
-
-        # 旧账本字段在读取侧被迁移掉，来源关联仍指向原始记录。
-        normalize_evidence_state(saved)
-        self.assertEqual(saved["facts"][0]["source_id"], "s1")
-        self.assertNotIn("evidence_ledger", saved)
-        self.assertTrue(evaluate_report_gate(saved)["passed"])
 
 
 class DerivedProvenanceTests(unittest.TestCase):
@@ -181,9 +79,9 @@ class DerivedProvenanceTests(unittest.TestCase):
                 self.assertTrue(point["reader_verified"])
                 self.assertEqual(point["source_tier"], expected)
 
-    def test_missing_body_does_not_become_primary_because_arithmetic_passed(self):
+    def test_missing_fact_does_not_become_primary_because_arithmetic_passed(self):
         state = state_fixture()
-        state["raw_sources"][1]["content"] = ""
+        state["facts"] = state["facts"][:1]
         point = run_deterministic_analysis(state)["derived_points"][0]
         self.assertEqual(point["calculation_status"], "passed")
         self.assertFalse(point["reader_verified"])

@@ -86,10 +86,9 @@ class ChiefArchitect(BaseAgent):
 1. outline 围绕研究问题组织，每章说明要回答的问题、研究范围和检索方向，合并重复内容。
 2. 直接在大纲和章节 description 中落实用户问题。research_contract 仅保留用户明确提出的字数、语言和输出格式，未提出时返回空对象；不生成量化验收要求。
 3. 普通时间、数量、字数和格式要求直接落实。只有需要核实的框架定义才在检索计划中安排核验，不预先断言存在或不存在，也不要求输出权威状态和替代预案字段。
-4. hypotheses 只输出待验证假设的 id 和 content；状态和证据数组由程序初始化，没有必要的假设时输出空数组。
 
 ## 输出协议
-仅输出合法 JSON，顶层只允许 outline、research_contract、hypotheses 三个字段，不要代码围栏或解释：
+仅输出合法 JSON，顶层只允许 outline、research_contract 两个字段，不要代码围栏或解释：
 {{
   "outline": [
     {{
@@ -101,8 +100,7 @@ class ChiefArchitect(BaseAgent):
   ],
   "research_contract": {{
     "active_constraints": {{}}
-  }},
-  "hypotheses": [{{"id": "h_1", "content": "待验证的假设"}}]
+  }}
 }}
 
 仅在用户明确提出时保留 language、output_format 字符串和 active_constraints.max_body_chars（整数）；时间与地域要求直接落实到章节描述。
@@ -170,54 +168,6 @@ class ChiefArchitect(BaseAgent):
         self.temperature = max(0.0, min(2.0, float(temperature)))
         self.max_tokens = max(1000, int(max_tokens))
 
-    def _convert_flat_to_outline(self, flat_result: Dict) -> Dict:
-        """将扁平JSON格式转换为标准outline格式"""
-        outline = []
-        for i in range(1, self.complex_max_sections + 1):
-            title_key = f"sec_{i}_title"
-            desc_key = f"sec_{i}_desc"
-            query_key = f"sec_{i}_query"
-
-            if title_key not in flat_result:
-                break
-
-            section = {
-                "id": f"sec_{i}",
-                "title": flat_result.get(title_key, f"章节{i}"),
-                "description": flat_result.get(desc_key, ""),
-                "section_type": "mixed",
-                "requires_data": i <= 2,  # 前两章需要数据
-                "requires_chart": i <= 2,
-                "search_queries": [flat_result.get(query_key, flat_result.get(title_key, ""))]
-            }
-            outline.append(section)
-
-        # 处理研究问题
-        questions_str = flat_result.get("questions", "")
-        if isinstance(questions_str, str):
-            research_questions = [q.strip() for q in questions_str.split(";") if q.strip()]
-        else:
-            research_questions = []
-
-        # 处理研究假设（假设驱动研究）
-        hypotheses = []
-        for i in range(1, 6):  # 最多5个假设
-            h_key = f"hypothesis_{i}"
-            if h_key in flat_result and flat_result[h_key]:
-                hypotheses.append({
-                    "id": f"h_{i}",
-                    "content": flat_result[h_key],
-                    "status": "unverified",  # unverified, supported, refuted, mixed, uncertain, partially_supported
-                    "evidence_for": [],
-                    "evidence_against": [],
-                    "evidence_inconclusive": []
-                })
-
-        return {
-            "outline": outline,
-            "research_contract": {"critical_questions": research_questions},
-            "hypotheses": hypotheses
-        }
 
     def _compact_outline(self, outline: List[Dict]) -> List[Dict]:
         """将超长大纲压到工业上限，同时保留溢出章节的要求和检索词。"""
@@ -260,7 +210,7 @@ class ChiefArchitect(BaseAgent):
         return kept + [merged]
 
     @staticmethod
-    def _validate_planning_output(result: Any, hypothesis_enabled: bool = True) -> List[str]:
+    def _validate_planning_output(result: Any) -> List[str]:
         """只检查执行所需的基础结构，不生成或校验逐条要求响应。"""
         if not isinstance(result, dict):
             return ["规划必须是JSON对象"]
@@ -273,12 +223,6 @@ class ChiefArchitect(BaseAgent):
             issues.append("outline必须至少包含三个有标题的章节对象")
         if not isinstance(result.get("research_contract"), dict):
             issues.append("research_contract必须是对象")
-        hypotheses = result.get("hypotheses")
-        if hypothesis_enabled and (not isinstance(hypotheses, list) or any(
-            not isinstance(h, dict) or not str(h.get("content") or "").strip()
-            for h in hypotheses
-        )):
-            issues.append("hypotheses必须是包含假设content的对象数组，可为空")
         return issues
 
     async def process(self, state: ResearchState) -> ResearchState:
@@ -318,15 +262,7 @@ class ChiefArchitect(BaseAgent):
         })
 
         # 模型直接读取原话、课题与上下文；程序只校验基础输出结构。
-        from ..hypothesis_policy import hypotheses_enabled
-        enabled = hypotheses_enabled(state)
         template = self.PLANNING_PROMPT
-        if not enabled:
-            template = template.replace(
-                "4. hypotheses 只输出待验证假设的 id 和 content；状态和证据数组由程序初始化，没有必要的假设时输出空数组。\n", ""
-            ).replace("outline、research_contract、hypotheses 三个字段", "outline、research_contract 两个字段").replace(
-                ',\n  "hypotheses": [{{"id": "h_1", "content": "待验证的假设"}}]', ""
-            )
         base_prompt = template.format(
             query=state["query"],
             original_query=state.get("original_query", state["query"]),
@@ -359,11 +295,8 @@ class ChiefArchitect(BaseAgent):
 
             result = self.parse_json_response(response)
 
-            # 检查是否是扁平格式，需要转换
-            if isinstance(result, dict) and result.get("sec_1_title") and not result.get("outline"):
-                result = self._convert_flat_to_outline(result)
 
-            validation_issues = self._validate_planning_output(result, enabled)
+            validation_issues = self._validate_planning_output(result)
             if not validation_issues:
                 self.logger.info(f"Successfully parsed outline with {len(result['outline'])} sections")
                 break
@@ -378,8 +311,7 @@ class ChiefArchitect(BaseAgent):
                 prompt = (
                     f"{base_prompt}\n\n"
                     f"上一次输出存在以下问题：{issue_text}。请修正后重新输出完整 JSON；"
-                    + ("顶层仍只输出outline、research_contract、hypotheses，保留有效约束。"
-                       if enabled else "顶层仅输出outline、research_contract，保留有效约束。")
+                    + "顶层仅输出outline、research_contract，保留有效约束。"
                 )
 
         if validation_issues:
@@ -412,21 +344,6 @@ class ChiefArchitect(BaseAgent):
         # 更新状态
         # 兼容旧提示词或旧模型输出：三个证据分桶必须始终存在，避免
         # inconclusive 证据只能改变状态、却没有独立可审计的落盘位置。
-        normalized_hypotheses = []
-        raw_hypotheses = result.get("hypotheses", []) if enabled else []
-        if not isinstance(raw_hypotheses, list):
-            raw_hypotheses = []
-        for index, hypothesis in enumerate(raw_hypotheses[:5], 1):
-            if not isinstance(hypothesis, dict):
-                continue
-            item = dict(hypothesis)
-            item.setdefault("id", f"h_{index}")
-            item.update(status="unverified", evidence_for=[], evidence_against=[], evidence_inconclusive=[])
-            normalized_hypotheses.append(item)
-        state["hypotheses"] = normalized_hypotheses  # 假设驱动研究
-        if not enabled:
-            state["hypothesis_evidence"] = []
-            state["conclusion_evidence_map"] = []
         state["knowledge_graph"] = {"nodes": [], "edges": []}  # 知识图谱初始化
 
         # 处理大纲 - 确保每个章节都有必要字段

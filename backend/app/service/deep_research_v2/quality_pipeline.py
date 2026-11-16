@@ -64,12 +64,9 @@ def bind_verified_evidence(state: Dict[str, Any]) -> Dict[str, int]:
     normalize_evidence_state(state)
     facts = [fact for fact in state.get("facts", []) or [] if isinstance(fact, dict)]
     views = fact_views(state)
-    kept = []
-    for fact, view in zip(facts, views):
-        if view["reader_verified"]:
-            fact["reader_verified"] = True
-            kept.append(fact)
-    state["facts"] = kept
+    accepted={v["id"] for v in views if v["reader_verified"]}
+    kept=[f for f in facts if f["id"] in accepted]
+    state["facts"]=kept
     state["data_points"] = [point for point in data_point_views(state) if point["reader_verified"]]
     return {"facts_kept": len(kept), "facts_removed": len(facts) - len(kept),
             "evidence_entries": len(kept)}
@@ -139,19 +136,12 @@ def evidence_fingerprint(state: Mapping[str, Any]) -> str:
         source = resolve_source(fact, indexes) or {}
         facts.append((str(fact.get("id") or ""), str(fact.get("content") or ""),
                       str(fact.get("source_id") or ""), normalize_url(fact.get("source_url")),
-                      source.get("content_sha256", "") if source.get("evidence_document_ref") else
-                      hashlib.sha256(str(source.get("content") or "").encode()).hexdigest()))
-    fact_ids = {item[0] for item in facts}
-    relations = sorted((str(r.get("fact_id") or ""), str(r.get("hypothesis_id") or ""),
-                        str(r.get("evidence_type") or ""), str(r.get("evidence_quote") or ""))
-                       for r in state.get("hypothesis_evidence", []) or []
-                       if isinstance(r, dict) and str(r.get("fact_id") or "") in fact_ids)
+                      source.get("content_sha256", "")))
     import json
     documents = sorted((str(source.get("document_id") or source.get("id") or ""),
                         normalize_url(source.get("url") or source.get("source_url")),
-                        source.get("content_sha256", "") if source.get("evidence_document_ref") else
-                        hashlib.sha256(str(source.get("content") or "").encode()).hexdigest(),
+                        source.get("content_sha256", ""),
                         sorted(str(section) for section in source.get("related_sections") or []))
                        for source in state.get("raw_sources") or [] if isinstance(source, dict))
-    payload = json.dumps({"facts": sorted(facts), "relations": relations, "documents": documents}, ensure_ascii=False, sort_keys=True)
+    payload = json.dumps({"facts": sorted(facts),  "documents": documents}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()

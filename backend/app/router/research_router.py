@@ -78,9 +78,7 @@ class ResearchRequest(BaseModel):
     citation_verification: Optional[CitationVerificationOptions] = Field(
         default=None, description="引用核验；未传默认从最终报告独立提取论断，检查遗漏引用、预测与事实混淆及来源支持性，Scout关。默认仅审计；report_failure_action可选audit/delete/rewrite_once，改写后失败仅记录，不中断交付；运行期间固定"
     )
-    hypothesis_enabled: Optional[StrictBool] = Field(
-        default=None, description="假设机制开关；未传使用后端默认值，运行期间固定"
-    )
+
     agent_compression: Optional[Dict[str, AgentCompressionSettings]] = Field(
         default=None, description="按 Agent 独立设置历史引用化、外置与摘要；只覆盖显式传入字段，运行期间固定"
     )
@@ -235,8 +233,6 @@ async def stream_research(
         lease=run_lease,
         **({"citation_verification": request.citation_verification.model_dump()}
            if request.citation_verification is not None else {}),
-        **({"hypothesis_enabled": request.hypothesis_enabled}
-           if request.hypothesis_enabled is not None else {}),
         **({"agent_compression": {name: settings.model_dump(exclude_unset=True)
                                   for name, settings in request.agent_compression.items()}}
            if request.agent_compression is not None else {}),

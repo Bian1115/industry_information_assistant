@@ -7,14 +7,12 @@ import os
 from pydantic import BaseModel, ConfigDict, Field
 
 from .source_scope import url_in_scope
-from .hypothesis_policy import hypotheses_enabled
 
 ARTIFACT_FIELDS = (
     'outline', 'research_contract', 'facts', 'raw_sources', 'data_points',
-    'hypotheses', 'hypothesis_evidence', 'key_entities', 'research_questions',
+    'key_entities', 'research_questions',
     'draft_sections', 'section_claims', 'synthesis_claims', 'claims',
-    'final_report', 'references', 'insights', 'conclusion_evidence_map',
-    'evidence_space',
+    'final_report', 'references', 'insights',
 )
 
 
@@ -90,7 +88,12 @@ def parent_artifacts(snapshot, session_id):
         raise ValueError('父研究不属于当前会话或尚未完成')
     if not str(parent.get('final_report') or '').strip():
         raise ValueError('父研究没有可修订的报告')
+    from .state import GRAPH_VERSION
+    if parent.get('graph_version') == GRAPH_VERSION:
+        from .outline_evidence import validated_facts
+        validated_facts(parent)
     result = {key: deepcopy(parent.get(key)) for key in ARTIFACT_FIELDS if key in parent}
+    result['graph_version'] = parent.get('graph_version')
     result['query'] = parent.get('query', '')
     result['active_constraints'] = deepcopy(parent.get('active_constraints') or {})
     result['allowed_domains'] = deepcopy(parent.get('allowed_domains') or [])
@@ -103,48 +106,22 @@ def parent_artifacts(snapshot, session_id):
 
 
 def inherit_artifacts(state, parent, *, replan=False):
-    """继承来源引用和成果元数据，正文仍由会话RAG提供。"""
-    fields = ARTIFACT_FIELDS if not replan else ('facts', 'raw_sources', 'data_points', 'key_entities')
+    """从已授权父成果复制候选；新章节映射在Scout搜索前完成。"""
+    from .state import GRAPH_VERSION
+    if parent.get('graph_version') != GRAPH_VERSION:
+        if replan:
+            return  # 旧报告仅保留规划语境，绝不冒充证据。
+        raise ValueError('旧报告没有新协议证据，请选择重新研究')
+    fields = ARTIFACT_FIELDS if not replan else ('raw_sources',)
     for key in fields:
-        if key in parent:
-            state[key] = deepcopy(parent[key])
-    # 新运行收窄来源范围时，旧资料也必须符合当前范围。
-    sources = [s for s in state.get('raw_sources', [])
-               if url_in_scope(str(s.get('url') or s.get('source_url') or ''), state['allowed_domains'])]
-    source_ids = {s.get('id') for s in sources}
-    for source in sources:
-        if source.get('evidence_document_ref'):
-            # 入库与恢复依赖对账负责检查引用；此处不恢复或重算来源全文。
-            for key in ('content', 'full_content', 'sentence_index'):
-                source.pop(key, None)
-            continue
-        stored_hash = source.get('content_sha256')
-        content = str(source.get('content') or source.get('full_content') or '')
-        if source.get('document_version'):
-            from service.web_document import sentence_records
-            if not sentence_records(source):
-                raise ValueError('继承的来源正文编号或哈希不匹配')
-        elif stored_hash and hashlib.sha256(content.encode()).hexdigest() != stored_hash:
-            raise ValueError('继承的来源正文哈希不匹配')
-    state['raw_sources'] = sources
-    state['facts'] = [f for f in state.get('facts', []) if f.get('source_id') in source_ids]
-    fact_ids = {f.get('id') for f in state['facts']}
-    state['hypothesis_evidence'] = [e for e in state.get('hypothesis_evidence', []) if e.get('fact_id') in fact_ids]
-    if not hypotheses_enabled(state):
-        state['hypotheses'] = []
-        state['hypothesis_evidence'] = []
-        state['conclusion_evidence_map'] = []
-    # 派生数据需重新计算，防止依赖已被来源过滤掉的输入。
-    state['data_points'] = [p for p in state.get('data_points', [])
-                            if p.get('source_id') in source_ids and p.get('origin') != 'derived']
-    state['references'] = [r for r in state.get('references', [])
-                           if url_in_scope(str(r.get('url') or r.get('link') or ''), state['allowed_domains'])]
-    state['inherited_evidence_manifest'] = {
-        'parent_run_id': state.get('parent_run_id'), 'parent_report_hash': parent['report_hash'],
-        'sources': [{'id': s.get('id'), 'sha256': digest(s)} for s in sources],
-        'fact_ids': sorted(str(x) for x in fact_ids),
-    }
+        if key in parent: state[key]=deepcopy(parent[key])
+    sources=[s for s in state.get('raw_sources',[]) if url_in_scope(s.get('url',''),state['allowed_domains'])]
+    state['raw_sources']=sources
+    ids={s['id'] for s in sources}
+    candidates=[deepcopy(f) for f in parent.get('facts',[]) if f.get('source_id') in ids]
     if replan:
-        # 旧章节编号与新大纲尚未建立对应关系；禁止同名编号意外命中。
-        for fact in state['facts']:
-            fact['related_sections'] = []
+        state['facts']=[]
+        state['inherited_evidence_candidates']=candidates
+    else:
+        state['facts']=candidates
+    state['data_points']=[]

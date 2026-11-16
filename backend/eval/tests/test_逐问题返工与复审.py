@@ -43,7 +43,7 @@ def response(ident="问题收入", **overrides):
     row = {"issue_id": ident, "status": "addressed", "revised_quote": QUOTE,
            "change_description": "将99修为100，保留统计范围", "evidence_summary": "年报支持收入100亿元",
            "remaining_gaps": "无剩余缺口", "acceptance_check": "数字已修正，范围维持原文限定",
-           "evidence": [{"document_id": DOCUMENT, "sentence_ids": ["s000001"]}]}
+           "evidence": [{"evidence_ids": ["fact_001"]}]}
     row.update(overrides)
     return row
 
@@ -51,7 +51,6 @@ def response(ident="问题收入", **overrides):
 def work(*issues):
     state = make_state()
     state.update(iteration=1, phase="revising", critic_feedback=list(issues or [issue()]))
-    state["facts"] = []
     state["raw_sources"][0]["related_sections"] = ["sec_1"]
     state["draft_sections"] = {"sec_1": "公司收入99亿元。" + "原有分析。" * 100, "sec_2": "无需改动。" * 100}
     for section in state["outline"]:
@@ -131,7 +130,7 @@ class WriterIssueTests(unittest.IsolatedAsyncioTestCase):
         state = work(issue(section="全局"))
         state["draft_sections"]["sec_1"] = CONTENT
         state["section_claims"] = {"sec_1": [{"claim": QUOTE, "report_quote": QUOTE,
-            "evidence": [{"document_id": DOCUMENT, "sentence_ids": ["s000001"]}]}]}
+            "evidence": [{"evidence_ids": ["fact_001"]}]}]}
         row = response(evidence=[{"source_claim_ids": ["C1"]}], evidence_summary="首尾继承正文，不新增事实")
         result = synthesis([])
         result["issue_responses"] = [row]
@@ -144,8 +143,7 @@ class WriterIssueTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TraceValidationTests(unittest.TestCase):
-    packet = {"documents": [{"document_id": DOCUMENT, "source_url": URL,
-                             "original_sentences": [{"id": "s000001", "text": ORIGINAL}]}]}
+    packet = {"facts": make_state()["facts"]}
 
     def test_forged_quote_or_evidence_and_legacy_self_report_cannot_mark_addressed(self):
         cases = [
@@ -164,10 +162,10 @@ class TraceValidationTests(unittest.TestCase):
                 self.assertTrue(rows[0]["validation_errors"])
                 self.assertEqual(state["critic_feedback"][0]["issue_id"], "问题收入")
 
-    def test_rag_units_keep_program_resolved_excerpts_and_idempotent_records(self):
+    def test_inline_evidence_keeps_program_resolved_excerpts_and_idempotent_records(self):
         state = work()
-        packet = {"evidence_units": [{"id": "原文单元", "document_id": DOCUMENT, "text": ORIGINAL, "source_url": URL}]}
-        result = {"issue_responses": [response(evidence=[{"document_id": DOCUMENT, "evidence_unit_ids": ["原文单元"]}])]}
+        packet = {"facts": state["facts"]}
+        result = {"issue_responses": [response()]}
         for _ in range(2):
             record_writer_responses(state, "sec_1", CONTENT, result, packet)
         self.assertEqual(len(state["writer_revision_records"]), 1)

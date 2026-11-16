@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 
 
 def knowledge_retrieval_settings():
-    """普通检索与会话证据共用分页、RRF、精排及上下文预算配置。"""
-    from service.session_evidence_rag import SessionEvidenceSettings
-    return SessionEvidenceSettings.from_env()
+    """普通知识库的分页、RRF、精排及上下文预算配置。"""
+    from service.knowledge_retrieval_settings import KnowledgeRetrievalSettings
+    return KnowledgeRetrievalSettings.from_env()
 
 
 def kb_collection_name(kb_id: str, *, allow_benchmark: bool = True) -> str:
@@ -301,7 +301,7 @@ async def rerank_knowledge_candidates(question, documents, *, settings=None, cou
     """复用会话RAG精排组批；保留原始编号映射，并按上下文预算返回视图。"""
     if not documents:
         return []
-    from service.session_evidence_ranking import rerank_candidates, RerankBudgetError
+    from service.retrieval_ranking import rerank_candidates, RerankBudgetError
     from service.summary_temporary_retrieval import RetrievalAPI, TemporaryRetrievalSettings
     from service.qwen_token_counter import get_qwen_token_counter
     settings = settings or knowledge_retrieval_settings()

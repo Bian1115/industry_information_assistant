@@ -11,13 +11,8 @@ import json
 
 from .checkpointer import lease_transaction, shared_connection
 
-PROTOCOL = "research-storage-v1"
+PROTOCOL = "research-storage-v2-inline-evidence"
 _current = ContextVar("research_storage_coordinator", default=None)
-# 与SessionEvidenceStore._space相同：只有到期前的新消息能延长idle期限。
-# 对账只读计算，不以当前时间续期，也不在run锁内反向锁chat。
-_ALIVE = ("(CASE WHEN s.ttl_mode='idle' AND c.expires_at - interval '24 hours' < s.expires_at "
-          "THEN greatest(s.expires_at, c.expires_at - interval '24 hours' + s.ttl_seconds * interval '1 second') "
-          "ELSE s.expires_at END) > clock_timestamp() AND c.expires_at > clock_timestamp()")
 
 
 def digest(value):
@@ -60,17 +55,6 @@ def artifacts(value):
     return []
 
 
-def document_refs(research):
-    work = research
-    while work:
-        space = work.get("evidence_space") or {}
-        for source in work.get("raw_sources") or []:
-            if source.get("evidence_document_ref"):
-                require(bool(space), "外置正文缺少证据空间信息")
-                yield space, source
-        work = work.get("session_parent")
-
-
 class StorageCoordinator:
     def __init__(self, conn, run_id, *, lease=None):
         require(lease is None or lease.run_id == run_id, "对账运行与执行租约不匹配")
@@ -84,34 +68,15 @@ class StorageCoordinator:
         return run
 
     async def _documents(self, cur, research, run):
-        from service.web_document import sentence_records
-        result = {}
-        for space, source in document_refs(research):
-            sid, uid = str(space.get("session_id")), str(space.get("user_id"))
-            require(sid == str(run["session_id"]) and uid == str(run["user_id"]), "正文引用不属于当前用户和会话")
-            await cur.execute(
-                "SELECT s.generation, s.revision, s.status, "
-                + _ALIVE + " AS alive "
-                "FROM session_evidence_spaces s JOIN chat_sessions c ON c.id=s.session_id "
-                "WHERE s.session_id=%s AND s.user_id=%s AND c.user_id=%s", (sid, uid, uid))
-            current = await cur.fetchone()
-            require(current and current["alive"] and current["status"] == "active", "临时正文空间已缺失、关闭或过期")
-            require(current["generation"] == space.get("generation"), "临时正文generation已变化")
-            require(current["revision"] >= int(space.get("revision", 0)), "临时正文revision发生回退")
-            await cur.execute("SELECT id, payload FROM session_evidence_documents "
-                              "WHERE session_id=%s AND topic_id=%s AND document_id=%s",
-                              (sid, space.get("topic_id"), source.get("document_id")))
-            rows = await cur.fetchall()
-            require(len(rows) == 1, "检查点引用的临时正文不存在或编号不唯一")
-            row, payload = rows[0], rows[0]["payload"]
-            require(payload.get("document_id") == source.get("document_id") and
-                    payload.get("content_sha256") == source.get("content_sha256") and
-                    payload.get("document_version") == source.get("document_version") and
-                    bool(sentence_records(payload)), "检查点引用的正文哈希、版本或原句编号不一致")
-            result[row["id"]] = {"id": row["id"], "payload_hash": digest(payload),
-                                 "generation": current["generation"], "session_id": sid, "user_id": uid,
-                                 "topic_id": space.get("topic_id"), "document_id": source["document_id"]}
-        return [result[key] for key in sorted(result)]
+        from .outline_evidence import validated_facts
+        for source in research.get("raw_sources", []):
+            locator=source.get("snapshot_locator")
+            if locator:
+                require(locator.get("owner")==str(run["user_id"] or "local") and
+                        locator.get("session_id")==str(run["session_id"]), "原文档案不属于当前用户和会话")
+        if research.get("facts"):
+            validated_facts(research)
+        return [{"id":f["id"],"payload_hash":digest(f)} for f in sorted(research.get("facts",[]),key=lambda f:f["id"])]
 
     async def _history(self, cur):
         await cur.execute("SELECT id, kind, call_id, invocation_id, node, payload, content_hash "
@@ -177,7 +142,7 @@ class StorageCoordinator:
         if "storage_manifest" in value:
             require(isinstance(manifest, dict) and bool(manifest), "产物依赖清单为空或损坏")
         if manifest:
-            require(isinstance(manifest, dict) and manifest.get("kind") in {"research", "writer_section"} and
+            require(isinstance(manifest, dict) and manifest.get("kind") in {"research", "writer_section", "evidence_batch"} and
                     isinstance(manifest.get("dependencies"), dict), "产物依赖清单结构不合法")
             deps = manifest["dependencies"]
             require(all(isinstance(deps.get(key), list) for key in ("documents", "history")) and
@@ -194,19 +159,6 @@ class StorageCoordinator:
         if manifest:
             deps = manifest["dependencies"]
             # 章节的依赖来源是其输入快照，返回值自身没有 raw_sources。
-            for expected in deps["documents"]:
-                await cur.execute("SELECT d.payload, s.generation, s.status, "
-                    + _ALIVE + " AS alive "
-                    "FROM session_evidence_documents d JOIN session_evidence_spaces s ON s.session_id=d.session_id "
-                    "JOIN chat_sessions c ON c.id=s.session_id WHERE d.id=%s AND d.session_id=%s "
-                    "AND d.topic_id=%s AND d.document_id=%s AND s.user_id=%s AND c.user_id=%s",
-                    (expected["id"], expected["session_id"], expected["topic_id"], expected["document_id"],
-                     expected["user_id"], expected["user_id"]))
-                live = await cur.fetchone()
-                require(expected["session_id"] == str(run["session_id"]) and expected["user_id"] == str(run["user_id"]) and
-                        live and live["alive"] and live["status"] == "active" and
-                        live["generation"] == expected["generation"] and digest(live["payload"]) == expected["payload_hash"],
-                        "产物依赖的不可变正文已缺失、过期或改写")
             if manifest["kind"] == "research":
                 require(docs == deps["documents"], "检查点正文引用与依赖清单不一致")
             self._subset(deps["history"], history, "id", "Agent历史")

@@ -197,14 +197,18 @@ class ScoutFullTextTests(unittest.IsolatedAsyncioTestCase):
             "title": "官方报告",
             "summary": "摘要",
         }]
-        state = {"raw_sources": [], "allowed_domains": ["official.example"]}
+        from unittest.mock import AsyncMock
+        scout.call_llm = AsyncMock(return_value='{"facts":[{"content":"完整正文","sentence_ids":["s000001"],"related_sections":["sec_1"]}]}')
+        state = {"raw_sources": [], "outline":[{"id":"sec_1"}], "allowed_domains": ["official.example"]}
 
         await scout._enrich_results_with_full_text(
             state, results, section_id="sec_1", limit=3
         )
 
         self.assertTrue(results[0]["reader_verified"])
-        self.assertIn("完整正文", results[0]["full_content"])
+        self.assertNotIn("full_content", results[0])
+        self.assertNotIn("content", state["raw_sources"][0])
+        self.assertIn("完整正文", state["facts"][0]["supporting_quotes"][0]["text"])
         self.assertEqual(state["raw_sources"][0]["related_sections"], ["sec_1"])
         self.assertEqual(state["raw_sources"][0]["extractor"], "trafilatura")
 
@@ -212,7 +216,7 @@ class ScoutFullTextTests(unittest.IsolatedAsyncioTestCase):
         state = {
             "outline": [{"id": "sec_1"}, {"id": "sec_2"}],
             "facts": [{"related_sections": ["sec_1"]}],
-            "raw_sources": [{"content": "正文", "related_sections": ["sec_1"]}],
+            "raw_sources": [{"snapshot_locator": {"test":True}, "related_sections": ["sec_1"]}],
         }
         DeepScout._update_evidence_coverage(state)
         self.assertEqual(state["evidence_coverage"]["fact_section_ratio"], 0.5)

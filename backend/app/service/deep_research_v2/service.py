@@ -37,7 +37,7 @@ from .delivery import ResearchDeliveryError, make_commit_result
 from .graph import agents_by_phase, build_graph, create_agents, graph_config, pack_state
 from .checkpointer import for_execution
 from .budget_ledger import PostgresRuntimeBudget, read_runtime_budget
-from .storage_reconciliation import StorageCoordinator, StorageConsistencyError, artifacts, document_refs
+from .storage_reconciliation import StorageCoordinator, StorageConsistencyError, artifacts
 from service.agent_history import PostgresAgentHistory
 from .source_scope import configured_allowed_domains, normalize_allowed_domains
 from .stage_runtime import LeaseLostDuringStage, StageBudgetExceeded, make_execute_stage
@@ -140,7 +140,6 @@ class DeepResearchV2Service:
         research_context: Optional[Dict[str, Any]] = None,
         allowed_domains: Optional[List[str]] = None,
         citation_verification: Optional[Dict[str, Any]] = None,
-        hypothesis_enabled: Optional[bool] = None,
         critic_enabled: Optional[bool] = None,
         agent_compression: Optional[Dict[str, Any]] = None,
         lease: Optional[ResearchRunLease] = None,
@@ -203,7 +202,6 @@ class DeepResearchV2Service:
 
         clear_cancel_flag(run_id, session_id)
         cancellation_token = create_cancellation_token(run_id, session_id)
-        evidence_service = None
 
         try:
             execution_checkpointer = for_execution(self.checkpointer, active_lease) if persist_events else self.checkpointer
@@ -213,10 +211,6 @@ class DeepResearchV2Service:
             storage = StorageCoordinator(execution_checkpointer.conn, run_id, lease=active_lease) if persist_events else None
             if storage is not None:
                 execution_checkpointer.storage_coordinator = storage
-            from service.session_evidence_rag import SessionEvidenceRAG, SessionEvidenceSettings
-            evidence_settings = SessionEvidenceSettings.from_env()
-            if persist_events and user_id and evidence_settings.enabled:
-                evidence_service = SessionEvidenceRAG(user_id, session_id, settings=evidence_settings)
             # 每个研究创建自己的 Agent 实例；共享的只有连接池等线程安全依赖。
             agents = create_agents(self.config)
             execute_stage = make_execute_stage(
@@ -230,22 +224,18 @@ class DeepResearchV2Service:
                 execute_stage=execute_stage,
                 history_store=PostgresAgentHistory() if persist_events else None,
                 history_fencing_token=active_lease.fencing_token if active_lease else None,
-                evidence_service=evidence_service,
                 storage_coordinator=storage,
             )
             config = graph_config(run_id)
 
             delivery_snapshot = await graph.aget_state(config) if resume else None
+            if delivery_snapshot is not None and delivery_snapshot.values and delivery_snapshot.values.get("research", {}).get("graph_version") != GRAPH_VERSION:
+                raise LegacyRunNotResumableError("旧证据协议的运行不能续跑，请新建研究；历史报告仍可查看")
             if delivery_snapshot is not None and storage is not None:
                 raw = await execution_checkpointer.aget_tuple(delivery_snapshot.config or config)
                 await storage.require_consistent(delivery_snapshot, raw)
                 pending = [artifact for _, _, value in (raw.pending_writes if raw else []) for artifact in artifacts(value)]
                 index_reconciliation = []
-                if evidence_service is not None and delivery_snapshot.values:
-                    index_reconciliation = await evidence_service.reconcile(delivery_snapshot.values["research"], pending)
-                elif any(document_refs((delivery_snapshot.values or {}).get("research") or {})) or any(
-                    (artifact.get("storage_manifest") or {}).get("dependencies", {}).get("documents") for artifact in pending):
-                    raise StorageConsistencyError("检查点依赖外置证据，请启用会话证据服务后恢复")
                 # 索引修复不改变原始数据。修复后再校验，防止期间过期/被清理。
                 audit = await storage.require_consistent(delivery_snapshot, raw)
                 audit["indexes"] = index_reconciliation
@@ -270,11 +260,9 @@ class DeepResearchV2Service:
                     research_context=research_context,
                     allowed_domains=allowed_domains,
                     citation_verification=citation_verification,
-                    hypothesis_enabled=hypothesis_enabled,
                     critic_enabled=critic_enabled,
                     agent_compression=agent_compression,
                     user_id=user_id, run_id=run_id,
-                    evidence_service=evidence_service,
                 )
                 if storage is not None and graph_input is not None:
                     graph_input["research"] = await storage.seal(graph_input["research"])
@@ -371,8 +359,6 @@ class DeepResearchV2Service:
             if envelope:
                 yield encode_sse(envelope.to_wire())
         finally:
-            if evidence_service is not None:
-                await evidence_service.close()
             lease_stop.set()
             if lease_task:
                 await asyncio.gather(lease_task, return_exceptions=True)
@@ -401,10 +387,8 @@ class DeepResearchV2Service:
         user_id: Optional[str] = None,
         run_id: Optional[str] = None,
         citation_verification: Optional[Dict[str, Any]] = None,
-        hypothesis_enabled: Optional[bool] = None,
         critic_enabled: Optional[bool] = None,
         agent_compression: Optional[Dict[str, Any]] = None,
-        evidence_service: Any = None,
     ) -> Optional[Dict[str, Any]]:
         """首跑返回业务输入；技术中断后的续跑返回 None 以沿用执行位置。"""
         if not resume:
@@ -418,7 +402,6 @@ class DeepResearchV2Service:
                 allowed_domains=self.resolve_allowed_domains(allowed_domains),
                 research_context=research_context,
                 max_iterations=self.config.research.max_iterations,
-                hypothesis_enabled=hypothesis_enabled,
                 critic_enabled=True if critic_enabled is None else critic_enabled,
             )
             initial["context_policy"] = context_policy
@@ -459,8 +442,6 @@ class DeepResearchV2Service:
                                                 selected["run_id"], selected["report_hash"])
                         parent_id = selected["run_id"]
                         parent = parent_artifacts(await graph.aget_state(graph_config(parent_id)), session_id)
-                        if evidence_service is not None:
-                            await evidence_service.attach(parent, run_id=parent_id)
                         if report_hash(parent["final_report"]) != selected["report_hash"]:
                             raise ValueError("目标报告的检查点与已交付内容不一致")
                         initial["parent_run_id"] = parent_id
@@ -478,9 +459,6 @@ class DeepResearchV2Service:
                 initial["session_task_metrics"] = (research_context or {}).get("task_metrics") or {}
             elif any((research_context or {}).get(key) for key in ("conversation_context", "memory_context", "is_follow_up")):
                 raise SessionTaskClarification("追问须先由会话层构建并提交本轮任务，不能交由Architect解析旧契约。")
-            if evidence_service is not None:
-                await evidence_service.attach(initial, parent=parent, run_id=run_id)
-                await evidence_service.commit_stage(initial)
             return pack_state(initial)
 
         snapshot = await graph.aget_state(config)
@@ -501,15 +479,11 @@ class DeepResearchV2Service:
             SessionInheritanceSettings.model_validate(research["session_inheritance_config"])
             if digest(research["session_inheritance_config"]) != research.get("session_inheritance_config_hash"):
                 raise ValueError("会话成果继承配置快照哈希不匹配")
-        from .hypothesis_policy import hypotheses_enabled, resolve_hypothesis_enabled
-        saved_hypothesis_enabled = hypotheses_enabled(research)
         if critic_enabled is not None and (
             type(critic_enabled) is not bool
             or critic_enabled != research.get("critic_enabled", True)
         ):
             raise ValueError("恢复运行须沿用已保存的Critic开关；更改开关请新建运行")
-        if hypothesis_enabled is not None and resolve_hypothesis_enabled(hypothesis_enabled) != saved_hypothesis_enabled:
-            raise ValueError("恢复运行须沿用已保存的假设机制开关；更改开关请新建运行")
         from .citation_verification import CitationVerificationOptions
         saved_options = CitationVerificationOptions.model_validate(research.get("citation_verification_config") or {})
         if saved_options.scout_facts or saved_options.report_claims:
@@ -578,6 +552,8 @@ class DeepResearchV2Service:
                 research["runtime_budget"] = live_budget
                 research["node_attempts"] = dict(live_budget["node_attempts"])
         resume_state = _snapshot_resume_state(snapshot)
+        if research.get("graph_version") != GRAPH_VERSION:
+            resume_state.update(resumable=False, delivery_ready=False)
         if reconciliation["blocked"]:
             resume_state.update(resumable=False, delivery_ready=False)
         return {
@@ -596,7 +572,6 @@ class DeepResearchV2Service:
             "scout_citation_verification": research.get("scout_citation_verification", {}),
             "citation_repair": research.get("citation_repair", {}),
             "citation_verification_config": research.get("citation_verification_config", {"scout_facts": False, "report_claims": False}),
-            "hypothesis_enabled": research.get("hypothesis_enabled", True),
             "allowed_domains": list(research.get("allowed_domains") or []),
             "final_report": research.get("final_report", ""),
             "outline": research.get("outline", []),

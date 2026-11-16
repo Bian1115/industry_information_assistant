@@ -22,8 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 from langgraph.config import get_config
 from langgraph.func import task
 
-from ..evidence import fact_views, hypothesis_evidence_views
-from ..hypothesis_policy import hypotheses_enabled
+from ..evidence import fact_views
 from ..writer_claims import (
     CLAIM_INSTRUCTIONS,
     SYNTHESIS_CLAIM_INSTRUCTIONS,
@@ -31,10 +30,10 @@ from ..writer_claims import (
     build_synthesis_claim_index,
     collect_report_claims,
     format_synthesis_claim_index,
-    normalize_claims,
+    normalize_claims, bind_claim,
 )
 from .base import BaseAgent
-from service.session_evidence_rag import BEGIN, END, evidence_prompt, revision_evidence_prompt
+from ..outline_evidence import BEGIN, END, evidence_prompt, revision_evidence_prompt
 from service.web_document import source_available
 from ..state import ResearchState, ResearchPhase, reopen_sections_for_rewrite
 from ..quality_pipeline import (
@@ -49,6 +48,7 @@ from ..issue_workflow import (
 
 class InsufficientEvidenceError(ValueError):
     """没有可用原文时，拒绝生成看似完整的正式报告。"""
+    code = "research_materials_insufficient"
 
 
 class LeadWriter(BaseAgent):
@@ -90,8 +90,6 @@ class LeadWriter(BaseAgent):
 
 {claim_instructions}
 
-### 假设与三类证据账本
-{hypothesis_ledger}
 
 ### 数据点
 {data_points}
@@ -125,7 +123,6 @@ class LeadWriter(BaseAgent):
    「待补充」等任何形式的省略或占位表述。每一节都必须写出完整实质内容
 13. **缺失值不得参与评分**：若关键指标标注“暂无可靠数据”，不得仍给该对象打分、排名或计算综合分；
    只能停止该项排名，或使用程序已明确提供且权重重新归一化的计算结果，并披露缺失处理方法
-14. **正反证据必须同时消费**：若相关假设同时存在支持与反驳证据，正文必须呈现适用边界或冲突，不能只选择支持材料；
    inconclusive 证据应明确写成证据不足或仍有不确定性，不能强行改写为支持结论
 
 ## 输出格式
@@ -433,7 +430,7 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                     section["status"] = "final"
                 proposal["draft_sections"] = {x["id"]: self._sanitize_citation_links(x["content"], known_urls) for x in sections}
                 proposal["section_claims"] = {x["id"]: self._read_claims(x) for x in sections}
-                proposal["synthesis_claims"] = self._read_claims(result)
+                proposal["synthesis_claims"] = [bind_claim(c, state, section_id) for c in self._read_claims(result)]
                 proposal["final_report"] = self._assemble_report(proposal, result["executive_summary"], conclusions, result["outlook"])
                 proposal["claims"] = collect_report_claims(proposal)
                 check_body_length(proposal)
@@ -545,12 +542,8 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         from ..graph import pack_state, RUNTIME_ONLY_KEYS
 
         saved = deepcopy(pack_state(state)["research"])
-        from service.session_evidence_rag import current_session_evidence
-        rag = current_session_evidence()
-        if rag is not None:
-            rag.externalize(saved)
         stable = {key: value for key, value in saved.items()
-                  if key not in ({"node_attempts", "runtime_budget", "storage_manifest", "evidence_rag_metrics"}
+                  if key not in ({"node_attempts", "runtime_budget", "storage_manifest", "evidence_extraction_metrics"}
                                  if saved.get("storage_protocol") else {"node_attempts", "runtime_budget"})}
         identity = {
             "version": 1, "section_id": section["id"], "research": stable,
@@ -633,8 +626,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
 
         # 仅为历史检查点的原句绑定保留事实 ID；不把事实摘要重新注入写作。
         related_facts = [f for f in fact_views(state, verified_only=True) if section_id in f.get("related_sections", [])]
-        if not related_facts:
-            related_facts = fact_views(state, verified_only=True)[:10]
 
         # 格式化数据点。不能再固定截取全局前10条，否则“10家公司×多个指标”
         # 的后半家公司永远进不了写作提示词。
@@ -702,12 +693,10 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             ((state.get("session_task") or {}).get("resolved_query") or state["query"]) + "\n" + section.get("title", "") + "\n" + section.get("description", "") + "\n" + issue_query(pending_issues),
             [str(f.get("id") or "") for f in related_facts])
         evidence_payload = json.loads(claim_evidence.removeprefix(BEGIN).removesuffix(END))
-        if not (evidence_payload.get("evidence_units")
-                or any(document.get("original_sentences") for document in evidence_payload.get("documents", []))
-                or any(source.get("text") for source in evidence_payload.get("legacy_sources", []))):
+        if not evidence_payload.get("facts"):
             raise InsufficientEvidenceError(f"章节「{section.get('title', section_id)}」未检索到可用原文证据")
 
-        prompt = self._hypothesis_prompt(self.SECTION_WRITING_PROMPT, state).format(
+        prompt = self.SECTION_WRITING_PROMPT.format(
             query=state["query"],
             section_title=section.get("title", ""),
             section_description=section.get("description", ""),
@@ -718,7 +707,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             ),
             claim_evidence=claim_evidence,
             claim_instructions=CLAIM_INSTRUCTIONS,
-            hypothesis_ledger=self._format_hypothesis_ledger(state),
             data_points="\n".join(data_text) if data_text else "（暂无数据点）",
             charts_info="\n".join(charts_info) if charts_info else "（暂无图表）",
             terminology_context=terminology_context or "（尚无已完成章节；请在本章首次出现时建立清晰术语定义）",
@@ -766,7 +754,7 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                 result["content"], self._known_source_urls(state)
             )
             state["draft_sections"][section_id] = section_content
-            state.setdefault("section_claims", {})[section_id] = self._read_claims(result)
+            state.setdefault("section_claims", {})[section_id] = [bind_claim(c, state, section_id) for c in self._read_claims(result)]
             record_writer_responses(state, section_id, section_content, result, evidence_payload)
             section["status"] = "drafted"
 
@@ -807,102 +795,7 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             ).strip()
         return str(conclusion or "").strip()
 
-    def _format_hypothesis_ledger(self, state: ResearchState) -> str:
-        """给 Writer 提供紧凑、带稳定 ID 的三类假设证据。"""
-        if not hypotheses_enabled(state):
-            return ""
-        evidence_by_hypothesis: Dict[str, List[Dict[str, Any]]] = {}
-        for evidence in hypothesis_evidence_views(state):
-            if not isinstance(evidence, Mapping):
-                continue
-            hypothesis_id = str(evidence.get("hypothesis_id") or "")
-            if not hypothesis_id:
-                continue
-            evidence_by_hypothesis.setdefault(hypothesis_id, []).append({
-                "evidence_id": evidence.get("id"),
-                "fact_id": evidence.get("fact_id"),
-                "type": evidence.get("evidence_type"),
-            })
 
-        payload = []
-        for hypothesis in state.get("hypotheses", []) or []:
-            if not isinstance(hypothesis, Mapping):
-                continue
-            hypothesis_id = str(hypothesis.get("id") or "")
-            payload.append({
-                "hypothesis_id": hypothesis_id,
-                "content": hypothesis.get("content"),
-                "status": hypothesis.get("status", "unverified"),
-                "evidence": evidence_by_hypothesis.get(hypothesis_id, []),
-            })
-        if not payload:
-            return "（未生成研究假设）"
-        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
-    def _normalize_conclusion_evidence_map(
-        self, conclusions: List[Any], state: ResearchState
-    ) -> List[Dict[str, Any]]:
-        """过滤模型编造的 ID，生成稳定的结论证据映射。"""
-        if not hypotheses_enabled(state):
-            return []
-        known_hypotheses = {
-            str(item.get("id"))
-            for item in state.get("hypotheses", []) or []
-            if isinstance(item, Mapping) and item.get("id")
-        }
-        evidence_meta_by_id = {
-            str(item.get("id")): (
-                str(item.get("evidence_type") or ""),
-                str(item.get("hypothesis_id") or ""),
-            )
-            for item in state.get("hypothesis_evidence", []) or []
-            if isinstance(item, Mapping) and item.get("id")
-        }
-        type_for_field = {
-            "supporting_evidence_ids": "supports",
-            "contradicting_evidence_ids": "refutes",
-            "inconclusive_evidence_ids": "inconclusive",
-        }
-        result = []
-        seen_conclusion_ids = set()
-        for index, conclusion in enumerate(conclusions, 1):
-            raw = dict(conclusion) if isinstance(conclusion, Mapping) else {}
-            text = self._conclusion_text(conclusion)
-            if not text:
-                continue
-            proposed_id = str(raw.get("id") or f"c_{index}").strip()
-            conclusion_id = proposed_id if proposed_id not in seen_conclusion_ids else f"c_{index}"
-            seen_conclusion_ids.add(conclusion_id)
-            mapping = {
-                "conclusion_id": conclusion_id,
-                "conclusion": text,
-                "hypothesis_ids": [
-                    str(value) for value in raw.get("hypothesis_ids", [])
-                    if str(value) in known_hypotheses
-                ],
-                "confidence": str(raw.get("confidence") or "low"),
-                "boundary_conditions": [
-                    str(value).strip()
-                    for value in raw.get("boundary_conditions", [])
-                    if str(value).strip()
-                ],
-            }
-            for field, expected_type in type_for_field.items():
-                mapping[field] = [
-                    str(value) for value in raw.get(field, [])
-                    if evidence_meta_by_id.get(str(value), ("", ""))[0]
-                    == expected_type
-                    and evidence_meta_by_id.get(str(value), ("", ""))[1]
-                    in mapping["hypothesis_ids"]
-                ]
-            mapping["traceability_status"] = (
-                "mapped"
-                if mapping["hypothesis_ids"]
-                and any(mapping[field] for field in type_for_field)
-                else "unmapped"
-            )
-            result.append(mapping)
-        return result
 
     @staticmethod
     def _synthesis_requirements(state: ResearchState, budget: Dict[str, Any]) -> str:
@@ -996,7 +889,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             claim_index=claim_index,
         )
         # 本次未向模型提供假设账本，清除上一版本的假设级映射。
-        state["conclusion_evidence_map"] = []
 
         if not result:
             # 短字段都没解析出来也不致命：正文本来就是程序拼的，
@@ -1065,7 +957,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             "content": state["final_report"],  # 完整报告内容
             "executive_summary": state.get("report_synthesis", {}).get("executive_summary", executive_summary),
             "conclusions": [self._conclusion_text(item) for item in state.get("report_synthesis", {}).get("conclusions", conclusions)],
-            "conclusion_evidence_map": state.get("conclusion_evidence_map", []),
             "claims": state.get("claims", []),
             "citation_verification": verification,
             "citation_repair": state.get("citation_repair", {}),
@@ -1083,7 +974,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         def assemble(proposal):
             parts = proposal["report_synthesis"]
             report = self._assemble_report(proposal, parts["executive_summary"], parts["conclusions"], parts["outlook"])
-            proposal["conclusion_evidence_map"] = self._normalize_conclusion_evidence_map(parts["conclusions"], proposal)
             return report
         try:
             return await repair_report_citations(state, call=call, assemble=assemble)
@@ -1147,9 +1037,8 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                 proposal["draft_sections"] = {
                     s["id"]: self._sanitize_citation_links(s["content"], known_urls) for s in sections}
                 proposal["section_claims"] = {s["id"]: self._read_claims(s) for s in sections}
-                proposal["synthesis_claims"] = self._read_claims(result)
+                proposal["synthesis_claims"] = [bind_claim(c, state, section_id) for c in self._read_claims(result)]
                 summary, conclusions, outlook = result["executive_summary"], result["conclusions"], result["outlook"]
-                proposal["conclusion_evidence_map"] = self._normalize_conclusion_evidence_map(conclusions, proposal)
                 proposal["final_report"] = self._assemble_report(proposal, summary, conclusions, outlook)
                 check_body_length(proposal)
                 proposal["body_length_repair"] = {
@@ -1324,7 +1213,7 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             drafts[section_id] = self._sanitize_citation_links(
                 revised_content, known_urls
             )
-            state.setdefault("section_claims", {})[section_id] = self._read_claims(result or {})
+            state.setdefault("section_claims", {})[section_id] = [bind_claim(c, state, section_id) for c in self._read_claims(result or {})]
             responses = record_writer_responses(state, section_id, drafts[section_id], result, evidence_payload)
             revised_sections += 1
             addressed_ids.update(row["issue_id"] for row in responses if row["status"] == "addressed")
@@ -1344,23 +1233,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         state["phase"] = ResearchPhase.REVIEWING.value
 
         return state
-
-    @staticmethod
-    def _hypothesis_prompt(template: str, state: ResearchState) -> str:
-        """在插入用户材料前移除关闭机制的任务、账本和输出字段。"""
-        if hypotheses_enabled(state):
-            return template
-        template = template.replace("\n### 假设与三类证据账本\n{hypothesis_ledger}\n", "").replace(
-            "\n## 假设与可审计证据账本\n{hypothesis_ledger}\n", ""
-        ).replace(
-            "2. 提炼核心结论，并输出“结论 → 假设 → 支持/反驳/不确定证据”的 ID 映射",
-            "2. 提炼核心结论，保留适用条件与不确定性",
-        )
-        omitted = ("14. **正反证据必须同时消费**", '"hypothesis_ids":',
-                   '"supporting_evidence_ids":', '"contradicting_evidence_ids":',
-                   '"inconclusive_evidence_ids":')
-        return "\n".join(line for line in template.split("\n")
-                         if not line.lstrip().startswith(omitted))
 
     @staticmethod
     def _normalize_url(url: Any) -> str:

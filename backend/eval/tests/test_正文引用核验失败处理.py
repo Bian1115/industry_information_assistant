@@ -29,14 +29,21 @@ async def verify(state, stage):
 
 
 async def fixture(action):
-    ref = {"document_id": "doc", "sentence_ids": ["s000001"]}
-    good = {"claim": "有证据事实。", "report_quote": "有证据事实。", "evidence": [ref]}
-    bad = {"claim": "失败事实。", "report_quote": "失败事实。", "evidence": [ref]}
+    ref = "fact_001"
+    good = {"claim": "有证据事实。", "report_quote": "有证据事实。", "evidence_ids": [ref]}
+    bad = {"claim": "失败事实。", "report_quote": "失败事实。", "evidence_ids": [ref]}
     state = {"citation_verification_config": {"report_claims": True, "report_failure_action": action},
              "outline": [{"id": "sec_1"}], "draft_sections": {"sec_1": "有证据事实。\n\n失败事实。"},
              "section_claims": {"sec_1": [good, bad]}, "synthesis_claims": [], "raw_sources": [],
              "report_synthesis": {"executive_summary": "", "conclusions": [], "outlook": ""}}
-    state["claims"] = collect_report_claims(state)
+    from test_Writer论断引用结构 import make_state, URL
+    material = make_state()
+    state.update(raw_sources=material["raw_sources"], facts=material["facts"], outline=material["outline"])
+    # 本组只检查局部文本事务；材料绑定行为由独立引用测试覆盖。
+    for row in state['section_claims']['sec_1']:
+        row['evidence_ids'] = ['fact_001']
+        row['evidence'] = [{'evidence_id':'fact_001', 'source_url':URL}]
+    state["claims"] = [{**c, "section_id":"sec_1"} for c in state["section_claims"]["sec_1"]]
     state["final_report"] = assemble(state)
     await verify(state, "report_claims")
     return state
@@ -44,12 +51,11 @@ async def fixture(action):
 
 class PolicyTests(unittest.IsolatedAsyncioTestCase):
     def test_rewriter_can_select_original_sentence_subset_but_cannot_add_ids(self):
-        original = {"document_id": "doc", "sentence_ids": ["s000001", "s000002"]}
-        packet = [{"unit_id": "u", "text": "原文。", "claims": [{"evidence": [original]}]}]
+        packet = [{"unit_id": "u", "text": "原文。", "claims": [{"evidence_ids": ["f1", "f2"]}]}]
         response = {"edits": [{"unit_id": "u", "content": "改写事实。", "claims": [{"claim": "改写事实。",
-            "report_quote": "改写事实。", "evidence": [{"document_id": "doc", "sentence_ids": ["s000002"]}]}]}]}
+            "report_quote": "改写事实。", "evidence_ids": ["f2"]}]}]}
         self.assertEqual(len(parse_edits(response, packet)), 1)
-        response["edits"][0]["claims"][0]["evidence"][0]["sentence_ids"] = ["s000003"]
+        response["edits"][0]["claims"][0]["evidence_ids"] = ["f3"]
         with self.assertRaises(ValueError):
             parse_edits(response, packet)
 
@@ -82,7 +88,7 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         state = await fixture("rewrite_once")
         call = AsyncMock(return_value=json.dumps({"edits": [{"unit_id": "sec_1:8", "content": "仍失败事实。",
             "claims": [{"claim": "仍失败事实。", "report_quote": "仍失败事实。",
-                        "evidence": state["claims"][1]["evidence"]}]}]}, ensure_ascii=False))
+                        "evidence_ids": state["claims"][1]["evidence_ids"]}]}]}, ensure_ascii=False))
         units, bindings, _ = locate_claims(state)
         uid = bindings[1]
         response = json.loads(call.return_value)
@@ -128,7 +134,7 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         state = await fixture("rewrite_once")
         _, bindings, _ = locate_claims(state)
         response = {"edits": [{"unit_id": bindings[1], "content": "修改事实。", "claims": [
-            {"claim": "修改事实。", "report_quote": "修改事实。", "evidence": state["claims"][1]["evidence"]}]}]}
+            {"claim": "修改事实。", "report_quote": "修改事实。", "evidence_ids": state["claims"][1]["evidence_ids"]}]}]}
         async def timeout(proposal, stage):
             return {"status": "error", "execution_status": "timeout"}
         before = state["final_report"]
@@ -143,7 +149,7 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         await verify(state, "report_claims")
         _, bindings, _ = locate_claims(state)
         response = {"edits": [{"unit_id": bindings[1], "content": "仍失败事实。", "claims": [
-            {"claim": "仍失败事实。", "report_quote": "仍失败事实。", "evidence": state["claims"][1]["evidence"]}]}]}
+            {"claim": "仍失败事实。", "report_quote": "仍失败事实。", "evidence_ids": state["claims"][1]["evidence_ids"]}]}]}
         await repair_report_citations(state, call=AsyncMock(return_value=response), assemble=assemble, verify=verify)
         self.assertEqual(state["draft_sections"]["sec_1"], "仍失败事实。\n\n有证据事实。")
 
@@ -174,18 +180,17 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         from service.deep_research_v2.agents.writer import LeadWriter
         from service.nli_verifier import aggregate_claims
         state = await fixture("rewrite_once")
-        state["hypothesis_enabled"] = False
-        from service.web_document import index_document
-        source = {"id": "source_1", "url": "https://example.gov.cn/doc", "content": "有证据事实。", "body_quality": {"status": "passed"}, **index_document("有证据事实。", "https://example.gov.cn/doc")}
-        state["raw_sources"] = [source]
-        link = "[资料](https://example.gov.cn/doc)"
+        from test_Writer论断引用结构 import make_state, URL
+        material = make_state()
+        state.update(raw_sources=material["raw_sources"], facts=material["facts"], outline=material["outline"])
+        link = f"[资料]({URL})"
         state["draft_sections"]["sec_1"] = "有证据事实。" + link + "\n\n失败事实。" + link
         state["final_report"] = assemble(state)
         for claim in state["claims"]:
-            claim["evidence"] = [{"document_id": source["document_id"], "sentence_ids": ["s000001"]}]
+            claim["evidence_ids"] = ["fact_001"]
         _, bindings, _ = locate_claims(state)
         response = {"edits": [{"unit_id": bindings[1], "content": "仍失败事实。" + link, "claims": [
-            {"claim": "仍失败事实。", "report_quote": "仍失败事实。", "evidence": state["claims"][1]["evidence"]}]}]}
+            {"claim": "仍失败事实。", "report_quote": "仍失败事实。", "evidence_ids": state["claims"][1]["evidence_ids"]}]}]}
         writer = LeadWriter.__new__(LeadWriter)
         writer.name, writer.logger, writer.max_tokens = "LeadWriter", logging.getLogger("test.repair.writer"), 60000
         writer.call_llm = AsyncMock(return_value=json.dumps(response))

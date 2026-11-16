@@ -120,7 +120,6 @@ def make_node(
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    evidence_service: Any = None,
     storage_coordinator: Any = None,
 ):
     """复制已提交状态，注入执行上下文，并在阶段保护内执行 Agent。"""
@@ -149,8 +148,6 @@ def make_node(
             "_node": node_name, "_attempt": attempts[node_name],
             "_emit_event": emit,
         })
-        if evidence_service is not None:
-            await evidence_service.prepare_stage(work, phase, run_id)
 
         async def run_stage(state: Dict[str, Any]) -> Dict[str, Any]:
             # 只是进度观察；不得在节点提交前发送 checkpoint_saved 或完成事件。
@@ -168,9 +165,8 @@ def make_node(
                 fencing_token=history_fencing_token,
                 context_policy=state.get("context_policy"),
             ) if history_store is not None else None
-            from service.session_evidence_rag import bind_session_evidence
             from .storage_reconciliation import bind_storage_coordinator
-            with bind_agent_history(scope), bind_session_evidence(evidence_service), bind_storage_coordinator(storage_coordinator):
+            with bind_agent_history(scope), bind_storage_coordinator(storage_coordinator):
                 return await action(state)
 
         result = await execute_stage(run_stage, work, phase)
@@ -180,10 +176,6 @@ def make_node(
             result.get("final_report") or ""
         ).strip():
             raise RuntimeError(f"{node_name} 节点未产生报告")
-        if evidence_service is not None:
-            await evidence_service.commit_stage(result)
-            from .state import GRAPH_VERSION
-            result["graph_version"] = GRAPH_VERSION
         packed = pack_state(result)
         packed[EVENTS_CHANNEL] = completed_events + [event_intent({
             "type": "node_completed", "node": node_name,
@@ -275,7 +267,6 @@ def build_graph(
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    evidence_service: Any = None,
     storage_coordinator: Any = None,
     interrupt_before: Optional[list[str]] = None,
 ):
@@ -295,7 +286,6 @@ def build_graph(
             session_id=session_id, execute_stage=execute_stage,
             history_store=history_store,
             history_fencing_token=history_fencing_token,
-            evidence_service=evidence_service,
             storage_coordinator=storage_coordinator,
         )
 

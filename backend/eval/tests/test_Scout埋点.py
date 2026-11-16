@@ -36,7 +36,7 @@ def make_state(run_id="run-1"):
     state.update(_run_id=run_id, phase="researching", outline=[{
         "id": "sec_1", "title": "测试章节", "description": "测试范围",
         "search_queries": ["测试检索"], "status": "pending",
-    }], hypotheses=[{"id": "h_1", "content": "待验证假设"}])
+    }])
     return state
 
 
@@ -60,16 +60,7 @@ def make_scout():
                       fetch_status="success", extractor="fixture", fetched_at=1)
         for index, url in enumerate((URL, URL + "2"))
     ]))
-    good = {"fact_id": "f1", "content": "被保留的事实", "source_url": URL,
-            "source_type": "official", "data_points": []}
-    analysis = {
-        "extracted_facts": [good, {**good, "fact_id": "f2"},
-                            {**good, "fact_id": "f3", "source_url": "https://fabricated.example"}],
-        "hypothesis_evidence": [{
-            "fact_id": "f1", "hypothesis_id": "h_1", "evidence_type": "supports",
-            "evidence_summary": "支持该假设", "source_url": URL, "evidence_quote": "研究原始正文。",
-        }],
-    }
+    analysis = {"facts": [{"content": "被保留的事实", "sentence_ids": ["s000001"], "related_sections": ["sec_1"]}]}
     scout.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
         create=AsyncMock(return_value=SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(analysis, ensure_ascii=False)))],
@@ -137,27 +128,26 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
         return patch("service.deep_research_v2.agents.scout.httpx.AsyncClient",
                      side_effect=lambda *a, **kw: REAL_ASYNC_CLIENT(transport=transport))
 
-    async def test_process_exports_original_sources_without_fact_extraction(self):
+    async def test_process_exports_evidence_and_source_metadata(self):
         scout, state = make_scout(), make_state()
         with self.mock_http(), tracer.trace_context(session_id=state["session_id"], state=state):
             result = await scout.process(state)
         output = self.payload("DeepScout.process")
         self.assertIs(result, state)
         self.assertEqual(output["state_after"]["facts"], state["facts"])
-        self.assertEqual(len(output["changes"]["facts"]["added"]), 0)
-        self.assertEqual(len(output["changes"]["hypothesis_evidence"]["added"]), 0)
-        scout.client.chat.completions.create.assert_not_awaited()
+        self.assertEqual(len(output["changes"]["facts"]["added"]), 2)
+        self.assertEqual(scout.client.chat.completions.create.await_count, 2)
         self.assertEqual(len(output["changes"]["raw_sources"]["added"]), 2)
         self.assertNotIn("evidence_ledger", output["state_after"])
         self.assertNotIn("evidence_ledger", state)
-        self.assertEqual(state["facts"], [])
+        self.assertEqual(len(state["facts"]), 2)
         self.assertEqual(output["changes"]["search_budget"]["used_delta"], 1)
         self.assertEqual(output["state_after"]["raw_sources"][0]["related_sections"], ["sec_1"])
         self.assertNotIn("fabricated.example", json.dumps(output))
         root = self.one("DeepScout.process")
         for span in self.spans():
             self.assertEqual(span.context.trace_id, root.context.trace_id)
-        self.assertNotIn("DeepScout", [span.name for span in self.spans()])
+        self.assertIn("DeepScout", [span.name for span in self.spans()])
         self.assertEqual(self.one("Bocha.http").parent.span_id, self.one("Bocha.search").context.span_id)
         state["raw_sources"][0]["title"] = "后续阶段修改"
         self.assertNotEqual(self.payload("DeepScout.process")["state_after"]["raw_sources"][0].get("title"), "后续阶段修改")
@@ -185,9 +175,9 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
         output = self.payload("DeepScout.process")
         self.assertEqual(output["changes"]["search_budget"]["before"]["used"], 7)
         self.assertEqual(output["changes"]["search_budget"]["after"]["used"], 8)
-        self.assertEqual(len(output["changes"]["facts"]["added"]), 0)
+        self.assertEqual(len(output["changes"]["facts"]["added"]), 2)
         self.assertEqual(len(output["changes"]["raw_sources"]["added"]), 2)
-        scout.client.chat.completions.create.assert_not_awaited()
+        self.assertEqual(scout.client.chat.completions.create.await_count, 2)
         self.assertEqual(output["status"], "completed")
 
     async def test_cache_hit_exports_results_without_extra_http(self):

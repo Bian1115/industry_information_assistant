@@ -58,12 +58,24 @@ except ImportError:  # pragma: no cover - 评估模块缺失时退化为无埋�
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s: %(message)s')
 
 
+from contextvars import ContextVar
+_last_finish_reason = ContextVar("research_llm_finish_reason", default=None)
+
+
 class BaseAgent(ABC):
     """
     Agent 基类
 
     所有专家Agent继承此类，实现特定的 process 方法。
     """
+
+    @property
+    def last_finish_reason(self):
+        return _last_finish_reason.get()
+
+    @last_finish_reason.setter
+    def last_finish_reason(self, value):
+        _last_finish_reason.set(value)
 
     def __init__(
         self,
@@ -121,15 +133,12 @@ class BaseAgent(ABC):
     async def call_llm(
         self, system_prompt: str, user_prompt: str, json_mode: bool = True,
         temperature: float = 0.3, max_tokens: int = 16000,
+        model_override: Optional[str] = None,
     ) -> str:
         """原始输入与实际发送视图分开记录，摘要不会覆盖原始输入。"""
         scope = current_history_scope()
         call_id = str(uuid.uuid4())
         from service.agent_context import is_isolated_agent_input
-        from service.session_evidence_rag import fit_evidence_prompt
-        if not is_isolated_agent_input():
-            user_prompt = fit_evidence_prompt(system_prompt, user_prompt, scope, self.name,
-                                             min(max_tokens, self._output_limit()))
         if scope is None:
             from service.agent_context import (
                 is_evidence_batch_input, is_isolated_agent_input, protected_agent_messages,
@@ -142,7 +151,7 @@ class BaseAgent(ABC):
                 budget = scoped_input_budget(None, self.name, min(max_tokens, self._output_limit()))
                 if actual > budget:
                     raise ContextBudgetExceeded(budget, actual)
-            return await self._call_llm_impl(system_prompt, user_prompt, json_mode, temperature, max_tokens)
+            return await self._call_llm_impl(system_prompt, user_prompt, json_mode, temperature, max_tokens, model_override=model_override)
         policy = policy_for_scope(scope, self.name)
         await record_agent_message(self.name, "llm_input", {
             "system": system_prompt, "content": user_prompt,
@@ -160,7 +169,7 @@ class BaseAgent(ABC):
                 )
                 result = await self._call_llm_impl(
                     system_prompt, user_prompt, json_mode, temperature, max_tokens,
-                    history_call_id=call_id, prepared_messages=messages,
+                    history_call_id=call_id, prepared_messages=messages, model_override=model_override,
                 )
                 try:
                     parsed = json.loads(result)
@@ -424,6 +433,7 @@ class BaseAgent(ABC):
                     "duration_ms": duration, "cost_usd": None, "cost_status": "unpriced",
                 }, history_call_id)
 
+            self.last_finish_reason = getattr(response.choices[0], "finish_reason", None)
             self.logger.info(f"LLM call completed in {duration}ms, response length: {len(content)}")
 
             # json_mode 下预期调用方随后会 parse_json_response，

@@ -29,8 +29,8 @@ DOCUMENT = index_document(ORIGINAL, URL)["document_id"]
 
 
 def claim(text="公司2025年营业收入为100亿元", document_id=DOCUMENT, sentence_ids=None):
-    return {"claim": text, "evidence": [{"document_id": document_id,
-        "sentence_ids": sentence_ids if sentence_ids is not None else ["s000001"]}]}
+    return {"claim":text,"evidence_ids":["fact_001"] if document_id==DOCUMENT else ["invalid"],
+            "report_quote":f"{text}。[年度报告]({URL})"}
 
 
 def make_state():
@@ -43,12 +43,13 @@ def make_state():
         "id": "source_001", "url": URL, "title": "年度报告", "content": ORIGINAL,
         "body_quality": {"status": "passed"}, **index_document(ORIGINAL, URL),
     }]
-    state["facts"] = [{
-        "id": "fact_001", "source_id": "source_001",
-        "content": "这是提炼后的事实摘要，不能当作来源原句",
-        "document_id": DOCUMENT, "sentence_ids": ["s000001"],
-        "related_sections": ["sec_1"],
-    }]
+    from service.deep_research_v2.outline_evidence import merge_proposals
+    from service.web_document import sentence_records
+    state["raw_sources"][0]["extraction_status"]="completed"
+    merge_proposals(state,state["raw_sources"][0],[{"content":"这是提炼后的事实摘要，不能当作来源原句",
+        "sentence_ids":["s000001"],"related_sections":["sec_1","sec_2"]}],
+        sentence_records(state["raw_sources"][0]),{"extracted_at":"test"})
+    state["facts"][0]["id"]="fact_001"
     return state
 
 
@@ -70,69 +71,6 @@ def synthesis(claims=None):
     }
 
 
-class ClaimContractTests(unittest.TestCase):
-    def test_original_source_and_fact_id_are_supplied_without_summary_as_quote(self):
-        state = make_state()
-        state["facts"].append({**state["facts"][0], "id": "fact_002"})
-        packet = json.loads(format_claim_evidence(state))
-        self.assertEqual(len(packet["facts"]), 2)
-        self.assertEqual([f["evidence_id"] for f in packet["facts"]], ["fact_001", "fact_002"])
-        self.assertEqual(len(packet["documents"]), 1)
-        self.assertEqual(packet["documents"][0]["original_sentences"], [{"id": "s000001", "text": ORIGINAL}])
-        self.assertNotIn("original_excerpt", json.dumps(packet))
-        selected = json.loads(format_claim_evidence(state, ["fact_002"]))
-        self.assertEqual([f["evidence_id"] for f in selected["facts"]], ["fact_002"])
-
-    def test_missing_original_is_not_replaced_with_model_fact(self):
-        state = make_state()
-        state["raw_sources"] = []
-        self.assertEqual(json.loads(format_claim_evidence(state)), {"facts": [], "documents": []})
-
-    def test_unsupported_claims_and_questionable_evidence_are_preserved_for_verifier(self):
-        suspicious = claim(document_id="invented_id", sentence_ids=["invented_sentence"])
-        values = normalize_claims([{"claim": "没有来源的论断", "evidence": []}, suspicious])
-        self.assertEqual(values[0]["evidence"], [])
-        self.assertEqual(values[1], suspicious)
-        self.assertNotIn("verified", values[1])
-
-    def test_legacy_and_malformed_values_do_not_break_existing_reports(self):
-        self.assertEqual(normalize_claims(None), [])
-        self.assertEqual(normalize_claims({"claim": "x"}), [])
-        self.assertEqual(normalize_claims([None, {}, {"claim": " "}]), [])
-        self.assertEqual(normalize_claims([{"claim": "x", "evidence": "wrong"}]),
-                         [{"claim": "x", "evidence": []}])
-
-    def test_report_claims_are_copied_and_ignore_removed_drafts(self):
-        state = make_state()
-        state["draft_sections"] = {"sec_1": "正文"}
-        state["section_claims"] = {"sec_1": [claim()], "sec_2": [claim("旧草稿")], "gone": [claim()]}
-        result = collect_report_claims(state)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["section_id"], "sec_1")
-        result[0]["evidence"][0]["sentence_ids"].append("修改副本")
-        self.assertEqual(state["section_claims"]["sec_1"][0]["evidence"][0]["sentence_ids"], ["s000001"])
-
-    def test_new_outputs_discard_quote_and_keep_invalid_ids_for_verification(self):
-        value = claim()
-        value["evidence"][0].update(quote="模型重复输出的原句", evidence_id="fact_001")
-        self.assertEqual(normalize_claims([value]), [claim()])
-        invalid = claim(sentence_ids="s000001")
-        self.assertEqual(normalize_claims([invalid]), [invalid])
-        legacy = {"claim": "旧输出", "evidence": [{"evidence_id": "fact_001", "quote": ORIGINAL}]}
-        self.assertEqual(normalize_claims([legacy])[0]["evidence"],
-                         [{"document_id": "", "sentence_ids": []}])
-
-    def test_reopen_clears_affected_claims_and_stale_synthesis(self):
-        state = make_state()
-        state["draft_sections"] = {"sec_1": "旧正文", "sec_2": "保留正文"}
-        state["section_claims"] = {"sec_1": [claim()], "sec_2": [claim("保留") ]}
-        state["synthesis_claims"] = [claim("旧结论")]
-        state["claims"] = collect_report_claims(state)
-        reopen_sections_for_rewrite(state, ["sec_1"])
-        self.assertNotIn("sec_1", state["section_claims"])
-        self.assertEqual(state["section_claims"]["sec_2"][0]["claim"], "保留")
-        self.assertEqual(state["synthesis_claims"], [])
-        self.assertEqual(state["claims"], [])
 
 
 class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -146,7 +84,7 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         }, synthesis())
         await writer._write_section(state, state["outline"][0])
         await writer._synthesize_report(state)
-        self.assertEqual(state["section_claims"]["sec_1"], [claim()])
+        self.assertEqual(state["section_claims"]["sec_1"][0]["claim"], claim()["claim"])
         self.assertEqual(len(state["claims"]), 3)
         self.assertEqual(state["claims"][-1]["section_id"], "__synthesis__")
         for call in writer.call_llm.call_args_list:
@@ -212,109 +150,40 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["state"]["draft"]["claims"], state["claims"])
 
 
-class NumberedCitationTests(unittest.IsolatedAsyncioTestCase):
-    def report(self, citation=None):
-        state = make_state()
-        state["claims"] = [{**(citation or claim()), "section_id": "sec_1"}]
-        return state
-
-    def test_program_reads_original_without_writer_quote_or_fact_id(self):
-        state = self.report()
-        result = _claims_for_stage(state, "report_claims")[0]
-        self.assertEqual(result["binding_errors"], [])
-        self.assertEqual(result["references"][0]["quote"], ORIGINAL)
-        self.assertEqual(result["references"][0]["sentence_ids"], ["s000001"])
-        self.assertNotIn("quote", state["claims"][0]["evidence"][0])
-
-    def test_unknown_missing_duplicate_and_malformed_ids_cannot_resolve(self):
-        invalids = [claim(document_id="unknown"), claim(document_id=""),
-                    claim(sentence_ids=[]), claim(sentence_ids=["s999999"]),
-                    claim(sentence_ids=["s000001", "s000001"]), claim(sentence_ids="s000001")]
-        for citation in invalids:
-            with self.subTest(citation=citation):
-                result = _claims_for_stage(self.report(citation), "report_claims")[0]
-                self.assertTrue(result["binding_errors"])
-                self.assertEqual(result["references"], [])
-
-    def test_modified_or_ambiguous_document_cannot_supply_original(self):
-        for mutation in ("content", "index", "duplicate", "quality"):
-            state = self.report()
-            source = state["raw_sources"][0]
-            if mutation == "content":
-                source["content"] += "修改。"
-            elif mutation == "index":
-                source["sentence_index"][0]["end"] -= 1
-            elif mutation == "duplicate":
-                state["raw_sources"].append({**source, "id": "source_other"})
-            else:
-                source["body_quality"]["status"] = "rejected"
-            with self.subTest(mutation=mutation):
-                result = _claims_for_stage(state, "report_claims")[0]
-                self.assertTrue(result["binding_errors"])
-                self.assertEqual(result["references"], [])
-
-    def test_selected_sentences_do_not_bridge_unselected_original(self):
-        body = "项目于2023年投运。\n仅覆盖城区。\n服务人口6000人。"
-        doc = index_document(body, URL)
-        state = self.report(claim(document_id=doc["document_id"], sentence_ids=["s000003", "s000001"]))
-        state["raw_sources"][0].update(content=body, **doc)
-        references = _claims_for_stage(state, "report_claims")[0]["references"]
-        self.assertEqual([r["quote"] for r in references], ["项目于2023年投运。", "服务人口6000人。"])
-        state["claims"][0]["evidence"][0]["sentence_ids"] = ["s000001", "s000002"]
-        references = _claims_for_stage(state, "report_claims")[0]["references"]
-        self.assertEqual(references[0]["quote"], "项目于2023年投运。\n仅覆盖城区。")
-
-    def test_multiple_documents_resolve_their_own_sentence_indices(self):
-        state = self.report()
-        other_body = "2025年员工人数为200人。"
-        doc = index_document(other_body, URL + "2")
-        state["raw_sources"].append({"id": "source_002", "url": URL + "2", "content": other_body,
-                                    "body_quality": {"status": "passed"}, **doc})
-        state["claims"][0]["evidence"].append({"document_id": doc["document_id"], "sentence_ids": ["s000001"]})
-        references = _claims_for_stage(state, "report_claims")[0]["references"]
-        self.assertEqual([r["quote"] for r in references], [ORIGINAL, other_body])
-
-    def test_existing_legacy_checkpoint_can_still_be_verified(self):
-        state = self.report({"claim": "公司2025年营业收入为100亿元",
-                             "evidence": [{"evidence_id": "fact_001", "quote": ORIGINAL}]})
-        result = _claims_for_stage(state, "report_claims")[0]
-        self.assertEqual(result["binding_errors"], [])
-        self.assertEqual(result["references"][0]["quote"], ORIGINAL)
-
-    async def test_nli_receives_program_resolved_original_but_saved_audit_has_only_ids(self):
-        state = self.report()
-        state["citation_verification_config"] = {"report_claims": True}
-        async def nli(claims, settings):
-            self.assertEqual(claims[0]["references"][0]["quote"], ORIGINAL)
-            return {"execution_status": "completed", "claims": [{"status": "supported",
-                "evidence": [{"quote": ORIGINAL, "status": "scored", "scores": {"entailment": .99}}], "needs_review": False}]}
-        extraction = {"status": "completed", "units_total": 1, "claims": [{
-            "claim_id": "claim_1", "claim": "公司2025年营业收入为100亿元", "section_id": "sec_1",
-            "assertion_kind": "fact", "report_quote": ORIGINAL, "citation_urls": [URL], "binding_errors": []}]}
-        async def select(messages, settings):
-            payload = json.loads(messages[1]["content"])
-            return json.dumps({"claim_id": payload["claim_id"], "evidence": [
-                {"source_id": block["source_id"], "sentence_ids": [s["sentence_id"] for s in block["sentences"]]}
-                for block in payload["messages"]]}), {}
-        with patch("service.deep_research_v2.report_claim_extraction.extract_report_claims", AsyncMock(return_value=extraction)), \
-                patch("service.deep_research_v2.report_sentence_evidence.call_selector", side_effect=select), \
-                patch("service.nli_verifier.verify_claims", AsyncMock(side_effect=nli)) as verifier:
-            result = await verify_stage_citations(state, "report_claims")
-        verifier.assert_awaited_once()
-        self.assertEqual(result["status"], "passed")
-        self.assertEqual(result["claims"][0]["evidence"][0]["document_id"], DOCUMENT)
-        self.assertNotIn("quote", result["claims"][0]["evidence"][0])
-        self.assertNotIn("quote", state["claims"][0]["evidence"][0])
-
-    async def test_disabled_verification_does_not_read_original_or_call_nli(self):
-        state = self.report()
-        with patch("service.deep_research_v2.citation_verification._claims_for_stage") as resolver, \
-                patch("service.nli_verifier.verify_claims", AsyncMock()) as verifier:
-            result = await verify_stage_citations(state, "report_claims")
-        resolver.assert_not_called()
-        verifier.assert_not_awaited()
-        self.assertEqual(result["status"], "not_executed")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvidenceIdContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_writer_evidence_is_inline_and_section_scoped(self):
+        from service.deep_research_v2.outline_evidence import evidence_prompt,BEGIN,END
+        state=make_state()
+        packet=json.loads((await evidence_prompt(state,fact_ids=['fact_001'])).removeprefix(BEGIN).removesuffix(END))
+        self.assertEqual(packet['facts'][0]['supporting_quotes'][0]['text'],ORIGINAL)
+        self.assertNotIn('documents',packet)
+        self.assertEqual(json.loads(format_claim_evidence(state,[])),{'facts':[]})
+
+    async def test_final_report_cannot_borrow_an_uncited_website(self):
+        from service.deep_research_v2.report_citation_inputs import report_claim_inputs
+        state=make_state();state['claims']=[claim()]
+        extracted={'claim_id':'r1','claim':claim()['claim'],'report_quote':claim()['report_quote'],
+                   'section_id':'sec_1','citation_urls':['https://wrong.example/report'],'assertion_kind':'fact'}
+        result=await report_claim_inputs(state,[extracted])
+        self.assertFalse(result[0]['references']);self.assertIn('cited_source_evidence_unavailable',result[0]['binding_errors'])
+        extracted['citation_urls']=[URL]
+        result=await report_claim_inputs(state,[extracted])
+        self.assertEqual(result[0]['references'][0]['quote'],ORIGINAL)
+
+    async def test_final_report_missing_writer_binding_is_explicit(self):
+        from service.deep_research_v2.report_citation_inputs import report_claim_inputs
+        state=make_state()
+        row={'claim_id':'r1','claim':'收入','report_quote':'收入','section_id':'sec_1','citation_urls':[URL]}
+        result=await report_claim_inputs(state,[row])
+        self.assertIn('missing_writer_evidence_binding',result[0]['binding_errors'])
+
+    async def test_disabled_verification_never_calls_nli(self):
+        with patch('service.nli_verifier.verify_claims',side_effect=AssertionError('禁止调用')):
+            result=await verify_stage_citations(make_state(),'scout_facts')
+        self.assertEqual(result['status'],'not_executed')

@@ -123,15 +123,16 @@ class SourceScopeRules(unittest.TestCase):
 
     def test_followup_keeps_other_sites_in_whole_web_mode(self):
         state = create_initial_state("追问", "session", [])
-        inherit_artifacts(state, {
-            "report_hash": "parent",
-            "raw_sources": [{"id": "s1", "url": "https://www.nhs.uk/a", "content": "原文"}],
-            "facts": [{"id": "f1", "source_id": "s1"}],
-            "references": [{"url": "https://www.nhs.uk/a"}],
-        })
+        from test_Writer论断引用结构 import make_state
+        from service.deep_research_v2.state import GRAPH_VERSION
+        parent = make_state()
+        parent.update(graph_version=GRAPH_VERSION, report_hash='parent', references=[{'url':parent['raw_sources'][0]['url']}])
+        state['outline']=parent['outline']
+        inherit_artifacts(state, parent)
         self.assertEqual(len(state["raw_sources"]), 1)
         self.assertEqual(len(state["facts"]), 1)
         self.assertEqual(len(state["references"]), 1)
+
 
 
 class ScopedSearchEntry(unittest.IsolatedAsyncioTestCase):

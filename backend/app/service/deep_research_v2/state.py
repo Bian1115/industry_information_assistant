@@ -15,11 +15,10 @@ from datetime import datetime
 from enum import Enum
 
 from .source_scope import normalize_allowed_domains
-from .hypothesis_policy import resolve_hypothesis_enabled
 
 # 图拓扑与状态字段的版本号。恢复时用它判断旧检查点能否直接续跑；
-# 改变节点、边或必需字段时必须同时升版本；service显式适配无路由配置的v1恢复。
-GRAPH_VERSION = "single-main-v7-review-4d-100"
+# 改变证据契约必须同时升级版本；旧版本只允许查看历史报告。
+GRAPH_VERSION = "outline-evidence-v1-review-3d"
 
 
 class ResearchPhase(str, Enum):
@@ -52,7 +51,7 @@ class Section:
 
 @dataclass
 class Fact:
-    """结构化事实；假设关联与极性只保存在 HypothesisEvidence 中。"""
+    """唯一事实证据：程序绑定来源版本、原句摘录与大纲章节。"""
     id: str
     content: str
     source_id: str                         # 关联 raw_sources 中唯一原文记录
@@ -61,18 +60,19 @@ class Fact:
     related_sections: List[str] = field(default_factory=list)  # 关联章节ID
     metadata: Dict[str, Any] = field(default_factory=dict)
     document_id: Optional[str] = None       # 正文版本编号
-    sentence_ids: List[str] = field(default_factory=list)  # 支持句编号，原句按来源索引回读
+    sentence_ids: List[str] = field(default_factory=list)
+    content_sha256: str = ""
+    source_url: str = ""
+    source_title: str = ""
+    requirement_ids: List[str] = field(default_factory=list)
+    supporting_quotes: List[Dict[str, Any]] = field(default_factory=list)
+    quote_sha256: str = ""
+    scope: Dict[str, Any] = field(default_factory=dict)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    extraction_status: str = "pending"
+    support_status: str = "not_checked"
 
 
-class HypothesisEvidence(TypedDict):
-    """事实—假设关系。一个 fact_id 可对应多条不同 hypothesis_id 的关系。"""
-    id: str
-    fact_id: str
-    hypothesis_id: str
-    evidence_type: Literal["supports", "refutes", "inconclusive"]
-    summary: str
-    evidence_quote: str
-    recorded_at: str
 
 
 @dataclass
@@ -181,9 +181,6 @@ class ResearchState(TypedDict):
     mind_map: Dict[str, Any]                # 知识图谱/思维导图
     key_entities: List[str]                 # 关键实体
     research_questions: List[str]           # 待研究的子问题
-    hypotheses: List[Dict[str, Any]]        # 研究假设（假设驱动研究）
-    hypothesis_enabled: bool               # 每次运行冻结，默认开启；独立于引用核验
-    hypothesis_evidence: List[HypothesisEvidence]  # 事实—假设关系账本，极性的唯一来源
     knowledge_graph: Dict[str, Any]         # 知识图谱 {nodes: [], edges: []}
     research_contract: Dict[str, Any]       # 研究需求契约（实体/指标/年份/来源/验收口径）
 
@@ -191,7 +188,6 @@ class ResearchState(TypedDict):
     facts: List[Dict[str, Any]]             # 结构化事实库
     data_points: List[Dict[str, Any]]       # 数据点
     raw_sources: List[Dict[str, Any]]       # 启用会话RAG时仅来源引用；离线兼容入口使用本地来源
-    evidence_space: Dict[str, Any]         # 会话临时库定位；正文和证据块保存在库中
     storage_protocol: NotRequired[str]     # 旧检查点缺省；新产物使用独立的依赖协议版本
     storage_manifest: NotRequired[Dict[str, Any]]  # 与节点/章节结果一起持久化的不可变依赖清单
     research_material_context: List[Dict[str, Any]]  # 本轮规划的有界段落/表格视图，仅运行期使用
@@ -219,7 +215,6 @@ class ResearchState(TypedDict):
     report_claim_extraction: Dict[str, Any]   # 独立提取单元覆盖与调用轨迹
     final_report: str                       # 最终报告
     references: List[Dict[str, Any]]        # 参考文献
-    conclusion_evidence_map: List[Dict[str, Any]]  # 结论 -> 假设 -> 正反/不确定证据映射
 
     # 审核反馈
     critic_feedback: List[Dict[str, Any]]   # 评论家反馈
@@ -276,7 +271,6 @@ def create_initial_state(
     allowed_domains: List[str],
     research_context: Optional[Dict[str, Any]] = None,
     max_iterations: int = 2,
-    hypothesis_enabled: Optional[bool] = None,
     critic_enabled: bool = True,
 ) -> ResearchState:
     """创建唯一主链路的初始状态
@@ -335,9 +329,6 @@ def create_initial_state(
         mind_map={},
         key_entities=[],
         research_questions=[],
-        hypotheses=[],  # 假设驱动研究
-        hypothesis_enabled=resolve_hypothesis_enabled(hypothesis_enabled),
-        hypothesis_evidence=[],
         knowledge_graph={"nodes": [], "edges": []},  # 知识图谱
         research_contract={},
         facts=[],
@@ -367,7 +358,6 @@ def create_initial_state(
         report_claim_extraction={},
         final_report="",
         references=[],
-        conclusion_evidence_map=[],
         critic_feedback=[],
         critic_history=[],
         writer_revision_records=[],

@@ -103,12 +103,9 @@ class SchedulerService:
 
     async def _cleanup_expired_sessions(self):
         from service.session_retention_service import cleanup_expired_sessions
-        from service.session_evidence_lifecycle import cleanup_expired_evidence, process_evidence_purges
 
-        await asyncio.to_thread(cleanup_expired_evidence)
 
         removed = await asyncio.to_thread(cleanup_expired_sessions)
-        await asyncio.to_thread(process_evidence_purges)
         if removed:
             logger.info("已清理 %s 个过期会话及其消息", removed)
 

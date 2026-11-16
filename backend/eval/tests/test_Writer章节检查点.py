@@ -23,6 +23,7 @@ def initial_state():
         {"id": f"sec_{i}", "title": f"章节{i}", "status": "pending"}
         for i in range(1, 4)
     ]
+    state["facts"][0]["related_sections"]=["sec_1","sec_2","sec_3"]
     state["citation_verification_config"] = {"report_claims": True}
     return state
 
@@ -108,7 +109,8 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(scenario.verifications), 1)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(set(result["draft_sections"]), {"sec_1", "sec_2", "sec_3"})
-        self.assertTrue(all(result["section_claims"][key] == [claim()] for key in result["draft_sections"]))
+        self.assertTrue(all(result["section_claims"][key][0]["claim"] == claim()["claim"] for key in result["draft_sections"]))
+        self.assertTrue(all("evidence_ids" in result["section_claims"][key][0] for key in result["draft_sections"]))
         self.assertEqual([ref["url"] for ref in result["references"]], [URL])
         restored = [e["content"]["section_id"] for e in events
                     if e["type"] == "section_content" and e["content"].get("restored")]

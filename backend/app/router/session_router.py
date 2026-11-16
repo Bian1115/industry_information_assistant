@@ -213,10 +213,10 @@ async def delete_session(
             detail="会话不存在"
         )
 
-    from service.session_evidence_lifecycle import close_evidence_in_transaction
-    close_evidence_in_transaction(db, user_id=current_user.id, session_id=session.id)
     db.delete(session)
     db.commit()
+    from service.research_snapshot_retention import remove_session_snapshots
+    remove_session_snapshots(str(current_user.id), session_id)
     get_session_memory_service().invalidate(
         user_id=str(current_user.id),
         session_id=session_id,
@@ -224,30 +224,8 @@ async def delete_session(
     return None
 
 
-@router.post("/{session_id}/close")
-async def close_session(session_id: str, current_user: User = Depends(get_current_user_required)):
-    """明确结束整个会话的证据生命周期；报告正文可保留，原句回读停止。"""
-    from service.session_evidence_lifecycle import close_session_evidence
-    import asyncio
-    try:
-        return await asyncio.to_thread(close_session_evidence, str(current_user.id), session_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/{session_id}/evidence/chunks/{chunk_id}")
-async def get_evidence_chunk(session_id: str, chunk_id: str, topic_id: str,
-                             layer: str = Query("context", pattern="^(context|citation)$"),
-                             radius: int = Query(1, ge=0, le=2),
-                             current_user: User = Depends(get_current_user_required)):
-    """按编号取回当前会话chunk及前后邻居；过期、其他用户和其他主题均不可读。"""
-    import asyncio
-    from service.session_evidence_store import SessionEvidenceStore
-    try:
-        return await asyncio.to_thread(SessionEvidenceStore().adjacent, str(current_user.id), session_id,
-                                       topic_id, chunk_id, layer=layer, radius=radius)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{session_id}/messages", response_model=List[MessageResponse])

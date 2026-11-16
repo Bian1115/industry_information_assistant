@@ -56,10 +56,10 @@ ISSUE_RESPONSE_INSTRUCTIONS = """## 按问题修改与修改记录
 每项格式：{"issue_id":"原ID","status":"addressed/unable_to_address/disputed",
 "revised_quote":"本次输出中可逐字定位的完整句段或表格行；删除时引用保留的相关上下文",
 "change_description":"改了什么，或为何维持原文",
-"evidence":[{"document_id":"本次提供的编号","sentence_ids":["本次提供的原句编号"]}],
+"evidence":[{"evidence_ids":["本次facts中提供的ID"]}],
 "evidence_summary":"这些原文具体支持什么；纯逻辑/格式修改可说明无需外部证据",
 "remaining_gaps":"仍缺什么，或明确无剩余缺口","acceptance_check":"逐项回应验收条件"}。
-若提供的是 evidence_units，evidence 使用 document_id 和 evidence_unit_ids；不得创建未提供的编号。
+证据编号必须来自本次展示的facts；程序根据编号读取对应原文摘录，不得创建新编号。
 首尾合稿只提供章节依据时，evidence 改用 {"source_claim_ids":["本次提供的C编号"]}，不伪造来源原句编号。
 Writer的addressed只表示已处理、等待复审，不代表审核通过，下一轮由 Critic 根据完整报告重新判断。无问题时 issue_responses 返回 []。
 不能用旧addressed_issues数组代替issue_responses的逐项定位、依据和验收回应。
@@ -69,13 +69,10 @@ Writer的addressed只表示已处理、等待复审，不代表审核通过，�
 def evidence_lookup(packet: Mapping) -> dict[tuple, dict]:
     """只允许本次真正给 Writer 展示过的原句/单元，不能引用库里未展示的内容。"""
     lookup = {}
-    for doc in packet.get("documents") or []:
-        for sentence in doc.get("original_sentences") or []:
-            lookup[(doc.get("document_id"), "sentence_ids", sentence.get("id"))] = {
-                "text": sentence.get("text", ""), "source_url": doc.get("url") or doc.get("source_url", "")}
-    for unit in packet.get("evidence_units") or []:
-        lookup[(unit.get("document_id"), "evidence_unit_ids", unit.get("id"))] = {
-            "text": unit.get("text", ""), "source_url": unit.get("source_url") or unit.get("url", "")}
+    for fact in packet.get("facts") or []:
+        lookup[(None, "evidence_ids", fact["id"])] = {
+            "text": "\n".join(q["text"] for q in fact["supporting_quotes"]),
+            "source_url": fact["source_url"]}
     for ident, item in (packet.get("source_claim_index") or {}).items():
         lookup[(None, "source_claim_ids", ident)] = {
             "text": item["declaration"]["claim"], "kind": "section_claim_reference",
@@ -114,10 +111,9 @@ def record_writer_responses(state: dict, section_id: str, content: str,
             refs = []
         for ref in refs:
             valid = isinstance(ref, dict)
-            fields = [key for key in ("sentence_ids", "evidence_unit_ids", "source_claim_ids") if isinstance(ref, dict) and key in ref]
+            fields = [key for key in ("evidence_ids", "source_claim_ids") if isinstance(ref, dict) and key in ref]
             valid = valid and len(fields) == 1
-            valid = valid and (ref.get("document_id") is None if fields[0] == "source_claim_ids"
-                               else bool(text(ref.get("document_id"))))
+            valid = valid and ref.get("document_id") is None
             ids = ref.get(fields[0]) if valid else None
             valid = valid and isinstance(ids, list) and bool(ids) and all(isinstance(i, str) for i in ids)
             valid = valid and len(set(ids)) == len(ids) and all(

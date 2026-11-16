@@ -26,8 +26,6 @@ def cleanup_expired_sessions(*, now: datetime | None = None, batch_size: int = 1
                     .with_for_update(skip_locked=True).all())
         removed = []
         for session in sessions:
-            from service.session_evidence_lifecycle import close_evidence_in_transaction
-            close_evidence_in_transaction(db, user_id=session.user_id, session_id=session.id)
             removed.append((str(session.user_id), str(session.id),
                             [attachment.file_path for attachment in session.attachments]))
             db.delete(session)
@@ -37,6 +35,8 @@ def cleanup_expired_sessions(*, now: datetime | None = None, batch_size: int = 1
         from service.session_memory_service import get_session_memory_service
 
         for user_id, session_id, files in removed:
+            from service.research_snapshot_retention import remove_session_snapshots
+            remove_session_snapshots(user_id, session_id)
             try:
                 get_session_memory_service().invalidate(user_id=user_id, session_id=session_id)
             except Exception:

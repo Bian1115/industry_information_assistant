@@ -27,13 +27,10 @@ from service.deep_research_v2.budget_ledger import PostgresRuntimeBudget
 from service.deep_research_v2.graph import build_graph, graph_config, pack_state
 from service.deep_research_v2.service import DeepResearchV2Service
 from service.research_events import ResearchRunLease
-from service.session_evidence_store import SessionEvidenceStore, EvidenceExpiredError
 from models.chat import ChatSession, ChatMessage
 from models.research import ResearchRun, AgentEvent
 from models.agent_history import AgentContext, AgentMessage
 from models.research_budget import ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall
-from models.session_evidence import SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk
-import test_会话临时双层RAG as fixtures
 from test_单主链路图 import make_agents, passthrough_stage
 from test_Writer章节检查点 import Scenario, initial_state
 
@@ -42,111 +39,8 @@ def snapshot(research, config=None, next_nodes=("write",)):
     return SimpleNamespace(values={"research": research}, config=config or {}, next=next_nodes, tasks=())
 
 
-class IndexReconciliation(unittest.IsolatedAsyncioTestCase):
-    asyncSetUp = fixtures.TemporaryRAGTests.asyncSetUp
-    asyncTearDown = fixtures.TemporaryRAGTests.asyncTearDown
-    create_engine = fixtures.TemporaryRAGTests.create_engine
-    rows = fixtures.TemporaryRAGTests.rows
-
-    def fake_inventory(self):
-        def existing(rows):
-            if self.vectors.fail:
-                raise ConnectionError("注入索引不可用")
-            return set(self.vectors.rows)
-        self.vectors.existing_ids = existing
-
-    async def test_missing_corrupt_and_extra_chunks_rebuilt_idempotently(self):
-        self.fake_inventory()
-        original = self.rows()
-        with self.factory() as db:
-            rows = db.execute(select(SessionEvidenceChunk)).scalars().all()
-            db.delete(rows[0]); rows[1].content = "篡改chunk"
-            db.add(SessionEvidenceChunk(id="额外索引", document_key=rows[1].document_key,
-                unit_type="sentence", content="游离数据", locator={}))
-            db.commit()
-        self.rag.externalize(self.state)
-        result = await self.rag.reconcile(self.state)
-        self.assertEqual(result[0]["repaired_chunks"], 3)
-        self.assertEqual({r["id"]:r["content"] for r in original}, {r["id"]:r["content"] for r in self.rows()})
-        self.assertEqual((await self.rag.reconcile(self.state))[0]["repaired_chunks"], 0)
-
-    async def test_indexed_flags_do_not_hide_lost_vectors(self):
-        self.fake_inventory(); self.vectors.rows.clear(); self.api.embedded.clear()
-        self.rag.externalize(self.state)
-        result = await self.rag.reconcile(self.state)
-        self.assertGreater(result[0]["missing_vectors"], 0)
-        self.assertEqual(len(self.api.embedded), len(self.rows()))
-        self.assertEqual(result[0]["index_status"], "indexed")
-
-    async def test_vector_outage_is_explicit_lexical_degradation(self):
-        self.fake_inventory(); self.vectors.fail = True
-        self.rag.externalize(self.state)
-        result = await self.rag.reconcile(self.state)
-        self.assertEqual(result[0]["index_status"], "lexical_only:ConnectionError")
-        await self.rag.prepare_stage(self.state, "writing", "test")
-        self.assertNotIn("content", self.state["raw_sources"][0])
-
-    async def test_reference_rejects_different_valid_document(self):
-        self.rag.externalize(self.state)
-        changed = fixtures.source("完全不同的市场正文。" * 40)
-        with self.factory() as db:
-            row = db.execute(select(SessionEvidenceDocument)).scalar_one()
-            row.payload = changed; db.commit()
-        with self.assertRaisesRegex(ValueError, "不存在|哈希|同一正文"):
-            await self.rag.prepare_stage(self.state, "writing", "test")
-
-    async def test_corrupt_source_never_rebuilt_as_index(self):
-        self.fake_inventory(); self.rag.externalize(self.state)
-        with self.factory() as db:
-            row = db.execute(select(SessionEvidenceDocument)).scalar_one()
-            row.payload = {**row.payload, "content": "正文被改写"}; db.commit()
-        with self.assertRaisesRegex(EvidenceExpiredError, "哈希"):
-            await self.rag.reconcile(self.state)
-
-    async def test_generation_change_cannot_recreate_old_index(self):
-        self.fake_inventory(); self.rag.externalize(self.state)
-        with self.factory() as db:
-            row = db.get(SessionEvidenceSpace, self.sid); row.generation += 1; db.commit()
-        with self.assertRaisesRegex(EvidenceExpiredError, "generation"):
-            await self.rag.reconcile(self.state)
-
-    async def test_unindexable_original_remains_explicitly_unindexed(self):
-        self.fake_inventory()
-        long_source=fixtures.source("无法分句的长正文"*400)
-        self.state["raw_sources"]=[long_source]
-        await self.rag.ingest(self.state)
-        self.rag.externalize(self.state)
-        result=await self.rag.reconcile(self.state)
-        self.assertEqual(result[0]["repaired_chunks"],0)
-        await self.rag.prepare_stage(self.state, "writing", "test")
-        self.assertNotIn("content",self.state["raw_sources"][0])
-        self.assertFalse(self.state["raw_sources"][0]["rag_usable"])
 
 
-class VectorInventory(unittest.TestCase):
-    def test_actual_inventory_is_scoped_batched_and_rejects_wrong_document(self):
-        from service.session_evidence_vectors import SessionEvidenceVectors
-        vectors=SessionEvidenceVectors()
-        uid,sid,topic=map(str,(uuid.uuid4(),uuid.uuid4(),uuid.uuid4()))
-        rows=[{"id":str(i),"unit_type":"sentence","metadata":{"user_id":uid,"session_id":sid,
-            "topic_id":topic,"evidence_space_generation":1,"document_id":"doc_1"}} for i in range(300)]
-        queries=[]
-        class Collection:
-            def query(self,expr,**kwargs):
-                queries.append(expr)
-                ids=json.loads(expr.split(" and id in ",1)[1])
-                return [{"id":i,"document_id":"wrong" if i=="1" else "doc_1","unit_type":"sentence"} for i in ids]
-        with patch.object(vectors,"_collection",return_value=Collection()):
-            found=vectors.existing_ids(rows)
-        self.assertEqual(found,{str(i) for i in range(300)}-{"1"})
-        self.assertEqual(len(queries),2)
-        self.assertTrue(all(uid in q and sid in q and topic in q and "generation == 1" in q for q in queries))
-
-    def test_missing_collection_is_rebuildable(self):
-        from service.session_evidence_vectors import SessionEvidenceVectors
-        vectors=SessionEvidenceVectors()
-        with patch.object(vectors,"_collection",return_value=None):
-            self.assertEqual(vectors.existing_ids([]),set())
 
 
 @unittest.skipUnless(os.getenv("RUN_STORAGE_RECONCILIATION_PG") == "1", "仅在专用隔离schema运行器中启用")
@@ -166,8 +60,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         async with self.pool.connection() as conn:
             await conn.execute("CREATE TABLE users (id uuid PRIMARY KEY)")
             for model in (ChatSession, ChatMessage, ResearchRun, AgentEvent, AgentContext, AgentMessage,
-                          ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall,
-                          SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk):
+                          ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall):
                 await conn.execute(str(CreateTable(model.__table__).compile(dialect=postgresql.dialect())))
             await AsyncPostgresSaver(conn).setup()
         from sqlalchemy.engine import URL
@@ -193,14 +86,12 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
             db.add(AgentMessage(id=self.message_id, context_id=context.id, run_id=self.run_id, seq=1,
                 kind="output", call_id=uuid.uuid4(), invocation_id=uuid.uuid4(), node="research", payload={"observed":1}, content_hash=digest({"observed":1})))
             db.commit()
-        self.store = SessionEvidenceStore(self.factory)
-        space = self.store.ensure(self.uid, self.sid)
-        self.topic = str(uuid.uuid4())
-        source = fixtures.source()
-        self.store.ingest(self.uid, self.sid, self.topic, [source], fixtures.Counter(), 1024)
-        self.state = {"storage_protocol": PROTOCOL, "graph_version": "single-main-v5-session-evidence", "status":"running",
-            "raw_sources":[{k:v for k,v in source.items() if k not in {"content", "sentence_index"}} | {"evidence_document_ref":True}],
-            "evidence_space":{**space, "revision":1, "user_id":str(self.uid), "session_id":str(self.sid), "topic_id":self.topic}}
+        from test_大纲证据状态 import material, add
+        from service.deep_research_v2.state import GRAPH_VERSION
+        self.state, source = material()
+        add(self.state, source)
+        source.pop('content');source.pop('sentence_index')
+        self.state.update(storage_protocol=PROTOCOL,graph_version=GRAPH_VERSION,status='running')
         self.storage = StorageCoordinator(self.pool, self.run_id, lease=self.lease)
         self.saver = LeaseFencedPostgresSaver(self.pool, lease=self.lease)
         self.saver.storage_coordinator = self.storage
@@ -259,34 +150,10 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.saver.aget_tuple(config)).pending_writes, [])
 
     async def test_valid_replacement_body_still_fails_manifest_hash(self):
-        # 即使攻击/损坏同时修改payload自带的哈希，清单的正文版本仍不能被覆盖。
-        with self.factory() as db:
-            row = db.execute(select(SessionEvidenceDocument)).scalar_one()
-            row.payload = fixtures.source("替换的全新正文。"*60); db.commit()
-        self.assertTrue((await self.inspect())["blocked"])
+        damaged=deepcopy(self.sealed)
+        damaged['facts'][0]['content']='篡改证据'
+        self.assertTrue((await self.inspect(damaged))["blocked"])
 
-    async def test_expired_and_changed_generation_are_blocked(self):
-        with self.factory() as db:
-            row = db.get(SessionEvidenceSpace, self.sid); row.generation += 1; db.commit()
-        self.assertTrue((await self.inspect())["blocked"])
-        with self.factory() as db:
-            row = db.get(SessionEvidenceSpace, self.sid); row.generation -= 1
-            row.expires_at = datetime.now(timezone.utc)-timedelta(seconds=1); db.commit()
-        self.assertTrue((await self.inspect())["blocked"])
-
-    async def test_idle_ttl_honors_prior_new_message_but_never_revives_expired_space(self):
-        now=datetime.now(timezone.utc)
-        with self.factory() as db:
-            space=db.get(SessionEvidenceSpace,self.sid)
-            space.expires_at=now-timedelta(seconds=10)
-            chat=db.get(ChatSession,self.sid)
-            chat.expires_at=now+timedelta(hours=24)-timedelta(seconds=20)
-            db.commit()
-        self.assertFalse((await self.inspect())["blocked"])
-        with self.factory() as db:
-            self.assertLess(db.get(SessionEvidenceSpace,self.sid).expires_at,now)
-            chat=db.get(ChatSession,self.sid); chat.expires_at=now+timedelta(hours=24); db.commit()
-        self.assertTrue((await self.inspect())["blocked"])
     async def test_orphan_history_is_observation_not_node_completion(self):
         with self.factory() as db:
             old = db.get(AgentMessage, self.message_id)
@@ -308,7 +175,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
     async def test_cross_user_and_artifact_mutation_are_blocked(self):
         changed=deepcopy(self.sealed); changed["status"]="completed"
         self.assertTrue((await self.inspect(changed))["blocked"])
-        changed=deepcopy(self.state); changed["evidence_space"]["user_id"]=str(uuid.uuid4())
+        changed=deepcopy(self.state); changed["raw_sources"][0]["snapshot_locator"]={"owner":str(uuid.uuid4()),"session_id":str(self.sid)}
         with self.assertRaisesRegex(StorageConsistencyError,"当前用户"):
             await self.storage.seal(changed)
 
@@ -335,49 +202,31 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["blocked"])
         self.assertIn("预算请求",result["reason"])
 
-    def rag(self):
-        from service.session_evidence_rag import SessionEvidenceRAG
-        vectors=fixtures.Vectors()
-        vectors.existing_ids=lambda rows:set(vectors.rows)
-        return SessionEvidenceRAG(str(self.uid),str(self.sid),store=self.store,api=fixtures.API(),
-                                  vectors=vectors,counter=fixtures.Counter())
 
     async def seed_graph(self, *, stop=False):
         from service.deep_research_v2.state import create_initial_state
-        rag=self.rag()
         graph=build_graph(make_agents(),self.saver,run_id=self.run_id,user_id=str(self.uid),session_id=str(self.sid),
-            execute_stage=passthrough_stage,storage_coordinator=self.storage,evidence_service=rag,
+            execute_stage=passthrough_stage,storage_coordinator=self.storage,
             interrupt_before=["write"] if stop else None)
         state=create_initial_state("恢复依赖核对",str(self.sid),[])
-        state.update(raw_sources=self.state["raw_sources"],evidence_space=self.state["evidence_space"])
         state=await self.storage.seal(state)
         await graph.ainvoke(pack_state(state),graph_config(self.run_id),durability="sync")
-        return graph,rag
+        return graph,None
 
-    async def test_service_state_blocks_and_resume_calls_no_agents_when_body_missing(self):
+    async def test_inline_checkpoint_mutation_blocks_resume(self):
         from service.deep_research_v2 import service as module
         _,rag=await self.seed_graph(stop=True)
-        async with self.pool.connection() as conn:
-            await conn.execute("DELETE FROM session_evidence_documents WHERE session_id=%s",(self.sid,))
-        agents=make_agents()
-        service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
-        with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory), patch(
-            "service.session_evidence_rag.SessionEvidenceRAG",return_value=rag):
-            state=await service.read_state(self.run_id)
-            self.assertFalse(state["resumable"]); self.assertTrue(state["storage_reconciliation"]["blocked"])
-            chunks=[chunk async for chunk in service.research(query="恢复",session_id=str(self.sid),user_id=str(self.uid),
-                        run_id=self.run_id,resume=True,lease=self.lease)]
-        events=[json.loads(c.removeprefix("data: ").strip()) for c in chunks if "[DONE]" not in c]
-        self.assertTrue(any(e.get("error_code")=="research_storage_inconsistent" for e in events))
-        self.assertFalse(any(agent.calls for agent in agents.values()))
-
+        # 篡改检查点内证据的产物哈希会阻止恢复；无外部正文表依赖。
+        graph,_=await self.seed_graph(stop=True)
+        snapshot_=await graph.aget_state(graph_config(self.run_id))
+        damaged=deepcopy(snapshot_.values['research']);damaged['query']='篡改问题'
+        self.assertTrue((await self.storage.inspect(snapshot(damaged)))["blocked"])
     async def test_service_terminal_compensation_reconciles_then_delivers_without_agents(self):
         from service.deep_research_v2 import service as module
         _,rag=await self.seed_graph()
         agents=make_agents()
         service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
-        with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory), patch(
-            "service.session_evidence_rag.SessionEvidenceRAG",return_value=rag):
+        with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory):
             chunks=[c async for c in service.research(query="补交付",session_id=str(self.sid),user_id=str(self.uid),
                           run_id=self.run_id,resume=True,lease=self.lease)]
             state=await service.read_state(self.run_id)
@@ -396,13 +245,11 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
                     raise RuntimeError("注入节点结果已存但后继checkpoint未提交")
                 return await super().aput(config, checkpoint, metadata, new_versions)
         saver=StopSaver(self.pool,lease=self.lease); saver.storage_coordinator=self.storage
-        rag=self.rag()
         def graph_for(agents):
             return build_graph(agents,saver,run_id=self.run_id,user_id=str(self.uid),session_id=str(self.sid),
-                execute_stage=passthrough_stage,evidence_service=rag,storage_coordinator=self.storage)
+                execute_stage=passthrough_stage,storage_coordinator=self.storage)
         first=graph_for(make_agents())
         state=create_initial_state("待合并节点",str(self.sid),[])
-        state.update(raw_sources=self.state["raw_sources"],evidence_space=self.state["evidence_space"])
         with self.assertRaisesRegex(RuntimeError,"后继checkpoint"):
             await first.ainvoke(pack_state(await self.storage.seal(state)),graph_config(self.run_id),durability="sync")
         snap=await first.aget_state(graph_config(self.run_id)); raw=await saver.aget_tuple(snap.config)
@@ -419,18 +266,14 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
 
     async def test_saved_section_is_checked_and_reused_with_new_graph(self):
         scenario=Scenario(fail_section="sec_3")
-        from service.session_evidence_rag import SessionEvidenceRAG
-        rag=SessionEvidenceRAG(str(self.uid),str(self.sid),store=self.store,api=fixtures.API(),
-                               vectors=fixtures.Vectors(),counter=fixtures.Counter())
         async def graph_for():
             return build_graph(make_agents(writer=scenario.writer()), self.saver, run_id=self.run_id,
                 user_id=str(self.uid), session_id=str(self.sid), execute_stage=passthrough_stage,
-                storage_coordinator=self.storage, evidence_service=rag)
+                storage_coordinator=self.storage)
         first=await graph_for()
         state=initial_state()
         # 本用例把正文替换为 example.com 夹具，检索范围也须对应同一来源。
-        state["allowed_domains"] = ["example.com"]
-        state.update(raw_sources=self.state["raw_sources"], evidence_space=self.state["evidence_space"])
+        state["allowed_domains"] = ["official.example.cn"]
         state=await self.storage.seal(state)
         with self.assertRaisesRegex(RuntimeError,"sec_3"):
             await first.ainvoke(pack_state(state), graph_config(self.run_id), durability="sync")
@@ -462,6 +305,15 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
             run=db.get(ResearchRun,self.run_id); run.delivered_event_id=event.event_id
             run.final_checkpoint_id="终态编号"; run.next_event_seq=1; db.commit()
         self.assertTrue((await self.storage.inspect(snap))["blocked"])
+
+    async def test_evidence_batch_can_commit_and_reject_tampered_response(self):
+        artifact = await self.storage.seal({'version':1,'input_hash':'fixture','content':'{"facts":[]}'},
+                                           self.state, node='extract:fixture', kind='evidence_batch')
+        await self.put(artifact)
+        damaged = deepcopy(artifact)
+        damaged['content'] = '{"facts":["伪造"]}'
+        with self.assertRaises(StorageConsistencyError):
+            await self.put(damaged)
 
 
 if __name__ == "__main__":
