@@ -44,6 +44,7 @@ def configuration():
         'claude': {'model': os.getenv('CLAUDE_RELAY_MODEL', 'claude-opus-5'),
                    'base_url': os.getenv('CLAUDE_RELAY_BASE_URL', '').rstrip('/'), 'max_tokens': 12000},
         'score_scale': [0, 10], 'dimensions': list(DIMENSIONS),
+        'gpt_explicit_proxy_enabled': bool(os.getenv('EVAL_GPT_PROXY')),
         'aggregation': '维度内细则权重归一化，官方维度权重加权；先均每位裁判两次，再等权均两裁判',
     }
 
@@ -169,7 +170,10 @@ def fetch_judgment(provider, payload, config, packet):
     if not key or not base:
         raise ValueError('缺少裁判配置：' + key_name + '或服务地址')
     headers = {'Authorization': 'Bearer ' + key}
-    with httpx.Client(timeout=httpx.Timeout(240, connect=25), trust_env=False, follow_redirects=False) as client:
+    # 仅裁判客户端使用显式代理，网页读取与系统/TUN配置不受影响。
+    proxy = os.getenv('EVAL_GPT_PROXY') if provider == 'gpt' else None
+    with httpx.Client(timeout=httpx.Timeout(240, connect=25), trust_env=False,
+                      proxy=proxy, follow_redirects=False) as client:
         if provider == 'gpt':
             response = client.post(base + '/responses', headers=headers, json=payload)
             if response.status_code != 200:
