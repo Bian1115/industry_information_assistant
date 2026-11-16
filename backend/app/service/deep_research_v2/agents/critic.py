@@ -75,7 +75,7 @@ class CriticMaster(BaseAgent):
             "summary": assessment["summary"], "strength_points": result["strength_points"],
         })
 
-        # 总分严格超过60分即交付；保留问题清单，不再因此补搜、增章或返工。
+        # 总分大于等于60分即交付；保留问题清单，不再因此补搜、增章或返工。
         if state["quality_verdict"] == "pass":
             state["phase"] = ResearchPhase.COMPLETED.value
         elif state["iteration"] >= state["max_iterations"]:

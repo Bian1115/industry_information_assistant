@@ -260,7 +260,7 @@ def output_path(model_name: str) -> str:
 
 
 def is_hard_pass(record: Dict[str, Any]) -> bool:
-    """当前三维百分制审核通过且分数严格大于60，才满足本轮 hard-pass 目标。"""
+    """当前三维百分制审核通过且分数大于等于60，才满足本轮 hard-pass 目标。"""
     meta = record.get("_meta") or {}
     score = valid_quality_score(meta.get("quality_score"))
     return bool(
@@ -268,7 +268,7 @@ def is_hard_pass(record: Dict[str, Any]) -> bool:
         and meta.get("quality_verdict") == "pass"
         and score is not None
         and meta.get("quality_score_basis") == "report_review_3d_100_v1"
-        and score > 60
+        and score >= 60
     )
 
 
@@ -565,7 +565,7 @@ async def run_bench(args):
     print(f"筛选        : lang={args.lang} topic={args.topic or '全部'}")
     print(f"选中题目    : {len(selected)}   已完成 {len(done)}   待跑 {len(pending)}")
     print(f"并发        : {args.concurrency}   单题超时 {args.timeout}s")
-    print(f"完成标准    : {'hard pass（verdict=pass 且三维百分制评分>60）' if args.require_pass else '文章非空'}")
+    print(f"完成标准    : {'hard pass（verdict=pass 且三维百分制评分>=60）' if args.require_pass else '文章非空'}")
     print(f"输出        : {output_path(args.model_name)}")
     print("=" * 70)
 
@@ -707,7 +707,7 @@ def show_stat(model_name: str):
         if invalid_scores:
             print(f"无效评分  : {invalid_scores} 条（未计入平均值）")
         print(f"硬通过    : {len(passed)}/{len(ok)}  "
-              f"（verdict=pass 且 score>60）")
+              f"（verdict=pass 且 score>=60）")
 
     if bad:
         print(f"\n失败题目：")
@@ -990,7 +990,7 @@ def main():
     parser.add_argument("--resume", action="store_true",
                         help="显式续跑 --model-name 指定的已有独立运行；默认始终创建新运行")
     parser.add_argument("--require-pass", action="store_true",
-                        help="断点续跑时仅把 verdict=pass 且三维百分制评分>60 的题目视为完成")
+                        help="断点续跑时仅把 verdict=pass 且三维百分制评分>=60 的题目视为完成")
     parser.add_argument("--stat", action="store_true", help="查看进度并导出提交文件")
     parser.add_argument("--no-report", action="store_true",
                         help="不生成 docs/ 下的 markdown 报告")

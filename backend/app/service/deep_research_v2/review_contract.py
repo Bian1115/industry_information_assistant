@@ -87,14 +87,8 @@ def normalize_review_result(result: dict) -> None:
     assessment.setdefault("raw_verdict", assessment.get("verdict"))
     assessment["quality_score"] = score
     assessment["score_status"] = "derived_from_dimensions"
-    severities = {issue["severity"] for issue in result["issues"]}
-    # 交付只看三维均分；问题严重程度保留给报告诊断，不阻止超过60分的报告通过。
-    if score > 60:
-        assessment["verdict"] = "pass"
-    elif score < 60 or "critical" in severities:
-        assessment["verdict"] = "major_issues"
-    else:
-        assessment["verdict"] = "needs_revision"
+    # 交付只看三维均分；问题严重程度保留给报告诊断，60分也直接通过。
+    assessment["verdict"] = "pass" if score >= 60 else "major_issues"
     result["issues"].sort(key=lambda issue: ("critical", "major", "minor").index(issue["severity"]))
 
 

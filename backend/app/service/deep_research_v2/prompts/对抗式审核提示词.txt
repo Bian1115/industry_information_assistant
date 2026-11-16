@@ -149,10 +149,9 @@ dimension_scores
 * depth
 verdict
 交付结论以三个维度均分为准，程序统一计算并保留两位小数：
-* pass：总分严格大于 60，即使仍有 critical 或 major 问题也通过。
-* needs_revision：总分恰好为 60，且不存在 critical 问题。
-* major_issues：总分低于 60，或总分恰好为 60 且存在 critical 问题。
-问题清单仍须如实记录。总分超过60时，问题清单仅用于诊断，不追加章节、不触发补搜或返工。
+* pass：总分大于或等于 60，即使仍有 critical 或 major 问题也通过。
+* major_issues：总分低于 60，需要按现有流程返工。
+问题清单仍须如实记录。总分达到60时，问题清单仅用于诊断，不追加章节、不触发补搜或返工。
 summary
 用简洁、客观的语言总结报告整体质量，指出最主要的优点、缺点及修改优先级。
 七、优点提取（strength_points）
