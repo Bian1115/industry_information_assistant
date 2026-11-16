@@ -41,8 +41,10 @@ class CriticMaster(BaseAgent):
         result["issues"].extend(deterministic_critic_issues(state))
         validate_critic_issues(result)
         normalize_review_result(result)
-        bind_issue_targets(state, result["issues"])
         assessment = result["overall_assessment"]
+        # 章节定位用于执行返工；已达交付分数的意见只留档，不因定位失败阻断交付。
+        if assessment["verdict"] != "pass":
+            bind_issue_targets(state, result["issues"])
 
         # 新提示词不含旧问题复查字段；历史留档，当前问题由本轮完整审核替换。
         if state.get("quality_score_basis") == QUALITY_SCORE_BASIS:
@@ -73,7 +75,7 @@ class CriticMaster(BaseAgent):
             "summary": assessment["summary"], "strength_points": result["strength_points"],
         })
 
-        # 通过判断优先：60 分且无 major/critical 即通过，minor 补搜建议不阻塞。
+        # 总分严格超过60分即交付；保留问题清单，不再因此补搜、增章或返工。
         if state["quality_verdict"] == "pass":
             state["phase"] = ResearchPhase.COMPLETED.value
         elif state["iteration"] >= state["max_iterations"]:

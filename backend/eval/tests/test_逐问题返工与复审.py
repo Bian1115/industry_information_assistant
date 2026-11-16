@@ -59,8 +59,8 @@ def work(*issues):
     return state
 
 
-def verdict(issues=None):
-    return quality_tests.review(80, issues)
+def verdict(issues=None, score=80):
+    return quality_tests.review(score, issues)
 
 
 class WriterIssueTests(unittest.IsolatedAsyncioTestCase):
@@ -224,7 +224,7 @@ class RealAgentGraphTests(unittest.IsolatedAsyncioTestCase):
         writer = make_writer(synthesis([]), revised, synthesis([]))
         critic = quality_tests.CriticReviewFlowTests._make_critic()
         critic._review_content = AsyncMock(side_effect=[
-            verdict(issues=[issue(requires_new_search=search, search_query="公司收入及统计范围" if search else "")]),
+            verdict(score=50, issues=[issue(requires_new_search=search, search_query="公司收入及统计范围" if search else "")]),
             verdict(),
         ])
         scout = make_scout()
