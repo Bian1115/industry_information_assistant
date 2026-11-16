@@ -227,6 +227,12 @@ async def checkpointer_lifespan(app: Any, database_url: Optional[str] = None):
     await pool.open()
     try:
         await pool.wait()
+        from .budget_schema import require_budget_schema
+        readiness = await asyncio.to_thread(require_budget_schema, database_url or checkpoint_database_url())
+        app.state.research_schema_readiness = readiness
+        if readiness["migration_review_required"]:
+            logger.warning("研究预算结构已核对，但迁移登记仍需审查：%s；未自动修改版本", readiness["revisions"])
+        logger.info("研究预算三表及字段、约束、索引、账号权限检查通过")
         app.state.research_checkpointer = LeaseFencedPostgresSaver(pool)
         app.state.research_checkpointer_pool = pool
         logger.info("LangGraph PostgreSQL 检查点连接池已就绪")

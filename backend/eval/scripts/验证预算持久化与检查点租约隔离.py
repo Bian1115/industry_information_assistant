@@ -11,6 +11,7 @@ import time
 import traceback
 import uuid
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,7 +36,7 @@ from service.deep_research_v2.budget_ledger import PostgresRuntimeBudget, curren
 from service.deep_research_v2.graph import agents_by_phase, build_graph, graph_config, pack_state
 from service.deep_research_v2.stage_runtime import StageBudgetExceeded, consumed_tokens, make_execute_stage
 from service.deep_research_v2.state import create_initial_state
-from models.research import ResearchRun
+from models.research import ResearchRun, AgentEvent
 from models.research_budget import ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall
 from test_单主链路图 import FakeAgent, make_agents
 from test_Writer章节检查点 import Scenario, initial_state
@@ -123,9 +124,15 @@ async def worker(args):
             events = await collect(graph, pack_state(initial_state()) if args.worker == "crash" else None, lease.run_id)
         state = (await graph.aget_state(graph_config(lease.run_id))).values["research"]
         budget = await read_runtime_budget(pool, lease.run_id)
+        async with pool.connection() as conn:
+            cursor = await conn.execute(
+                "SELECT payload FROM agent_events WHERE run_id=%s AND event_type='section_content' ORDER BY seq",
+                (lease.run_id,),
+            )
+            # 当前协议复用已提交的原事件，不再生成带 restored 标志的新事件。
+            section_events = [row["payload"]["content"]["section_id"] for row in await cursor.fetchall()]
         save(out, "章节续跑与预算结果.json", {"calls": dict(scenario.calls), "status": state["status"],
-            "restored_sections": [e["content"]["section_id"] for e in events
-                                  if e["type"] == "section_content" and e["content"].get("restored")],
+            "persisted_section_ids": section_events,
             "known_tokens": budget["known_tokens"], "charged_tokens": budget["charged_tokens"],
             "unknown_usage_calls": budget["unknown_usage_calls"], "budget": budget,
             "checkpoint_charged_tokens": consumed_tokens(state)})
@@ -382,7 +389,7 @@ class Validation:
             final = json.loads((self.out / "章节续跑与预算结果.json").read_text())
             assert final["status"] == "completed"
             assert final["calls"] == {"sec_3": 1, "synthesis": 1}
-            assert final["restored_sections"] == ["sec_1", "sec_2"]
+            assert final["persisted_section_ids"] == ["sec_1", "sec_2", "sec_3"]
             assert final["known_tokens"] == 400 and final["charged_tokens"] == final["checkpoint_charged_tokens"] == 520
             assert final["unknown_usage_calls"] == 1
             return {"SIGKILL退出码": killed_code, "已保存章节重复生成": 0, "累计已知token": 400,
@@ -400,7 +407,7 @@ async def controller(args):
         raise FileExistsError("请使用新的中文结果目录，不覆盖历史实验")
     schema = "budget_fence_test_" + uuid.uuid4().hex
     created, pool, engine = False, None, None
-    result = {"评估日期": "2026-10-14", "时区": "Asia/Singapore", "隔离schema": schema,
+    result = {"评估日期": datetime.now(ZoneInfo("Asia/Singapore")).date().isoformat(), "时区": "Asia/Singapore", "隔离schema": schema,
               "真实模型或搜索请求": 0, "业务schema修改": False, "隔离schema已清理": False}
     try:
         async with await connect() as admin:
@@ -408,7 +415,8 @@ async def controller(args):
             created = True
         async with await connect(schema) as conn:
             await conn.execute("CREATE TABLE users (id uuid PRIMARY KEY)")
-            for model in (ResearchRun,):
+            # 当前图将完成事件与检查点一并提交，隔离夹具必须包含事件表。
+            for model in (ResearchRun, AgentEvent):
                 await conn.execute(str(CreateTable(model.__table__).compile(dialect=postgresql.dialect())))
             await AsyncPostgresSaver(conn).setup()
         info = conninfo_to_dict(checkpoint_database_url())

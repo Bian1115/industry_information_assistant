@@ -53,30 +53,28 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning("Redis 会话工作记忆不可用，将降级为 PostgreSQL 上下文重建")
 
-    # 仅启动记忆与语义上下文维护任务，不再启动行业资讯自动采集。
-    try:
-        from service.scheduler_service import init_scheduler
-        await init_scheduler()
-        logger.info("记忆维护调度器启动成功")
-    except Exception as e:
-        logger.error(f"定时任务调度器启动失败: {e}")
-
     # LangGraph 检查点是研究执行位置的权威来源，连接不可用时不应放行研究请求。
     # checkpoint-postgres 走 psycopg3 异步连接，不复用现有的 psycopg2 会话。
     # 建表是独立部署步骤（python -m service.deep_research_v2.checkpointer）。
     from service.deep_research_v2.checkpointer import checkpointer_lifespan
 
     async with checkpointer_lifespan(app):
-        yield
-
-    # 关闭时执行
-    logger.info("应用关闭中...")
-    try:
-        from service.scheduler_service import get_scheduler_service
-        scheduler = get_scheduler_service()
-        scheduler.stop()
-    except Exception as e:
-        logger.error(f"定时任务调度器关闭失败: {e}")
+        # 数据库检查成功后才启动会修改数据的定时维护任务。
+        try:
+            from service.scheduler_service import init_scheduler
+            await init_scheduler()
+            logger.info("记忆维护调度器启动成功")
+        except Exception as e:
+            logger.error(f"定时任务调度器启动失败: {e}")
+        try:
+            yield
+        finally:
+            logger.info("应用关闭中...")
+            try:
+                from service.scheduler_service import get_scheduler_service
+                get_scheduler_service().stop()
+            except Exception as e:
+                logger.error(f"定时任务调度器关闭失败: {e}")
 
 
 app = FastAPI(
