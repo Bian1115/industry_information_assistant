@@ -149,9 +149,9 @@ def make_execute_stage(
             else:
                 total_elapsed = elapsed_before + phase_elapsed
                 tokens = completed_tokens + int(getattr(agent, "llm_total_tokens", 0) or 0) - tokens_before
-            if phase_elapsed > phase_limit:
+            if phase_limit > 0 and phase_elapsed > phase_limit:
                 raise StageBudgetExceeded(f"{agent_name} 阶段超过 {phase_limit}s 预算")
-            if total_elapsed > total_limit:
+            if total_limit > 0 and total_elapsed > total_limit:
                 raise StageBudgetExceeded(f"研究任务超过 {total_limit}s 总预算")
             if token_limit > 0 and tokens > token_limit:
                 raise StageBudgetExceeded(f"研究任务超过 {token_limit} token 预算")

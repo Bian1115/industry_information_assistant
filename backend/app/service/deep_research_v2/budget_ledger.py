@@ -100,7 +100,7 @@ class PostgresRuntimeBudget:
 
     @staticmethod
     def _check(budget, extra_tokens=0):
-        if budget["elapsed_seconds"] >= budget["total_limit_seconds"]:
+        if budget["total_limit_seconds"] > 0 and budget["elapsed_seconds"] >= budget["total_limit_seconds"]:
             _exceeded("研究任务累计时长预算已耗尽（含失败尝试）")
         if budget["token_limit"] > 0 and budget["charged_tokens"] + extra_tokens > budget["token_limit"]:
             _exceeded("研究任务累计token预算不足（含失败及未知usage预留）")
