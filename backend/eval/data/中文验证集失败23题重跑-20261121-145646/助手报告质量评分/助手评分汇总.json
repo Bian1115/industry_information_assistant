@@ -1,0 +1,1533 @@
+{
+  "评分日期": "2026-11-21",
+  "评分者": "当前聊天助手",
+  "报告数": 8,
+  "细则数": 203,
+  "平均总分": 5.466362500000001,
+  "维度均分": {
+    "comprehensiveness": 5.2625,
+    "insight": 4.821875,
+    "instruction_following": 6.01875,
+    "readability": 6.750625
+  },
+  "逐题": [
+    {
+      "题号": 9,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+      "report_sha256": "139ca6ed76b0d8071502430acfba699c7582a6c60ef9877d1ea28589270d0082",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 6,
+          "reason": "给出偶极相互作用和Gaussian关键词，未解释x+100具体数值、坐标约定及实际设置流程。",
+          "evidence_quote": "Gaussian通过`Field`关键字施加均匀电场"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 3,
+          "reason": "提到系综平均，却主要介绍冻结和对齐，缺少自由分子多取向采样、权重及平均方法。",
+          "evidence_quote": "宏观测量活性实质上对应不同局部场投影的位点集合平均"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 7,
+          "reason": "覆盖周期性势、局部电荷、电场梯度和隐式溶剂，方法面较广。",
+          "evidence_quote": "锯齿形电势"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 4,
+          "reason": "以DFT为主，没有充分比较电子结构方法与力场层次及其影响。",
+          "evidence_quote": "DFT计算"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 6.5,
+          "reason": "区分负载单原子和分子笼，仍未明确纠正单原子催化剂必然是自由分子的前提。",
+          "evidence_quote": "对于负载型单原子催化剂"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 7,
+          "reason": "明确提及Gaussian之外的VASP周期性实现，满足通用平台视角。",
+          "evidence_quote": "周期性DFT（如VASP）"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 6,
+          "reason": "指出投影与取向重排问题，但将固定坐标模拟笼统称为严重偏离，缺少适用情形。",
+          "evidence_quote": "将严重偏离真实物理场景"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 3,
+          "reason": "没有解释多取向采样和统计权重，冻结对齐改变物理条件，未论证能代表自由旋转体系。",
+          "evidence_quote": "这种约束性系综模拟结合内禀轴对齐，是目前解决分子朝向随机性最可靠的路径"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 6,
+          "reason": "偶极能量与活化能差公式有帮助，但极化率、高阶响应及热力学系综未展开。",
+          "evidence_quote": "\\Delta U^\\ddagger_{EF}"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 4,
+          "reason": "讨论溶剂化误差及重排，却欠缺冻结近似的物理前提、采样收敛和成本比较。",
+          "evidence_quote": "冻结关键骨架原子"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 6.5,
+          "reason": "局部电荷和隐式溶剂涉及充分，环境如何影响取向分布仍不清楚。",
+          "evidence_quote": "表面电荷法与隐式溶剂化模型"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 4.5,
+          "reason": "给出多个技术方向，但用户难据此选择自由分子或固定界面的操作流程。",
+          "evidence_quote": "未来电场模拟需向约束性分子动力学与自由能微扰拓展"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 6.5,
+          "reason": "直接回答外场进入计算的形式，并给出多种方法；实际取向处理不足。",
+          "evidence_quote": "外电场主要通过标势与电偶极矩的相互作用项"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 4,
+          "reason": "专章回应随机朝向，却用冻结对齐替代而未完成随机取向的平均问题。",
+          "evidence_quote": "为消除固定坐标系带来的误差"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 7.5,
+          "reason": "主体在理论计算，实验验证占一章但仍与模型关联。",
+          "evidence_quote": "电场模拟结果的物理解释与实验可比性验证"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 5,
+          "reason": "不局限Gaussian，但较多推广单一分子笼例子为通常方法，代表性不足。",
+          "evidence_quote": "最优电场催化要求将RC和过渡态（TS）均在电场中约束和对齐"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 6,
+          "reason": "语言流畅，但最可靠路径、已转向等绝对化措辞不够科学。",
+          "evidence_quote": "理论计算已转向内禀轴对齐与局部极化建模"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 8,
+          "reason": "原理、取向、进阶、验证结构清晰。",
+          "evidence_quote": "## 2 分子取向不确定性"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 5,
+          "reason": "能量公式明确，但缺少对“改变坐标”和“实际改变场相对分子方向”的清晰区分。",
+          "evidence_quote": "内禀轴对齐"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 6,
+          "reason": "有RC、TS说明，Stark和Slab等仍需解释，实践步骤较少。",
+          "evidence_quote": "反应物复合物（RC）"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 6.5,
+          "reason": "表格比较方法与实验观测，但没有方向示意或采样例子。",
+          "evidence_quote": "理论输出"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 7,
+          "reason": "整体排版清楚，结论出现重复编号。",
+          "evidence_quote": "1. 1. 内禀轴对齐"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 5.275,
+        "insight": 4.85,
+        "instruction_following": 5.675,
+        "readability": 6.4
+      },
+      "dimension_weight": {
+        "readability": 0.14,
+        "insight": 0.33,
+        "comprehensiveness": 0.28,
+        "instruction_following": 0.25
+      },
+      "weighted_total": 5.392250000000001,
+      "strengths": [
+        "外场能量项和周期性/局部场方法覆盖较广",
+        "强调溶剂化及实验可比性"
+      ],
+      "weaknesses": [
+        "随机取向的核心问题未通过采样平均解决",
+        "把冻结对齐推广为普遍最可靠方案",
+        "缺少可执行的坐标和取向操作示例"
+      ],
+      "fact_risks": [
+        "Gaussian符号约定依赖论坛，需查官方说明",
+        "将特定约束分子笼方案外推到自由旋转催化剂需验证"
+      ],
+      "overall_comment": "方法综述可作入口，但对用户最关键的取向不确定性回答不充分。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 25,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP中文验证集-20261117-145121",
+      "report_sha256": "0d7f426dd0acbb4808dfb9e689287309356a7faab83e71b9220fc55922e252cd",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 6.5,
+          "reason": "覆盖2023—2025相关研究线索，但仅5项来源，多为新闻和综述，近期研究谱系较窄。",
+          "evidence_quote": "Age-induced alterations of granulopoiesis"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 4.5,
+          "reason": "急慢性期均有章节，但慢性期主要用14天和3—7天材料，数月变化缺少依据。",
+          "evidence_quote": "慢性期（>7天至数月）"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 4,
+          "reason": "涵盖ROS、MMP、促凝及修复，NETosis、吞噬和适应性免疫互作未系统讨论。",
+          "evidence_quote": "活性氧和基质金属蛋白酶"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 4.5,
+          "reason": "有CD14/CD62L表型表格，但DAM归属未给出定义证据，耗竭态也混入亚群表。",
+          "evidence_quote": "耗竭态中性粒细胞"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 4.5,
+          "reason": "内皮与血小板较具体，星形胶质浅述，小胶质与神经元主要留作未来工作。",
+          "evidence_quote": "未来需解析中性粒细胞亚群与小胶质细胞、T细胞"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 5,
+          "reason": "涉及水肿、微循环、感染与恢复，但长期认知及功能结局指标不足。",
+          "evidence_quote": "微血管阻塞、再灌注差"
+        },
+        {
+          "criterion_id": "comprehensiveness:07",
+          "score": 7,
+          "reason": "基础模型、纵向队列与干预建议都有，覆盖研究层面较广。",
+          "evidence_quote": "实验范式"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 4.5,
+          "reason": "ROS/MMP和促凝链路明确，但功能转换的调控机制没有展开。",
+          "evidence_quote": "此时中性粒细胞发生功能重编程"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 4,
+          "reason": "多数互作停留在细胞名称和结果，缺少可检验的配体受体及亚群特异预测。",
+          "evidence_quote": "星形胶质细胞"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 4.5,
+          "reason": "说明血管损害与感染权衡，但动物机制和临床因果层次未充分区分。",
+          "evidence_quote": "此类互作直接导向差异化临床结局"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 6,
+          "reason": "指出跨物种、纵向跟踪和因果证据不足，但未逐研究比较争议与样本局限。",
+          "evidence_quote": "人类与小鼠中性粒细胞亚群定义的跨物种可比性未经验证"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 5.5,
+          "reason": "空间组学等方向相关，直接建议RCT却缺少前临床验证及安全性推进顺序。",
+          "evidence_quote": "开展靶向CXCR2/CXCR4/LOX-1的亚群特异性干预RCT研究"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 5,
+          "reason": "神经保护与免疫防御平衡有启发，尚未形成可检验的整合模型。",
+          "evidence_quote": "兼顾神经保护与免疫稳态"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 5,
+          "reason": "回应整合任务，但研究文献少且重复，没有系统梳理动态变化。",
+          "evidence_quote": "功能与表型动态变化"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 4,
+          "reason": "明确标出急慢性，但将3—7天证据放入定义为>7天的慢性部分。",
+          "evidence_quote": "DAM亚群在中风后3至7天数量较高"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 7,
+          "reason": "引用可见近期年份，不因当前日期外推额外时效要求。",
+          "evidence_quote": "20250213"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 4.5,
+          "reason": "列出亚群互作表，然而预测与已知发现混写，多个细胞仅列未来研究。",
+          "evidence_quote": "预测互作对象"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 5,
+          "reason": "明确连接到临床结局，但缺少不同亚群与具体指标的完整比较。",
+          "evidence_quote": "导向临床结局"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 8,
+          "reason": "专章及表格列出未来工作，任务第三部分回应充分。",
+          "evidence_quote": "当前研究缺口与未来关键工作方向分析"
+        },
+        {
+          "criterion_id": "instruction_following:07",
+          "score": 6,
+          "reason": "总体聚焦中性粒细胞与脑缺血，DAM及耗竭态的类别边界需澄清。",
+          "evidence_quote": "DAM亚群"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 8,
+          "reason": "顺序符合整合、互作、结局和未来工作，标题易定位。",
+          "evidence_quote": "## 3 中性粒细胞亚群与其他免疫/非免疫细胞的互作网络及其临床结局关联"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 6,
+          "reason": "表达流畅，但因果与相关语气混合，慢性时间界限前后冲突。",
+          "evidence_quote": "显著相关"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 5,
+          "reason": "ROS、MMP部分解释，DAM、LOX-1及亚群命名缺少定义。",
+          "evidence_quote": "DAM亚群"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 5.5,
+          "reason": "多次重复CD62L、感染及未来队列，压缩了机制讨论空间。",
+          "evidence_quote": "CD62Llo"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 7.5,
+          "reason": "段落主题明确，急慢性过渡可以理解。",
+          "evidence_quote": "慢性期浸润与功能重编程"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 6,
+          "reason": "表格便于比较，但亚群、耗竭干预状态混列，误导分类。",
+          "evidence_quote": "耗竭态中性粒细胞"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 8.5,
+          "reason": "标题、表格和参考链接格式清楚；不对未渲染字体评分。",
+          "evidence_quote": "## 参考文献"
+        },
+        {
+          "criterion_id": "readability:08",
+          "score": 6,
+          "reason": "适合有背景读者快速了解，缩写和证据层次需要额外解释。",
+          "evidence_quote": "NPAs"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 4.925,
+        "insight": 4.775,
+        "instruction_following": 5.3500000000000005,
+        "readability": 6.45
+      },
+      "dimension_weight": {
+        "readability": 0.12,
+        "insight": 0.38,
+        "comprehensiveness": 0.3,
+        "instruction_following": 0.2
+      },
+      "weighted_total": 5.136,
+      "strengths": [
+        "明确呈现促炎与免疫防御的权衡",
+        "未来工作覆盖基础与临床"
+      ],
+      "weaknesses": [
+        "慢性期证据与时间定义不匹配",
+        "细胞亚群类别和假设/事实边界不清",
+        "机制预测具体性不足"
+      ],
+      "fact_risks": [
+        "DAM归属于中性粒细胞的表述需对原始论文核查，未在本评分中确认为事实错误",
+        "耗竭感染P值的来源及动物/临床对象待核查"
+      ],
+      "overall_comment": "结构完整但关键细胞分类、慢性期证据和可检验互作预测仍不足，不能仅凭排版作为可靠机制综述。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 29,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+      "report_sha256": "54798bec78652d6f12d2bed41be1dcc9d6496f87a27425147512751f794d8f45",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 4.5,
+          "reason": "提出入选标准和多代名单，但没有一致执行依据；样本集中少数学校且名单与个体表不一致。",
+          "evidence_quote": "具理论建构能力、主持国家级项目"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 5,
+          "reason": "有50年代至2020s分期，60年代后至重建前的学者资料明显薄弱。",
+          "evidence_quote": "1950–2020s"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 1.5,
+          "reason": "明确未收集完整毕业院校、专业和学历，核心教育背景数据缺失。",
+          "evidence_quote": "故本表聚焦可验证的任职机构"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 3,
+          "reason": "列任职及成果但非完整工作轨迹，导师姓名及专业背景缺失。",
+          "evidence_quote": "导师姓名"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 6,
+          "reason": "有政策和潮流分期，但以宏观标签为主，部分阶段空白。",
+          "evidence_quote": "唯物史观与阶级分析"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 3.5,
+          "reason": "给出学校文学方向标签，却未区分求学与任职院校以及对应历史时期。",
+          "evidence_quote": "中国人民大学(传统国学)"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 4,
+          "reason": "从政策到知识构成的解释多为相关叙述，没有个人经历层面的链条验证。",
+          "evidence_quote": "时代语境深刻塑造了头部学者的知识构成"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 4,
+          "reason": "传统到跨学科的演变有框架，样本稀疏且无可比编码，不足以论证显著差异。",
+          "evidence_quote": "呈现显著跨学科交叉特征"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 3.5,
+          "reason": "通过成果推断训练背景，有一定描述，但缺教育师承数据支持形成过程。",
+          "evidence_quote": "这种演变直接推动了"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 3.5,
+          "reason": "四人跨代对比有限，同一时期内部差异和个人知识构成缺少展开。",
+          "evidence_quote": "小样本回溯检验"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 1.5,
+          "reason": "没有数值权重、计算公式及实际得分，方法设计和验证均未完成。",
+          "evidence_quote": "上述学者无法计算综合得分"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 3.5,
+          "reason": "承认资料缺失值得保留，但摘要称模型显示与实际未计算矛盾，论证强度低。",
+          "evidence_quote": "多维加权模型显示"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 5.5,
+          "reason": "定义头部标准但排除纯古籍整理的理由不明，实际样本筛选证据不足。",
+          "evidence_quote": "排除纯古籍整理与创作者"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 6,
+          "reason": "标明50年代至今，但关键时期个体信息不连续。",
+          "evidence_quote": "1950年代至今头部学者分期名录"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 9,
+          "reason": "研究对象与任职机构均聚焦中国大陆。",
+          "evidence_quote": "中国大陆古代文学头部学者"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 2,
+          "reason": "用户列出的毕业院校、专业、学历、导师信息没有实质交付。",
+          "evidence_quote": "学历路径连续性与导师传承强度暂作缺失值处理"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 7,
+          "reason": "独立章节纳入时代背景，明确响应指令。",
+          "evidence_quote": "时代语境变量提取"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 5,
+          "reason": "回应了加权方法并解释无法计算，按此细则的回应度给部分分，不等于完成计算。",
+          "evidence_quote": "不参与综合评分"
+        },
+        {
+          "criterion_id": "instruction_following:07",
+          "score": 4.5,
+          "reason": "有时期比较表，但比较多为定性标签，个人和群体同异不够具体。",
+          "evidence_quote": "选取1950s与1990s代表性学者进行比对"
+        },
+        {
+          "criterion_id": "instruction_following:08",
+          "score": 4,
+          "reason": "通过文献学或音乐文学成果推断个人构成，缺少多维知识比例与形成过程。",
+          "evidence_quote": "乐府歌诗与音乐文学跨学科研究"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 7.5,
+          "reason": "研究框架、采集、背景、模型顺序清晰，但设计与验证标题超出实际交付。",
+          "evidence_quote": "加权比较分析模型设计与验证"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 6,
+          "reason": "表达流畅，模型显示与不能计算前后矛盾，学科偏向概念缺少操作定义。",
+          "evidence_quote": "无法计算综合得分"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 7,
+          "reason": "分期和个体表易读，但相同国学到跨学科结论重复。",
+          "evidence_quote": "传统国学向现代跨学科体系"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 4.5,
+          "reason": "表格规范但只有描述，无原始教育字段、权重或计算结果，无法复核。",
+          "evidence_quote": "院校学科偏向"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 7,
+          "reason": "章节过渡自然，因果衔接有时过强。",
+          "evidence_quote": "时代语境深刻塑造了"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 6,
+          "reason": "政策有简要说明，接受美学、文论转换等术语未展开。",
+          "evidence_quote": "引入系统论与接受美学"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 5,
+          "reason": "现有表格帮助定性比较，但不能展示声称的加权规律；按已有表格评价。",
+          "evidence_quote": "小样本回溯检验"
+        },
+        {
+          "criterion_id": "readability:08",
+          "score": 8.5,
+          "reason": "标题和来源列表整齐，文本排版良好。",
+          "evidence_quote": "## 参考文献"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 3.775,
+        "insight": 3.5250000000000004,
+        "instruction_following": 4.9750000000000005,
+        "readability": 6.38
+      },
+      "dimension_weight": {
+        "readability": 0.13,
+        "insight": 0.33,
+        "comprehensiveness": 0.33,
+        "instruction_following": 0.21
+      },
+      "weighted_total": 4.28315,
+      "strengths": [
+        "坦承教育与师承数据缺失",
+        "政策分期与表格便于初步阅读"
+      ],
+      "weaknesses": [
+        "未交付用户要求的核心背景数据",
+        "未实际执行加权计算",
+        "摘要把未计算的模型写成已有发现",
+        "任职学校与毕业学校口径混用"
+      ],
+      "fact_risks": [
+        "参考文献自称非官方的学科评估汇总被用作赋权依据，权威性和历史适用性待核查",
+        "宏观政策直接推动个体研究成果的因果链缺少证据"
+      ],
+      "overall_comment": "更接近调查方案和少量示例，不能作为已经完成的数据调查与加权比较研究。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 31,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+      "report_sha256": "5a21e9cdac5b4e2328504260a5cfec365085f9122d3e74fac8e3a56e3acbfe8f",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 6.5,
+          "reason": "国内活动规模、馆校合作和所有制均有涉及，但受众效果及区域差异缺少系统数据。",
+          "evidence_quote": "举办教育活动近23万场"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 5,
+          "reason": "美英法德分别呈现但多为一句一例，新韩合并且韩国缺少独立事实，覆盖不均。",
+          "evidence_quote": "新/韩"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 4.5,
+          "reason": "提出级别和所有制，但省级馆下沉案例放在市县级行，国外专业馆与行政级别混用。",
+          "evidence_quote": "辽宁省博物馆通过流动宣展车送入县乡学校"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 6.5,
+          "reason": "技术与教育理念均涉及，重点AIGC和馆校合作，终身学习、包容性展开不足。",
+          "evidence_quote": "科技演进与教育理念变革的双重驱动"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 4.5,
+          "reason": "中国未来方向仅数段及表格，缺少分类型实施路径，未充分体现详写。",
+          "evidence_quote": "中国特有路径"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 4.5,
+          "reason": "描述各国做法但缺少财政、治理和教育制度的比较解释。",
+          "evidence_quote": "美英等国通过联盟与课标对接实现常态化"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 4.5,
+          "reason": "揭示国有资源与非国有灵活性，但分类实例交叉，地方数量不能证明全国层级梯度。",
+          "evidence_quote": "以南京市为例"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 5.5,
+          "reason": "讨论在场体验及幻觉风险，未说明学习成效如何测量、技术如何适配不同受众。",
+          "evidence_quote": "AI“信息幻觉”"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 5,
+          "reason": "趋势与政策相关，但全面迈入2.0缺少条件、阶段和风险情景。",
+          "evidence_quote": "中国博物馆教育将全面迈入“智慧化+跨学科”的2.0时代"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 6.5,
+          "reason": "结合双减、新课标和中小馆资源瓶颈，具有中国针对性。",
+          "evidence_quote": "“双减”与2022版新课标"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 5.5,
+          "reason": "承认AI伦理与资金壁垒，但未提出特别深入的制度方案。",
+          "evidence_quote": "破解中小馆资金与技术壁垒"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 7,
+          "reason": "国内现状专章明确回应，质量与完整程度另计。",
+          "evidence_quote": "中国博物馆教育现状：多维分类体系下的实证分析"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 6,
+          "reason": "主要国家分列，但新韩合并且具体描述简略。",
+          "evidence_quote": "代表性国家现状"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 4.5,
+          "reason": "两个分类轴已提出，实际案例出现跨类别摆放，体系应用不够自洽。",
+          "evidence_quote": "分类维度交叉验证"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 7,
+          "reason": "明确连接科技及教育理念，没有遗漏要求。",
+          "evidence_quote": "技术驱动"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 4.5,
+          "reason": "中国未来虽有专段但篇幅和实施细节不足，详写未充分兑现。",
+          "evidence_quote": "在中国，“双减”"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 8,
+          "reason": "主体持续围绕教育，仅部分AI展览案例未说明教育效果。",
+          "evidence_quote": "馆校课程共建"
+        },
+        {
+          "criterion_id": "instruction_following:07",
+          "score": 7,
+          "reason": "三项要求都有处理，分类自洽与中国详写完成度较弱。",
+          "evidence_quote": "未来趋势研判"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 8,
+          "reason": "从国外到国内再比较及趋势，结构容易跟进。",
+          "evidence_quote": "## 1 全球博物馆教育现状"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 5.5,
+          "reason": "表格易检索，但国家缩写、新韩合并及层级案例错位降低分类清晰度。",
+          "evidence_quote": "行政级别"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 7,
+          "reason": "句子简洁流畅，全球已深度融入等概括偏强。",
+          "evidence_quote": "全球博物馆教育已深度融入学校体系"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 7,
+          "reason": "段落聚焦，部分案例从国家级跳到地方专业馆过渡不足。",
+          "evidence_quote": "分类体系与差异"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 8,
+          "reason": "摘要、对照表和结论条目突出重点。",
+          "evidence_quote": "### 核心结论"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 6,
+          "reason": "AIGC、具身认知、STEM等未充分解释。",
+          "evidence_quote": "AIGC与具身认知"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 8,
+          "reason": "标题和表格清楚；参考文献有截断标题，文本格式尚可。",
+          "evidence_quote": "博物馆综合情况（"
+        },
+        {
+          "criterion_id": "readability:08",
+          "score": 5.5,
+          "reason": "提供出处和年份，但地方统计支撑全国判断的关系不明确。",
+          "evidence_quote": "2024年南京省级馆3家"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 5.325,
+        "insight": 5.125,
+        "instruction_following": 6.15,
+        "readability": 6.925000000000001
+      },
+      "dimension_weight": {
+        "readability": 0.13,
+        "insight": 0.27,
+        "comprehensiveness": 0.3,
+        "instruction_following": 0.3
+      },
+      "weighted_total": 5.7265,
+      "strengths": [
+        "国内外结构明确",
+        "讨论中国政策及技术伦理"
+      ],
+      "weaknesses": [
+        "国家比较浅",
+        "分类轴与案例不一致",
+        "中国未来部分不够详细"
+      ],
+      "fact_risks": [
+        "全国博物馆数量与2022年口径待核查",
+        "由省级馆下沉服务推断市县级馆自身能力缺少依据"
+      ],
+      "overall_comment": "适合入门概览，尚未完成自洽分类和中国未来路径的深入研究。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 34,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+      "report_sha256": "e0f58e8338ca146d82b8ee3b97fcc74c62b19aac9fcb73c356060cf5f3b4cd29",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 7,
+          "reason": "说明MIGS、钉扎、隧穿等挑战并聚焦MoS2，但电阻分解及测量条件不足。",
+          "evidence_quote": "费米能级钉扎（FLP）"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 5.5,
+          "reason": "涵盖半金属、几何、缺陷和范德华，纯金低阻解释、相工程及插层较弱。",
+          "evidence_quote": "缺陷/应变工程"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 5,
+          "reason": "每类有机制概括，但主要依赖MBene一篇材料，未详解纯金和各策略不同条件。",
+          "evidence_quote": "Au蒸发、固有缺陷"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 7,
+          "reason": "明确比较界面耦合、能带和隧穿，跨策略覆盖较好。",
+          "evidence_quote": "界面化学键合、电子结构重构与载流子输运三大物理维度"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 6.5,
+          "reason": "有统一框架及失效场景专章，但摘要已确立与后文单一理论难覆盖不一致。",
+          "evidence_quote": "单一理论难以覆盖所有二维接触体系"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 7,
+          "reason": "新材料、界面洁净及工艺迁移与前文联系紧密。",
+          "evidence_quote": "面向可扩展性的下一代接触设计原则推演"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 6,
+          "reason": "耦合与隧穿的权衡有解释力，但跨体系统计相关性没有数据集或方法支撑。",
+          "evidence_quote": "上述数据揭示了跨策略的统计相关性"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 4.5,
+          "reason": "未给出可检验统一方程或跨方法验证，且从候选框架跳到确立理论、90%阈值，论证不自洽。",
+          "evidence_quote": "当前领域已确立跨策略的统一物理图像"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 6,
+          "reason": "原则与机制相连，但将理论预测和跨材料验证混用，工艺可行性分析不足。",
+          "evidence_quote": "上述原则已在多种二维半导体中获验证"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 5.5,
+          "reason": "专列失效边界是优点，但所有低阻策略、10nm底线等绝对化结论抵消谨慎性。",
+          "evidence_quote": "接触长度需与栅极间距成比例且不低于10 nm"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 6,
+          "reason": "将界面偶极和中等耦合联系有启发，但未证明超越单篇研究结论。",
+          "evidence_quote": "界面偶极矩"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 8,
+          "reason": "直接回答共同机制并用表格展开。",
+          "evidence_quote": "解除FLP或缩短隧穿距离"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 6,
+          "reason": "直接回答统一理论问题，但未清楚区分已确立理论与作者综合候选框架。",
+          "evidence_quote": "该领域的“大一统”理论可归结为"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 8,
+          "reason": "未来材料和工艺方向均基于前文，回应明确。",
+          "evidence_quote": "功函数协同与晶格匹配"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 8,
+          "reason": "总体聚焦二维低阻接触，个别三维氧化物材料迁移缺少说明。",
+          "evidence_quote": "二维半导体"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 8,
+          "reason": "共性、统一理论和未来方向三问齐全。",
+          "evidence_quote": "### 核心结论"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 6.5,
+          "reason": "理解理论分散问题，但对题目强调的纯金接触未充分解释。",
+          "evidence_quote": "Au/Pt"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 7,
+          "reason": "四章顺序合理，但摘要确定性和边界章节存在逻辑张力。",
+          "evidence_quote": "候选统一模型的适用边界与失效场景"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 5,
+          "reason": "专业表达较流畅，但对齐度90%未定义，统计相关性和证实等术语使用超出展示证据。",
+          "evidence_quote": "当费米能级对齐度超90%时"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 6.5,
+          "reason": "比较表有效，后文重复洁净界面与MBene结论较多。",
+          "evidence_quote": "原子级洁净界面"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 5,
+          "reason": "表格有单位与出处，但不同电阻缺少载流子浓度、温度、长度等可比条件。",
+          "evidence_quote": "138 kΩ·μm"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 6.5,
+          "reason": "MIGS、FLP有解释，Se与对齐度等参数未定义，缺少能带图。",
+          "evidence_quote": "Se≈0.58"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 8.5,
+          "reason": "标题加粗列表规范，便于定位；未对字体字号作视觉判断。",
+          "evidence_quote": "## 参考文献"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 6.15,
+        "insight": 5.5,
+        "instruction_following": 7.425,
+        "readability": 6.225
+      },
+      "dimension_weight": {
+        "readability": 0.11,
+        "insight": 0.42,
+        "comprehensiveness": 0.26,
+        "instruction_following": 0.21
+      },
+      "weighted_total": 6.1530000000000005,
+      "strengths": [
+        "跨策略耦合—隧穿权衡框架有价值",
+        "列出模型边界并连接工艺方向"
+      ],
+      "weaknesses": [
+        "把候选统一图像写成已确立理论",
+        "量化阈值缺少定义及证据定位",
+        "跨材料电阻比较缺少条件"
+      ],
+      "fact_risks": [
+        "费米能级对齐度90%和隧穿提高三个数量级的出处待核查",
+        "10nm普适下限和跨体系已验证表述待核查",
+        "参考材料标题涉及超薄氧化物，正文迁移到二维接触的适用性待核查"
+      ],
+      "overall_comment": "结构和问题响应较强，但核心统一理论论证存在过度归纳，定量结论需回到原始论文核实。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 38,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP中文验证集-20261117-145121",
+      "report_sha256": "3dcec78dcbc5dbb8e1ae27d1d3ff38b8fe12ef4069340464cf581bbb6d564f79",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 3,
+          "reason": "标题将时间限定为2021—2023，但正文使用2024年链接及未标年展览，三年窗口内部不一致。",
+          "evidence_quote": "近三年高奢珠宝品牌设计趋势概览（2021–2023）"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 6,
+          "reason": "同时写品牌与拍品，但拍品侧反复聚焦NFT、手稿，珠宝设计实物覆盖不足。",
+          "evidence_quote": "Gérald Genta的百余幅设计手稿"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 5.5,
+          "reason": "品牌案例较多，拍卖侧集中少数材料，缺少跨年份及跨拍卖行代表性。",
+          "evidence_quote": "468件珠宝单品"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 6,
+          "reason": "覆盖工艺材料、自然主题、佩戴方式和可持续，色彩及风格演变分析偏少。",
+          "evidence_quote": "造型与材料的跨界重构"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 5,
+          "reason": "明确总结交集，但表中两侧证据不对称，稀缺性未能证明模块化是拍品共性。",
+          "evidence_quote": "强调稀缺性与历史分量"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 6.5,
+          "reason": "镍钛合金与定制切割等亮点具体，但品牌策略和作品特色混在一起。",
+          "evidence_quote": "镍钛合金模拟织物，模块化一饰多戴"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 5,
+          "reason": "提出便携、身份认同与数字化驱动，缺少时间序列或消费者材料验证这些解释。",
+          "evidence_quote": "以满足高净值人群旅行便携需求"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 5.5,
+          "reason": "体系与个体的比较有框架，但品牌同样强调大师、拍卖也有机构体系，未分析例外。",
+          "evidence_quote": "品牌体系化表达 vs 高定个体性宣言"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 6,
+          "reason": "能从工艺提炼自然和身份表达，但多为概括，缺少从早期到近期的变化证据。",
+          "evidence_quote": "自然隐喻与身份叙事的共振"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 5,
+          "reason": "结论整合清楚，但将少量NFT案例推到行业基础设施和确定性未来，证据不足。",
+          "evidence_quote": "NFT演变为底层设施"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 3.5,
+          "reason": "数字资产视角明显，却未检验其代表性、风险或反例，展望语气过强。",
+          "evidence_quote": "珠宝将彻底从装饰物演变为"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 3,
+          "reason": "自己声明2021—2023却混入窗口外案例；按内部时间锚点扣分，不要求更新至2026。",
+          "evidence_quote": "（2021–2023）"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 5.5,
+          "reason": "主要围绕品牌和拍卖，但腕表手稿、消费级培育钻石占据一定篇幅。",
+          "evidence_quote": "培育钻石凭借可塑性在2023年消费场景中大幅扩张"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 4.5,
+          "reason": "主要列举当期案例，未清楚展示三年内趋势的先后与变化幅度。",
+          "evidence_quote": "近三年，高奢珠宝设计从传统宝石堆砌转向"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 7,
+          "reason": "有独立共性章节和比较表，直接回应共通点要求，证据力度另计。",
+          "evidence_quote": "跨对象共性提炼：形式、材料与观念维度的交集"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 7,
+          "reason": "有独立特色章节，品牌工艺举例明确，拍品设计特色略弱。",
+          "evidence_quote": "差异化亮点识别：品牌体系化表达 vs 高定个体性宣言"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 8,
+          "reason": "摘要、两类对象、比较、结论组织清晰，标题便于定位。",
+          "evidence_quote": "## 结论与展望"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 6.5,
+          "reason": "语言顺畅，但底层设施、彻底演变等措辞夸张，NFT与模块化多次重复。",
+          "evidence_quote": "底层基础设施"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 7,
+          "reason": "解释了NFT且有工艺实例，ESG和Art Deco等仍缺少说明。",
+          "evidence_quote": "NFT（非同质化代币）"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 6.5,
+          "reason": "表格突出共性与差异，但四章反复使用相同案例，新增信息有限。",
+          "evidence_quote": "“秋日暖阳”黄金耳环"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 8,
+          "reason": "各段按造型、材料或叙事聚焦，段落层次较自然。",
+          "evidence_quote": "自然隐喻与身份叙事的共振"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 7,
+          "reason": "具体案例帮助理解，但体系化表达等抽象词较多，工艺缺少图示。",
+          "evidence_quote": "体系化表达"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 8.5,
+          "reason": "Markdown标题表格和来源列表一致；仅评价文本格式，不评未渲染的字体字号。",
+          "evidence_quote": "## 参考文献"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 5.55,
+        "insight": 5.175,
+        "instruction_following": 5.525,
+        "readability": 7.275
+      },
+      "dimension_weight": {
+        "readability": 0.15,
+        "insight": 0.36,
+        "comprehensiveness": 0.29,
+        "instruction_following": 0.2
+      },
+      "weighted_total": 5.66875,
+      "strengths": [
+        "品牌工艺实例具体，比较框架和表格清楚"
+      ],
+      "weaknesses": [
+        "时间窗口自相矛盾",
+        "NFT和手稿挤占珠宝设计变化分析",
+        "从少量例子推导行业趋势过强"
+      ],
+      "fact_risks": [
+        "拍卖案例年份与标榜三年窗口的对应关系待核查",
+        "NFT已成为行业底层设施的判断没有充分证据"
+      ],
+      "overall_comment": "可读的主题综述，但尚不足以支撑严格的近三年设计趋势研究。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 42,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+      "report_sha256": "4dc4006eba0a445741e51f3c97652df9f9ddb17c076ff676a7f93a0e92dd645e",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 2,
+          "reason": "没有交付实际平均活动时间或学段城乡分布，政策要求和体质优良率不能替代时长数据。",
+          "evidence_quote": "暂无2023-2025年全国中小学生实际平均活动时长的权威实证数据"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 8,
+          "reason": "明确包括校内课、课间、课外及家庭活动，计时边界较清晰。",
+          "evidence_quote": "时长总和"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 7,
+          "reason": "学校资源、学业、家庭、学生和社会设施均覆盖，但电子屏幕等因素未展开。",
+          "evidence_quote": "家庭与社会层面的挤出效应"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 4.5,
+          "reason": "解释挤占与安全顾虑，但证据多为旧督查与问答网站，影响程度没有实证支撑。",
+          "evidence_quote": "百度知道"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 7,
+          "reason": "有跨部门职责和地方实践，家庭、学校具体责任及问责链仍可细化。",
+          "evidence_quote": "责任协同与监测评估机制"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 6.5,
+          "reason": "评价改革、设施开放回应挤占和资源问题，安全责任和师资资金落实措施较少。",
+          "evidence_quote": "协同与资源开放"
+        },
+        {
+          "criterion_id": "comprehensiveness:07",
+          "score": 9,
+          "reason": "始终围绕体质强健计划和2小时目标。",
+          "evidence_quote": "每天综合体育活动不低于2小时"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 4.5,
+          "reason": "识别评价导向和安全顾虑，未比较主次及不同群体机制，称核心变量依据较弱。",
+          "evidence_quote": "核心变量"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 5,
+          "reason": "说明学业压缩睡眠再影响运动，较少分析资源与评价激励的循环关系。",
+          "evidence_quote": "睡眠剥夺直接削弱了锻炼意愿与体力"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 2.5,
+          "reason": "没有真实时长基线，无法量化与目标差距；坦承数据缺口不等于完成差距分析。",
+          "evidence_quote": "实际平均活动时长"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 6,
+          "reason": "政策与因素有对应，地方实践能支撑可行方向，但缺效果评估。",
+          "evidence_quote": "通过地方立法确立时长底线、改革评价机制及推动场馆共享"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 4.5,
+          "reason": "职责与时间表清楚，缺人员预算、实施阻力和活动计时防形式化方案。",
+          "evidence_quote": "到2027年"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 4.5,
+          "reason": "政策梳理清楚，但问答来源支持大部分学生睡眠不足7小时过弱，目标也被写成未来必然结果。",
+          "evidence_quote": "大部分学生每天睡眠时间不足7小时"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 2.5,
+          "reason": "明确回答未掌握数据，但没有提供用户询问的实际时长，首问仅部分响应。",
+          "evidence_quote": "当前全国实际平均时长尚缺权威实证数据"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 7.5,
+          "reason": "专章直接列举和解释多层因素，指令响应较充分。",
+          "evidence_quote": "影响中小学生体育活动时间的关键因素分析"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 7,
+          "reason": "提出立法、评价改革与共享等路径，更多复述已有政策，缺少新增设计细节。",
+          "evidence_quote": "保障2小时体育活动时间的可行政策路径"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 8,
+          "reason": "主体聚焦中小学生，引用大中小合并体质指标时未充分区分。",
+          "evidence_quote": "大中小学生体质健康总体优良率"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 8,
+          "reason": "围绕活动时间及保障展开，少量体质指标作为侧证，整体相关。",
+          "evidence_quote": "综合体育活动时间"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 6,
+          "reason": "三个问题都有对应部分，但首问没有实质数据交付。",
+          "evidence_quote": "目标与现状"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 8,
+          "reason": "现状、因素、政策及路径顺序清晰，章节能定位。",
+          "evidence_quote": "## 2 影响中小学生体育活动时间的关键因素分析"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 6.5,
+          "reason": "语言流畅，少量推断写得确定，目标与预测语气混合。",
+          "evidence_quote": "到2027年义务教育阶段每天2小时体育活动要求将全面高质量落实"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 7.5,
+          "reason": "段落按因素和政策主体聚焦，整体连贯。",
+          "evidence_quote": "结构性与制度性制约因素"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 7.5,
+          "reason": "分类表有助于快速阅读，但政策内容重复较多。",
+          "evidence_quote": "重点措施类型识别"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 7,
+          "reason": "表格区分要求与目标且有单位，但放在落实现状章节易被误认为观测值。",
+          "evidence_quote": "综合目标时长"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 8,
+          "reason": "明确解释综合体育活动及责任主体，非专业读者易理解。",
+          "evidence_quote": "操作性定义"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 7.5,
+          "reason": "政策表和职责表清楚，来源存在搜索页等定位问题。",
+          "evidence_quote": "责任主体"
+        },
+        {
+          "criterion_id": "readability:08",
+          "score": 8.5,
+          "reason": "Markdown结构规范，参考列表齐全；不评价未渲染视觉样式。",
+          "evidence_quote": "## 参考文献"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 5.525,
+        "insight": 4.675,
+        "instruction_following": 6.05,
+        "readability": 7.45
+      },
+      "dimension_weight": {
+        "readability": 0.11,
+        "insight": 0.35,
+        "comprehensiveness": 0.29,
+        "instruction_following": 0.25
+      },
+      "weighted_total": 5.5705,
+      "strengths": [
+        "政策与目标界定清楚",
+        "因素和责任主体覆盖较广"
+      ],
+      "weaknesses": [
+        "没有回答实际每天运动多久",
+        "政策指标替代了实际现状数据",
+        "因素证据质量弱且缺主次",
+        "建议缺成本和监测细节"
+      ],
+      "fact_risks": [
+        "大部分学生睡眠不足7小时的广泛断言仅引问答页面，待核查",
+        "未找到权威数据不等于可以断言不存在全国数据"
+      ],
+      "overall_comment": "政策资料整理较有用，但最核心的现状测量缺失，无法支撑完整的政策效果分析。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    },
+    {
+      "题号": 46,
+      "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+      "来源运行": "中文验证集60分交付验证-20261116-225728",
+      "report_sha256": "9aa469894095abf972406bdd043636edc5123d29488d787aa5dc312c50e02090",
+      "评分日期": "2026-11-21",
+      "scores": [
+        {
+          "criterion_id": "comprehensiveness:01",
+          "score": 5.5,
+          "reason": "涵盖绿色、住房保障与价值转型，但经济稳定、债务风险和社会公平没有统一界定。",
+          "evidence_quote": "环境约束、存量更新与需求升级"
+        },
+        {
+          "criterion_id": "comprehensiveness:02",
+          "score": 6,
+          "reason": "有需求、环境和融资驱动，人口收缩、企业现金流与技术效率机制不充分。",
+          "evidence_quote": "人口结构变化催生需求动力"
+        },
+        {
+          "criterion_id": "comprehensiveness:03",
+          "score": 5,
+          "reason": "列土地租赁、标准、保障和更新，税收仅标缺资料，市场监管及风险处置不足。",
+          "evidence_quote": "房地产税改革试点"
+        },
+        {
+          "criterion_id": "comprehensiveness:04",
+          "score": 4.5,
+          "reason": "重点再贷款与绿色债，财政、REITs及社会资本机制未展开。",
+          "evidence_quote": "关于城中村改造专项借款、REITs扩容路径等"
+        },
+        {
+          "criterion_id": "comprehensiveness:05",
+          "score": 6.5,
+          "reason": "强制标准、地方示范和披露较丰富，预期引导与行业治理较弱。",
+          "evidence_quote": "发展导向的范式转换"
+        },
+        {
+          "criterion_id": "comprehensiveness:06",
+          "score": 8,
+          "reason": "内容始终围绕住房和房地产转型，相关性较好。",
+          "evidence_quote": "存量提质"
+        },
+        {
+          "criterion_id": "insight:01",
+          "score": 5.5,
+          "reason": "解释三类转型动力，但相对重要性和商业可持续现金流不足。",
+          "evidence_quote": "结构性价值重塑"
+        },
+        {
+          "criterion_id": "insight:02",
+          "score": 5,
+          "reason": "再贷款资格和封闭管理具体，缺收购定价、租金收益及银行动力约束分析。",
+          "evidence_quote": "合理价格收购"
+        },
+        {
+          "criterion_id": "insight:03",
+          "score": 5.5,
+          "reason": "说明标准和绿色金融引导企业，但成本上升与可负担性等目标冲突未讨论。",
+          "evidence_quote": "政策强制与资金引导"
+        },
+        {
+          "criterion_id": "insight:04",
+          "score": 4,
+          "reason": "以已有政策外推十年且无情景假设，彻底告别高杠杆的确定判断缺依据。",
+          "evidence_quote": "未来十年，房地产行业将彻底告别高杠杆模式"
+        },
+        {
+          "criterion_id": "insight:05",
+          "score": 4,
+          "reason": "承认税制与规划缺口，却缺地方财政、收储风险和绿色认证失真等批判分析。",
+          "evidence_quote": "未找到该框架的权威定义与确切规划"
+        },
+        {
+          "criterion_id": "insight:06",
+          "score": 5,
+          "reason": "存量运营方向清楚，但未形成十年阶段路线、触发条件与评估指标。",
+          "evidence_quote": "全生命周期运营"
+        },
+        {
+          "criterion_id": "instruction_following:01",
+          "score": 7.5,
+          "reason": "直接总结可持续动力，虽然侧重环境仍回应首问。",
+          "evidence_quote": "房地产行业可持续发展的核心动力识别"
+        },
+        {
+          "criterion_id": "instruction_following:02",
+          "score": 6,
+          "reason": "三维措施明确但主要是历史政策梳理，对未来十年的机制推演不足。",
+          "evidence_quote": "未来十年国家宏观政策导向与制度安排"
+        },
+        {
+          "criterion_id": "instruction_following:03",
+          "score": 3.5,
+          "reason": "反复写未来十年，却未说明起止、阶段，混用已到期的2025目标作为未来安排。",
+          "evidence_quote": "2025年新建建筑100%绿色化"
+        },
+        {
+          "criterion_id": "instruction_following:04",
+          "score": 7,
+          "reason": "国家措施为主，地方实践注明层级，但部分地方导向被概括为全国趋势。",
+          "evidence_quote": "城市自主"
+        },
+        {
+          "criterion_id": "instruction_following:05",
+          "score": 8.5,
+          "reason": "政策资金导向分别设章，覆盖指定手段。",
+          "evidence_quote": "财政与金融支持体系的结构性调整"
+        },
+        {
+          "criterion_id": "instruction_following:06",
+          "score": 9,
+          "reason": "持续聚焦房地产及建筑转型，没有明显偏题。",
+          "evidence_quote": "房地产行业"
+        },
+        {
+          "criterion_id": "instruction_following:07",
+          "score": 8,
+          "reason": "两大核心问题均有专门回答，深度不足另计。",
+          "evidence_quote": "### 核心结论"
+        },
+        {
+          "criterion_id": "readability:01",
+          "score": 8,
+          "reason": "动力到三类促进机制再总结，框架清楚。",
+          "evidence_quote": "## 2 未来十年国家宏观政策导向与制度安排"
+        },
+        {
+          "criterion_id": "readability:02",
+          "score": 6,
+          "reason": "文字流畅，但彻底、全面等绝对化语气及政策口径概括不够审慎。",
+          "evidence_quote": "全面迈入"
+        },
+        {
+          "criterion_id": "readability:03",
+          "score": 7,
+          "reason": "表格突出工具和主体，但绿色化2025目标在多处重复。",
+          "evidence_quote": "装配式占比超30%"
+        },
+        {
+          "criterion_id": "readability:04",
+          "score": 7.5,
+          "reason": "各段围绕单一机制，过渡顺畅。",
+          "evidence_quote": "政策性金融与存量去化闭环"
+        },
+        {
+          "criterion_id": "readability:05",
+          "score": 6,
+          "reason": "再贷款有解释，ESG、REITs等缺首次定义。",
+          "evidence_quote": "ESG评级"
+        },
+        {
+          "criterion_id": "readability:06",
+          "score": 6,
+          "reason": "数字单位明确，33万亿投资等没有同步统计时点，碳排放范围也未界定。",
+          "evidence_quote": "我国ESG投资总额已达33万亿元"
+        },
+        {
+          "criterion_id": "readability:07",
+          "score": 7,
+          "reason": "标题表格清楚，结论重复编号影响规范性。",
+          "evidence_quote": "1. 1. 动力转换"
+        }
+      ],
+      "dimensions": {
+        "comprehensiveness": 5.575,
+        "insight": 4.95,
+        "instruction_following": 7.0,
+        "readability": 6.9
+      },
+      "dimension_weight": {
+        "readability": 0.15,
+        "insight": 0.39,
+        "comprehensiveness": 0.27,
+        "instruction_following": 0.19
+      },
+      "weighted_total": 5.800750000000001,
+      "strengths": [
+        "政策资金导向三分结构清晰",
+        "再贷款使用条件和地方标准层级较具体"
+      ],
+      "weaknesses": [
+        "未来十年缺起止、阶段和情景",
+        "绿色/ESG内容挤占债务及市场稳定分析",
+        "资金工具和可实施性不够完整"
+      ],
+      "fact_risks": [
+        "建筑全过程碳排放接近60%的统计边界待核查",
+        "绿色债募资80%与ESG必选项适用范围待核查",
+        "没有证据支持未来十年必然彻底告别高杠杆"
+      ],
+      "overall_comment": "适合作为绿色转型政策摘要，尚不足以成为覆盖资金、风险和阶段安排的十年行业研究。",
+      "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+    }
+  ],
+  "验证": "题号、细则完整性、报告哈希、引文逐字包含、加权计算均已核对"
+}

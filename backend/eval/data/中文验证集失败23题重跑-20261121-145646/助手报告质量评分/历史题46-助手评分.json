@@ -1,0 +1,194 @@
+{
+  "题号": 46,
+  "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+  "来源运行": "中文验证集60分交付验证-20261116-225728",
+  "report_sha256": "9aa469894095abf972406bdd043636edc5123d29488d787aa5dc312c50e02090",
+  "评分日期": "2026-11-21",
+  "scores": [
+    {
+      "criterion_id": "comprehensiveness:01",
+      "score": 5.5,
+      "reason": "涵盖绿色、住房保障与价值转型，但经济稳定、债务风险和社会公平没有统一界定。",
+      "evidence_quote": "环境约束、存量更新与需求升级"
+    },
+    {
+      "criterion_id": "comprehensiveness:02",
+      "score": 6,
+      "reason": "有需求、环境和融资驱动，人口收缩、企业现金流与技术效率机制不充分。",
+      "evidence_quote": "人口结构变化催生需求动力"
+    },
+    {
+      "criterion_id": "comprehensiveness:03",
+      "score": 5,
+      "reason": "列土地租赁、标准、保障和更新，税收仅标缺资料，市场监管及风险处置不足。",
+      "evidence_quote": "房地产税改革试点"
+    },
+    {
+      "criterion_id": "comprehensiveness:04",
+      "score": 4.5,
+      "reason": "重点再贷款与绿色债，财政、REITs及社会资本机制未展开。",
+      "evidence_quote": "关于城中村改造专项借款、REITs扩容路径等"
+    },
+    {
+      "criterion_id": "comprehensiveness:05",
+      "score": 6.5,
+      "reason": "强制标准、地方示范和披露较丰富，预期引导与行业治理较弱。",
+      "evidence_quote": "发展导向的范式转换"
+    },
+    {
+      "criterion_id": "comprehensiveness:06",
+      "score": 8,
+      "reason": "内容始终围绕住房和房地产转型，相关性较好。",
+      "evidence_quote": "存量提质"
+    },
+    {
+      "criterion_id": "insight:01",
+      "score": 5.5,
+      "reason": "解释三类转型动力，但相对重要性和商业可持续现金流不足。",
+      "evidence_quote": "结构性价值重塑"
+    },
+    {
+      "criterion_id": "insight:02",
+      "score": 5,
+      "reason": "再贷款资格和封闭管理具体，缺收购定价、租金收益及银行动力约束分析。",
+      "evidence_quote": "合理价格收购"
+    },
+    {
+      "criterion_id": "insight:03",
+      "score": 5.5,
+      "reason": "说明标准和绿色金融引导企业，但成本上升与可负担性等目标冲突未讨论。",
+      "evidence_quote": "政策强制与资金引导"
+    },
+    {
+      "criterion_id": "insight:04",
+      "score": 4,
+      "reason": "以已有政策外推十年且无情景假设，彻底告别高杠杆的确定判断缺依据。",
+      "evidence_quote": "未来十年，房地产行业将彻底告别高杠杆模式"
+    },
+    {
+      "criterion_id": "insight:05",
+      "score": 4,
+      "reason": "承认税制与规划缺口，却缺地方财政、收储风险和绿色认证失真等批判分析。",
+      "evidence_quote": "未找到该框架的权威定义与确切规划"
+    },
+    {
+      "criterion_id": "insight:06",
+      "score": 5,
+      "reason": "存量运营方向清楚，但未形成十年阶段路线、触发条件与评估指标。",
+      "evidence_quote": "全生命周期运营"
+    },
+    {
+      "criterion_id": "instruction_following:01",
+      "score": 7.5,
+      "reason": "直接总结可持续动力，虽然侧重环境仍回应首问。",
+      "evidence_quote": "房地产行业可持续发展的核心动力识别"
+    },
+    {
+      "criterion_id": "instruction_following:02",
+      "score": 6,
+      "reason": "三维措施明确但主要是历史政策梳理，对未来十年的机制推演不足。",
+      "evidence_quote": "未来十年国家宏观政策导向与制度安排"
+    },
+    {
+      "criterion_id": "instruction_following:03",
+      "score": 3.5,
+      "reason": "反复写未来十年，却未说明起止、阶段，混用已到期的2025目标作为未来安排。",
+      "evidence_quote": "2025年新建建筑100%绿色化"
+    },
+    {
+      "criterion_id": "instruction_following:04",
+      "score": 7,
+      "reason": "国家措施为主，地方实践注明层级，但部分地方导向被概括为全国趋势。",
+      "evidence_quote": "城市自主"
+    },
+    {
+      "criterion_id": "instruction_following:05",
+      "score": 8.5,
+      "reason": "政策资金导向分别设章，覆盖指定手段。",
+      "evidence_quote": "财政与金融支持体系的结构性调整"
+    },
+    {
+      "criterion_id": "instruction_following:06",
+      "score": 9,
+      "reason": "持续聚焦房地产及建筑转型，没有明显偏题。",
+      "evidence_quote": "房地产行业"
+    },
+    {
+      "criterion_id": "instruction_following:07",
+      "score": 8,
+      "reason": "两大核心问题均有专门回答，深度不足另计。",
+      "evidence_quote": "### 核心结论"
+    },
+    {
+      "criterion_id": "readability:01",
+      "score": 8,
+      "reason": "动力到三类促进机制再总结，框架清楚。",
+      "evidence_quote": "## 2 未来十年国家宏观政策导向与制度安排"
+    },
+    {
+      "criterion_id": "readability:02",
+      "score": 6,
+      "reason": "文字流畅，但彻底、全面等绝对化语气及政策口径概括不够审慎。",
+      "evidence_quote": "全面迈入"
+    },
+    {
+      "criterion_id": "readability:03",
+      "score": 7,
+      "reason": "表格突出工具和主体，但绿色化2025目标在多处重复。",
+      "evidence_quote": "装配式占比超30%"
+    },
+    {
+      "criterion_id": "readability:04",
+      "score": 7.5,
+      "reason": "各段围绕单一机制，过渡顺畅。",
+      "evidence_quote": "政策性金融与存量去化闭环"
+    },
+    {
+      "criterion_id": "readability:05",
+      "score": 6,
+      "reason": "再贷款有解释，ESG、REITs等缺首次定义。",
+      "evidence_quote": "ESG评级"
+    },
+    {
+      "criterion_id": "readability:06",
+      "score": 6,
+      "reason": "数字单位明确，33万亿投资等没有同步统计时点，碳排放范围也未界定。",
+      "evidence_quote": "我国ESG投资总额已达33万亿元"
+    },
+    {
+      "criterion_id": "readability:07",
+      "score": 7,
+      "reason": "标题表格清楚，结论重复编号影响规范性。",
+      "evidence_quote": "1. 1. 动力转换"
+    }
+  ],
+  "dimensions": {
+    "comprehensiveness": 5.575,
+    "insight": 4.95,
+    "instruction_following": 7.0,
+    "readability": 6.9
+  },
+  "dimension_weight": {
+    "readability": 0.15,
+    "insight": 0.39,
+    "comprehensiveness": 0.27,
+    "instruction_following": 0.19
+  },
+  "weighted_total": 5.800750000000001,
+  "strengths": [
+    "政策资金导向三分结构清晰",
+    "再贷款使用条件和地方标准层级较具体"
+  ],
+  "weaknesses": [
+    "未来十年缺起止、阶段和情景",
+    "绿色/ESG内容挤占债务及市场稳定分析",
+    "资金工具和可实施性不够完整"
+  ],
+  "fact_risks": [
+    "建筑全过程碳排放接近60%的统计边界待核查",
+    "绿色债募资80%与ESG必选项适用范围待核查",
+    "没有证据支持未来十年必然彻底告别高杠杆"
+  ],
+  "overall_comment": "适合作为绿色转型政策摘要，尚不足以成为覆盖资金、风险和阶段安排的十年行业研究。",
+  "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+}
