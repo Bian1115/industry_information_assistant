@@ -78,32 +78,6 @@ try:
 except ImportError:
     BS4_AVAILABLE = False
 
-def expand_search_queries(values: Any, limit: int = 8) -> List[str]:
-    """把 Agent 偶尔串在一个字符串里的多个检索词拆成独立请求。"""
-    if isinstance(values, str):
-        values = [values]
-    if not isinstance(values, list):
-        return []
-
-    expanded = []
-    for value in values:
-        if not isinstance(value, str) or not value.strip():
-            continue
-        text = value.strip()
-        # 覆盖 `query 1”， “query 2`、`"query 1", "query 2"`。
-        parts = re.split(r'["”]\s*[,，;；]\s*["“]', text)
-        if len(parts) == 1:
-            quoted = re.findall(r'["“]([^"”]{6,240})["”]', text)
-            parts = quoted if len(quoted) >= 2 else [text]
-        for part in parts:
-            query = part.strip(' \t\r\n"“”‘’\',，;；')
-            if query and query not in expanded:
-                expanded.append(query)
-            if len(expanded) >= limit:
-                return expanded
-    return expanded
-
-
 def expand_search_query_templates(
     queries: List[str], entities: List[Any], limit: int = 20
 ) -> List[str]:
@@ -200,9 +174,9 @@ URL: {url}
         llm_api_key: str,
         llm_base_url: str,
         search_api_key: str,
-        model: str = "qwen-plus",
+        model: str = "gpt-6-astra",
         tool_runtime: Optional[ToolRuntime] = None,
-        max_total_searches: int = 20,
+        max_total_searches: int = 0,
         search_provider: str = "bocha",
         aliyun_search_mcp_api_key: Optional[str] = None,
         aliyun_search_mcp_url: Optional[str] = None,
@@ -252,7 +226,7 @@ URL: {url}
         # 所有联网检索路径共享同一份报告级硬预算，避免章节数、换源和
         # Critic 补搜叠加后突破实验口径。state 中可设置更低的组别预算，
         # 但不能高于部署配置的上限。
-        self._max_total_searches = max(1, min(20, int(max_total_searches)))
+        self._max_total_searches = max(0, int(max_total_searches))
         # 每个研究创建自己的读取器实例，来源范围才能按运行隔离，不会被
         # 另一个研究的域名配置串改。范围在 process 开始时按状态注入。
         self.web_reader = WebReaderService()
@@ -949,10 +923,10 @@ URL: {url}
         """研究单个章节"""
         section_id = section["id"]
         section_title = section["title"]
-        search_queries = expand_search_queries(
-            section.get("search_queries", [section_title]),
-            limit=min(2, getattr(self, "_max_queries_per_section", 2)),
-        ) or [section_title]
+        # Architect 已将模型输出解析为查询数组；Scout 按数组项取完整查询，
+        # 只限制本章执行数量，保留每条查询内部的引号、短语和标点。
+        query_limit = min(2, getattr(self, "_max_queries_per_section", 2))
+        search_queries = (section.get("search_queries") or [section_title])[:query_limit]
 
         self.logger.info(f"Researching section: {section_title}")
 
@@ -1075,7 +1049,8 @@ URL: {url}
             count: 每次请求的条数；指定多站时为每个网站的条数。
         """
         domains = require_allowed_domains(state or {})
-        keywords = strip_site_filters(query)
+        # 全网模式保留模型完整查询；限定网站时才由后端统一构造允许的网站条件。
+        keywords = strip_site_filters(query) if domains else str(query or "").strip()
         if not keywords:
             raise ValueError("缺少搜索关键词")
 
@@ -1112,7 +1087,7 @@ URL: {url}
         *,
         state: Optional[ResearchState] = None,
     ) -> List[Dict]:
-        """在报告级硬预算内，经统一 ToolRuntime 执行一次所选后端的搜索。"""
+        """经 ToolRuntime 搜索并计数；仅在本轮配置了正数上限时拦截超额请求。"""
         backend = self._search_backend_snapshot()
         if state is not None:
             budget = self._normalize_search_budget(state)
@@ -1123,7 +1098,7 @@ URL: {url}
                 state["search_backend"] = dict(frozen)
             if frozen != backend:
                 raise ValueError("研究运行的搜索后端已冻结；请恢复原配置续跑，或创建新运行比较")
-            if budget["used"] >= budget["limit"]:
+            if budget["limit"] > 0 and budget["used"] >= budget["limit"]:
                 budget["exhausted"] = True
                 budget["skipped"] += 1
                 if not budget.get("exhaustion_notified"):
@@ -1142,8 +1117,8 @@ URL: {url}
                 return []
 
             budget["used"] += 1
-            budget["remaining"] = budget["limit"] - budget["used"]
-            budget["exhausted"] = budget["remaining"] == 0
+            budget["remaining"] = budget["limit"] - budget["used"] if budget["limit"] > 0 else None
+            budget["exhausted"] = budget["limit"] > 0 and budget["used"] >= budget["limit"]
             budget["queries"].append({
                 "index": budget["used"],
                 "query": str(query)[:500],
@@ -1172,7 +1147,7 @@ URL: {url}
     ) -> Dict[str, Any]:
         """初始化或修复可跨检查点恢复的报告级联网搜索预算。"""
         configured_limit = max(
-            1, int(getattr(self, "_max_total_searches", 20))
+            0, int(getattr(self, "_max_total_searches", 0))
         )
         budget = state.get("search_budget")
         if not isinstance(budget, dict):
@@ -1183,18 +1158,18 @@ URL: {url}
             requested_limit = int(budget.get("limit", configured_limit))
         except (TypeError, ValueError):
             requested_limit = configured_limit
-        limit = max(1, min(requested_limit, configured_limit))
+        # 检查点中的上限属于该次运行，不能由后续环境配置偷偷收紧或取消。
+        limit = max(0, requested_limit)
 
         try:
             used = max(0, int(budget.get("used", 0)))
         except (TypeError, ValueError):
             used = 0
-        used = min(used, limit)
 
         budget["limit"] = limit
         budget["used"] = used
-        budget["remaining"] = max(0, limit - used)
-        budget["exhausted"] = used >= limit
+        budget["remaining"] = max(0, limit - used) if limit > 0 else None
+        budget["exhausted"] = limit > 0 and used >= limit
         try:
             skipped = max(0, int(budget.get("skipped", 0) or 0))
         except (TypeError, ValueError):

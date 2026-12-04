@@ -111,21 +111,25 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         state["section_claims"] = {"sec_1": [claim("过期论断")], "sec_2": [claim("保留论断")]}
         state["synthesis_claims"] = [claim("旧摘要")]
         state["critic_feedback"] = [{"issue_id": "issue_1", "resolved_section_ids": ["sec_1"], "target": {"chapter_id": "sec_1"}, "description": "修订本章", "evidence": "核对正文", "modification": "按已有材料修订本章", "requires_new_search": False}]
+        text = claim("修订论断")["report_quote"]
         writer = make_writer({
-            "revised_content": "修订后的完整章节正文。" * 100,
-            "claims": [claim("修订论断")], "addressed_issues": ["issue_1"],
-            "unable_to_address": [], "citations": [],
+            "revised_sections": [{"section_id":"sec_1", "content":text, "claims":[claim("修订论断")]}],
+            "issue_responses": [{"issue_id":"issue_1", "status":"addressed",
+                "locations":[{"section_id":"sec_1", "revised_quote":text}],
+                "change_description":"修订本章", "evidence":[{"evidence_ids":["fact_001"]}],
+                "evidence_summary":"年度原文", "remaining_gaps":"无", "acceptance_check":"已按原文修订"}]
         }, synthesis([claim("新摘要")]))
         await writer._revise_report(state)
         self.assertEqual([item["claim"] for item in state["claims"]], ["修订论断", "保留论断", "新摘要"])
 
     async def test_rejected_revision_does_not_replace_claims(self):
         state = make_state()
-        state["draft_sections"] = {"sec_1": "旧正文" * 150}
+        state["draft_sections"] = {"sec_1": "旧正文" * 150, "sec_2":"另一章"}
         state["section_claims"] = {"sec_1": [claim("原论断")]}
         state["critic_feedback"] = [{"issue_id": "i", "resolved_section_ids": ["sec_1"], "target": {"chapter_id": "sec_1"}, "description": "修订本章", "evidence": "核对正文", "modification": "按已有材料修订本章", "requires_new_search": False}]
-        writer = make_writer({"revised_content": "太短", "claims": [claim("错误替换")]})
-        await writer._revise_report(state)
+        writer = make_writer(*[{"revised_sections": [{"section_id":"sec_1", "content":"", "claims":[]}], "issue_responses":[]}] * 2)
+        with self.assertRaises(ValueError):
+            await writer._revise_report(state)
         self.assertEqual(state["section_claims"]["sec_1"][0]["claim"], "原论断")
 
     async def test_failed_synthesis_drops_old_claims_but_keeps_section_claims(self):

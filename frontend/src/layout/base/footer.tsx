@@ -4,7 +4,7 @@
  */
 
 import { authActions, authState } from '@/store/auth'
-import { LogoutOutlined, UserOutlined } from '@ant-design/icons'
+import { LockOutlined, LogoutOutlined, UserOutlined } from '@ant-design/icons'
 import { Avatar, Dropdown, message } from 'antd'
 import type { MenuProps } from 'antd'
 import { useNavigate } from 'react-router-dom'
@@ -15,10 +15,14 @@ export function Footer() {
   const navigate = useNavigate()
   const { user } = useSnapshot(authState)
 
-  const handleLogout = () => {
-    authActions.logout()
-    message.success('已退出登录')
-    navigate('/login')
+  const handleLogout = async () => {
+    try {
+      await authActions.logout()
+      message.success('已退出登录')
+      navigate('/login')
+    } catch {
+      message.error('退出失败，请重试')
+    }
   }
 
   const menuItems: MenuProps['items'] = [
@@ -34,6 +38,12 @@ export function Footer() {
     },
     {
       type: 'divider',
+    },
+    {
+      key: 'change-password',
+      icon: <LockOutlined />,
+      label: '修改密码',
+      onClick: () => navigate('/account/password'),
     },
     {
       key: 'logout',
@@ -60,7 +70,8 @@ export function Footer() {
         trigger={['click']}
         overlayClassName="user-dropdown-overlay"
       >
-        <div className="user-avatar-wrapper">
+        <button type="button" aria-label="账户菜单" className="user-avatar-wrapper"
+          style={{ border: 0, padding: 0, background: 'transparent', cursor: 'pointer' }}>
           <Avatar
             size={36}
             icon={<UserOutlined />}
@@ -68,7 +79,7 @@ export function Footer() {
           >
             {getAvatarText()}
           </Avatar>
-        </div>
+        </button>
       </Dropdown>
     </div>
   )

@@ -106,6 +106,7 @@ def build_complete_event(
         "unresolved_issues": research.get("unresolved_issues", 0),
         "critic_feedback": research.get("critic_feedback", []),
         "writer_revision_records": research.get("writer_revision_records", []),
+        "writer_feedback_responses": research.get("writer_feedback_responses", []),
         "citation_verification_config": research.get("citation_verification_config", {"scout_facts": False, "report_claims": False}),
         "scout_citation_verification": research.get("scout_citation_verification") or citation_verification_status(),
         "citation_repair": research.get("citation_repair", {}),

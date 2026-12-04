@@ -10,7 +10,6 @@ import { viteMockServe } from 'vite-plugin-mock'
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd()) as {
-    VITE_API_BASE: string
     VITE_API_PROXY: string
   }
 
@@ -19,7 +18,11 @@ export default defineConfig(({ mode }) => {
       port: 5183,
       host: '0.0.0.0',
       proxy: {
-        [env.VITE_API_BASE]: env.VITE_API_PROXY,
+        '/api': {
+          target: env.VITE_API_PROXY || 'http://localhost:8000',
+          changeOrigin: false,
+          rewrite: (path) => path.replace(/^\/api(?=\/|$)/, ''),
+        },
       },
     },
     resolve: {

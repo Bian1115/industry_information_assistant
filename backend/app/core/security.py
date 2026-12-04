@@ -37,14 +37,19 @@ class TokenData(BaseModel):
     """Token 数据模型"""
     user_id: Optional[str] = None
     username: Optional[str] = None
+    token_version: int
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """验证密码"""
-    return bcrypt.checkpw(
-        plain_password.encode('utf-8'),
-        hashed_password.encode('utf-8')
-    )
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode('utf-8'),
+            hashed_password.encode('utf-8')
+        )
+    except ValueError:
+        # 不合法或超出 bcrypt 限制的输入验证失败，不让登录/改密接口返回 500。
+        return False
 
 
 def get_password_hash(password: str) -> str:
@@ -74,8 +79,10 @@ def decode_token(token: str) -> Optional[TokenData]:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id: str = payload.get("sub")
         username: str = payload.get("username")
-        if user_id is None:
+        token_version = payload.get("token_version")
+        # 不为旧凭证补默认版本；字符串、布尔值和小数也不能充当版本号。
+        if user_id is None or type(token_version) is not int or token_version < 0:
             return None
-        return TokenData(user_id=str(UUID(user_id)), username=username)
+        return TokenData(user_id=str(UUID(user_id)), username=username, token_version=token_version)
     except (JWTError, ValueError, TypeError, AttributeError, RuntimeError):
         return None

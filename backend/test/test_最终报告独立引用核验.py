@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from service.context_policy import NLISettings
 from service.web_document import index_document
-from service.nli_verifier import aggregate_claims, QwenNLI, NLIResponseError
+from service.nli_verifier import aggregate_claims, RemoteNLI, NLIResponseError
 from service.deep_research_v2.report_claim_extraction import (
     report_units, parse_extraction, extract_report_claims, citation_urls, reference_catalog, call_extractor,
 )
@@ -262,11 +262,11 @@ class BoundaryTests(unittest.TestCase):
     def test_temporal_flag_is_strict_and_overrides_entailment(self):
         row = {"id": 0, "reason": "原文为预测", "prediction_as_fact": True,
                "scores": {"entailment": .99, "neutral": .005, "contradiction": .005}}
-        parsed = QwenNLI.parse_response(json.dumps({"items": [row]}), 1)
+        parsed = RemoteNLI.parse_response(json.dumps({"items": [row]}), 1)
         self.assertTrue(parsed[0]["prediction_as_fact"])
         row["prediction_as_fact"] = "true"
         with self.assertRaises(NLIResponseError):
-            QwenNLI.parse_response(json.dumps({"items": [row]}), 1)
+            RemoteNLI.parse_response(json.dumps({"items": [row]}), 1)
 
     def test_critic_can_request_missing_sources_but_cannot_claim_external_verification(self):
         prompt = CriticMaster.REVIEW_PROMPT

@@ -120,6 +120,26 @@ class JudgeContractTests(unittest.TestCase):
         row = task(); row['online_critic'] = {'secret_score': '不应发送的在线审核结果'}
         self.assertNotIn('不应发送的在线审核结果', scoring.make_prompt(row, 1, '统一标准'))
 
+    def test_claude_uses_its_explicit_proxy_and_preserves_transport_failure_stage(self):
+        with patch.object(scoring.httpx, 'Client') as client, patch.dict(scoring.os.environ, {
+            'CLAUDE_RELAY_API_KEY': 'test-secret', 'EVAL_CLAUDE_PROXY': 'http://127.0.0.1:7890',
+            'EVAL_GPT_PROXY': 'http://gpt-only.invalid:9999',
+        }):
+            def broken_stream(*args, **kwargs):
+                kwargs['extensions']['trace']('connection.start_tls.failed', {
+                    'exception': scoring.httpx.ConnectTimeout('TLS timeout'),
+                    'headers': {'Authorization': 'test-secret'},
+                })
+                raise scoring.httpx.ConnectTimeout('TLS timeout')
+            client.return_value.__enter__.return_value.stream.side_effect = broken_stream
+            packet = {'_started': scoring.time.monotonic()}
+            with self.assertRaises(scoring.httpx.ConnectTimeout):
+                scoring.fetch_judgment('claude', {}, config(), packet)
+            self.assertEqual(client.call_args.kwargs['proxy'], 'http://127.0.0.1:7890')
+            self.assertFalse(client.call_args.kwargs['trust_env'])
+            self.assertEqual(packet['network_trace'][-1]['event'], 'connection.start_tls.failed')
+            self.assertNotIn('test-secret', json.dumps(packet))
+
 
 class ChineseValidationSelectionTests(unittest.TestCase):
     def test_retain_eighteen_add_twelve_without_translation_or_overlap(self):

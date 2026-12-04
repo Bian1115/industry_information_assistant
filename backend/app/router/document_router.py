@@ -51,7 +51,7 @@ async def upload_document(
         file=file, current_user=current_user, db=db,
     )
     return UploadDocumentResponse(
-        status=uploaded.status, message=uploaded.message,
+        message=uploaded.message,
         document_id=uploaded.id, document=uploaded.model_dump(),
     )
 

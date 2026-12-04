@@ -58,7 +58,7 @@ class Scenario:
                 result = synthesis()
             else:
                 result = {"content": f"{key}正文：公司2025年营业收入为100亿元。[年度报告]({URL})",
-                          "claims": [claim()], "key_points": [key]}
+                          "claims": [claim()]}
             return json.dumps(result, ensure_ascii=False)
 
         async def verify(state):
@@ -108,6 +108,9 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 2, "synthesis": 1})
         self.assertEqual(len(scenario.verifications), 1)
         self.assertEqual(result["status"], "completed")
+        for section in result["outline"]:
+            self.assertNotIn("key_points", section)
+        self.assertNotIn("key_points", LeadWriter._writing_context(result, "sec_3"))
         self.assertEqual(set(result["draft_sections"]), {"sec_1", "sec_2", "sec_3"})
         self.assertTrue(all(result["section_claims"][key][0]["claim"] == claim()["claim"] for key in result["draft_sections"]))
         self.assertTrue(all("evidence_ids" in result["section_claims"][key][0] for key in result["draft_sections"]))

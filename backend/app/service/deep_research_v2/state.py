@@ -207,6 +207,8 @@ class ResearchState(TypedDict):
     insights: List[str]                     # 数据洞察
 
     # 写作输出
+    writer_feedback_responses: List[Dict[str, Any]]  # 模型自主选择位置的本轮意见回应
+    writer_synthesis_feedback: List[Dict[str, Any]]  # 等待首尾处理的意见
     draft_sections: Dict[str, str]          # 章节草稿 {section_id: content}
     section_claims: Dict[str, List[Dict[str, Any]]]  # 各章待核验的论断与原文引用声明
     synthesis_claims: List[Dict[str, Any]]   # 摘要、结论与展望的引用声明
@@ -272,6 +274,7 @@ def create_initial_state(
     research_context: Optional[Dict[str, Any]] = None,
     max_iterations: int = 2,
     critic_enabled: bool = True,
+    max_total_searches: int = 0,
 ) -> ResearchState:
     """创建唯一主链路的初始状态
 
@@ -281,6 +284,7 @@ def create_initial_state(
         allowed_domains: 后端解析并验证过的允许搜索网站；空列表表示全网，运行期固定不变
         research_context: 指代消解与多轮上下文
         max_iterations: 业务返工上限（审核不通过时最多返工几轮）
+        max_total_searches: 本轮搜索次数上限，0 表示不限；状态保存后续跑沿用该值
     """
     if type(critic_enabled) is not bool:
         raise ValueError("critic_enabled 必须是布尔值")
@@ -318,9 +322,9 @@ def create_initial_state(
         max_iterations=max(0, int(max_iterations)),
         critic_enabled=critic_enabled,
         search_budget={
-            "limit": 20,
+            "limit": max(0, int(max_total_searches)),
             "used": 0,
-            "remaining": 20,
+            "remaining": max_total_searches if max_total_searches > 0 else None,
             "exhausted": False,
             "skipped": 0,
             "queries": [],
@@ -361,6 +365,8 @@ def create_initial_state(
         critic_feedback=[],
         critic_history=[],
         writer_revision_records=[],
+        writer_feedback_responses=[],
+        writer_synthesis_feedback=[],
         revision_original_sections={},
         issue_search_results={},
         unresolved_issues=0,

@@ -13,10 +13,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 APP_DIR = BACKEND_DIR / "app"
 sys.path.insert(0, str(APP_DIR))
 
-from service.deep_research_v2.agents.scout import (  # noqa: E402
-    DeepScout,
-    expand_search_queries,
-)
+from service.deep_research_v2.agents.architect import ChiefArchitect  # noqa: E402
+from service.deep_research_v2.agents.scout import DeepScout  # noqa: E402
 from service.deep_research_v2.agents.writer import (  # noqa: E402
     InsufficientEvidenceError,
     LeadWriter,
@@ -86,13 +84,14 @@ class SectionRevisionTests(unittest.IsolatedAsyncioTestCase):
         )
         writer.call_llm = AsyncMock(side_effect=[
             json.dumps({
-                "revised_content": revised,
-                "addressed_issues": ["issue_a"],
-                "unable_to_address": [],
-                "citations": [],
+                "revised_sections": [{"section_id":"sec_1", "content":revised, "claims":[]}],
+                "issue_responses": [{"issue_id":"issue_a", "status":"addressed",
+                    "locations":[{"section_id":"sec_1", "revised_quote":revised}],
+                    "change_description":"按反馈修订", "evidence":[], "evidence_summary":"格式修改",
+                    "remaining_gaps":"无", "acceptance_check":"已修改"}],
             }, ensure_ascii=False),
             json.dumps({
-                "executive_summary": "摘要",
+                "executive_summary": "摘要", "claims": [],
                 "conclusions": ["结论"],
                 "outlook": "展望",
                 "references": [],
@@ -152,26 +151,59 @@ class SectionRevisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(untouched, state["final_report"])
         self.assertNotEqual(state["final_report"], revised)
         self.assertEqual(state["critic_feedback"][0]["issue_id"], "issue_a")
-        self.assertEqual(state["writer_revision_records"][0]["status"], "not_reported")
-        # 旧 addressed_issues 自报不提供定位和依据，不能关闭审核问题。
+        self.assertEqual(state["writer_feedback_responses"][0]["status"], "addressed")
+        # Writer回应仅表示已处理，仍待Critic复审。
         self.assertTrue(state["quality_gates"]["report"]["passed"])
         # 已移除引用核验：修订只剩"逐章改写 + 首尾合成"两次模型调用。
         self.assertEqual(writer.call_llm.await_count, 2)
 
 
 class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
-    def test_outline_search_string_is_split_into_independent_queries(self):
-        combined = (
-            "全球保险公司综合实力排名 2023”， “Fortune Global 500 insurance 2023”， "
-            "“Brand Finance insurance brands 2023”， “世界十大保险公司排名”"
-        )
+    async def test_architect_query_array_reaches_search_backend_without_splitting(self):
+        queries = [
+            '"Boucheron" "2021 collection" "high jewelry"',
+            '"Cartier" "2022 high jewelry" "Panthère" OR "Magnetism"',
+            '"Van Cleef & Arpels" "2023 collection"',
+        ]
+        architect = ChiefArchitect.__new__(ChiefArchitect)
+        architect.name = "ChiefArchitect"
+        architect.logger = logging.getLogger("test.architect.query_array")
+        architect.add_message = lambda *args, **kwargs: None
+        architect.call_llm = AsyncMock(return_value=json.dumps({
+            "outline": [{"id": f"sec_{i}", "title": f"研究章节{i}",
+                         "search_queries": queries} for i in range(1, 5)],
+            "research_contract": {},
+        }, ensure_ascii=False))
+        state = {"query": "研究珠宝设计趋势", "errors": [], "allowed_domains": []}
 
-        self.assertEqual(expand_search_queries([combined]), [
-            "全球保险公司综合实力排名 2023",
-            "Fortune Global 500 insurance 2023",
-            "Brand Finance insurance brands 2023",
-            "世界十大保险公司排名",
-        ])
+        await architect._initial_planning(state)
+
+        self.assertEqual(state["outline"][0]["search_queries"], queries)
+        scout = DeepScout.__new__(DeepScout)
+        scout.name = "DeepScout"
+        scout.logger = logging.getLogger("test.scout.query_array")
+        scout.add_message = lambda *args, **kwargs: None
+        # 保留真实章节研究和搜索入口，只替换发给外部搜索服务的调用。
+        scout._execute_search_once = AsyncMock(return_value=[])
+        await scout._research_section(state, state["outline"][0])
+
+        self.assertEqual([call.args[0] for call in scout._execute_search_once.await_args_list], queries[:2])
+        self.assertEqual(state["outline"][0]["search_queries"], queries)
+
+    async def test_quoted_comma_remains_part_of_one_query(self):
+        query = '"lithium, iron phosphate", "battery cost"；"2025 outlook"'
+        scout = DeepScout.__new__(DeepScout)
+        scout.name = "DeepScout"
+        scout.logger = logging.getLogger("test.scout.query_punctuation")
+        scout.add_message = lambda *args, **kwargs: None
+        scout._execute_search_once = AsyncMock(return_value=[])
+        state = {"allowed_domains": []}
+
+        await scout._research_section(state, {
+            "id": "sec_1", "title": "电池成本", "search_queries": [query],
+        })
+
+        scout._execute_search_once.assert_awaited_once_with(query, count=10, state=state)
 
     async def test_extraction_uses_numbered_body_and_binds_program_url(self):
         from test_大纲证据状态 import material

@@ -4,14 +4,17 @@
  */
 
 import * as api from '@/api'
-import { authActions } from '@/store/auth'
+import { authActions, authState } from '@/store/auth'
+import { validateNewPassword } from '@/utils/password'
+import { useSnapshot } from 'valtio'
 import { LockOutlined, MailOutlined, UserOutlined } from '@ant-design/icons'
-import { Button, Form, Input, message } from 'antd'
+import { Alert, Button, Form, Input, message } from 'antd'
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import styles from './login.module.scss'
 
 export default function LoginPage() {
+  const { notice } = useSnapshot(authState)
   const navigate = useNavigate()
   const location = useLocation()
   const [loading, setLoading] = useState(false)
@@ -23,7 +26,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       const { data } = await api.auth.login(values)
-      authActions.login(data.access_token, data.user)
+      authActions.login(data.user)
       message.success('登录成功')
       navigate(from, { replace: true })
     } catch (error: any) {
@@ -51,11 +54,11 @@ export default function LoginPage() {
         email: values.email,
         password: values.password,
       })
-      authActions.login(data.access_token, data.user)
+      authActions.login(data.user)
       message.success('注册成功')
       navigate(from, { replace: true })
     } catch (error: any) {
-      message.error(error?.response?.data?.detail || '注册失败')
+      message.error(typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : '注册失败，请检查输入')
     } finally {
       setLoading(false)
     }
@@ -100,6 +103,7 @@ export default function LoginPage() {
               <p>{isLogin ? '登录您的账户以继续' : '注册新账户开始使用'}</p>
             </div>
 
+            {notice && <Alert type="warning" showIcon message={notice} style={{ marginBottom: 16 }} />}
             {isLogin ? (
               <Form
                 name="login"
@@ -187,12 +191,14 @@ export default function LoginPage() {
                   name="password"
                   rules={[
                     { required: true, message: '请输入密码' },
-                    { min: 6, message: '密码至少6个字符' },
+                    { validator: validateNewPassword },
                   ]}
                 >
                   <Input.Password
                     prefix={<LockOutlined className={styles['input-icon']} />}
-                    placeholder="密码"
+                    placeholder="6位数字密码"
+                    inputMode="numeric"
+                    autoComplete="new-password"
                     size="large"
                     className={styles['form-input']}
                   />
@@ -200,11 +206,20 @@ export default function LoginPage() {
 
                 <Form.Item
                   name="confirmPassword"
-                  rules={[{ required: true, message: '请确认密码' }]}
+                  dependencies={['password']}
+                  rules={[
+                    { required: true, message: '请确认密码' },
+                    ({ getFieldValue }) => ({ validator(_, value) {
+                      return !value || value === getFieldValue('password')
+                        ? Promise.resolve() : Promise.reject(new Error('两次输入的密码不一致'))
+                    } }),
+                  ]}
                 >
                   <Input.Password
                     prefix={<LockOutlined className={styles['input-icon']} />}
                     placeholder="确认密码"
+                    inputMode="numeric"
+                    autoComplete="new-password"
                     size="large"
                     className={styles['form-input']}
                   />

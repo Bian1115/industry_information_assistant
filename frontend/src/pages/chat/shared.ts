@@ -9,7 +9,6 @@ import { PageTransportKey } from '@/utils'
 export type ChatEnterData = {
   sessionId?: string
   message: string
-  attachmentIds?: string[]
   researchScope?: MedicalScope
   previousRunId?: string
   executionMode?: 'chat' | 'research'

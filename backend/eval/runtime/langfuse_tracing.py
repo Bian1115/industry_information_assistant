@@ -170,7 +170,11 @@ def _changes(before, after):
     old, new = before["search_budget"], after["search_budget"]
     changes["search_budget"] = {"before": old, "after": new}
     for key in ("used", "remaining", "skipped"):
-        changes["search_budget"][f"{key}_delta"] = int(new.get(key, 0)) - int(old.get(key, 0))
+        previous, current = old.get(key, 0), new.get(key, 0)
+        # 不限次数时 remaining 为 None；其变化量也不应伪造为一个有限数。
+        changes["search_budget"][f"{key}_delta"] = (
+            None if previous is None or current is None else int(current) - int(previous)
+        )
     return changes
 
 

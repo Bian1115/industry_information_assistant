@@ -229,6 +229,23 @@ class BaseAgent(ABC):
             }, call_id)
             raise
 
+    def _trace_request(self, kwargs):
+        if kwargs["model"].startswith("gpt-"):
+            from service.gpt_agent import request_payload
+            return request_payload(kwargs, self.name)
+        return kwargs
+
+    async def _request_completion(self, kwargs):
+        if kwargs["model"].startswith("gpt-"):
+            from service.gpt_agent import create_gpt_client, request_payload, complete
+            # 专用连接与原客户端分开；Scout 的独立摘要模型仍使用原供应商。
+            client = create_gpt_client()
+            try:
+                return await complete(client, request_payload(kwargs, self.name))
+            finally:
+                await client.close()
+        return await self.client.chat.completions.create(**kwargs)
+
     async def _call_llm_impl(
         self,
         system_prompt: str,
@@ -284,7 +301,7 @@ class BaseAgent(ABC):
             )
             max_attempts = default_agent_max_attempts()
             # 摘要等显式选模的调用重试仍使用指定模型，且不修改 Agent 本身。
-            fallback_model = request_model if model_override else default_fallback_model()
+            fallback_model = request_model if model_override or request_model.startswith("gpt-") else default_fallback_model()
             response = None
             active_model = request_model
             for attempt in range(max_attempts):
@@ -312,8 +329,8 @@ class BaseAgent(ABC):
                     if history_call_id:
                         from service.verification_trace import read_links
                         await record_agent_message(self.name, "llm_request", {
-                            "attempt": attempt + 1, "request": kwargs,
-                            "request_hash": content_hash(kwargs), "history_read_links": read_links(kwargs["messages"]),
+                            "attempt": attempt + 1, "request": self._trace_request(kwargs),
+                            "request_hash": content_hash(self._trace_request(kwargs)), "history_read_links": read_links(kwargs["messages"]),
                         }, history_call_id)
                     if runtime_scope is not None:
                         from service.qwen_token_counter import get_qwen_token_counter
@@ -327,7 +344,7 @@ class BaseAgent(ABC):
                     if token:
                         token.raise_if_cancelled()
                     request_task = asyncio.create_task(
-                        self.client.chat.completions.create(**kwargs)
+                        self._request_completion(kwargs)
                     )
                     cancel_task = asyncio.create_task(token.wait()) if token else None
                     try:

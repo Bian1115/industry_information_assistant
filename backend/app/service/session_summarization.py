@@ -176,8 +176,8 @@ class SessionSummarizer:
                 else:
                     if self._client is None:
                         self._client = create_openai_client(
-                            api_key=os.getenv("DASHSCOPE_API_KEY", ""),
-                            base_url=os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+                            api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+                            base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
                             max_retries=0,
                         )
                     response = self._client.chat.completions.create(

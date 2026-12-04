@@ -3,7 +3,6 @@
 
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 import logging
 
@@ -19,7 +18,6 @@ from router.auth_router import router as auth_router
 from router.auth_router import get_current_user_required
 from router.session_router import router as session_router
 from router.knowledge_router import router as knowledge_router
-from router.attachment_router import router as attachment_router
 from router.memory_router import router as memory_router
 # 注册 ORM 元数据；历史业务模型仍保留，取消入口不等于删除历史数据表。
 import models  # noqa: F401
@@ -84,14 +82,9 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 添加 CORS 中间件
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # 允许所有源，生产环境中应该设置具体的源
-    allow_credentials=True,
-    allow_methods=["*"],  # 允许所有方法
-    allow_headers=["*"],  # 允许所有头
-)
+from core.cookie_auth import configure_browser_security
+
+configure_browser_security(app)
 
 # 注册路由
 app.include_router(auth_router)
@@ -99,7 +92,6 @@ app.include_router(auth_router)
 private_dependencies = [Depends(get_current_user_required)]
 app.include_router(session_router, dependencies=private_dependencies)
 app.include_router(knowledge_router, dependencies=private_dependencies)
-app.include_router(attachment_router, dependencies=private_dependencies)
 app.include_router(memory_router, dependencies=private_dependencies)
 app.include_router(document_router, dependencies=private_dependencies)
 app.include_router(search_router, dependencies=private_dependencies)
@@ -111,10 +103,7 @@ async def hello_world():
     """
     Simple hello world endpoint for network verification
     """
-    return {
-        "status": "success",
-        "message": "Hello World! The API is working correctly."
-    }
+    return {"message": "Hello World! The API is working correctly."}
 
 if __name__ == '__main__':
     import uvicorn

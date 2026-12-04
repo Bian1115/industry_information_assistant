@@ -25,8 +25,6 @@ export interface UserInfo {
 }
 
 export interface AuthResponse {
-  access_token: string
-  token_type: string
   user: UserInfo
 }
 
@@ -48,7 +46,7 @@ export function register(params: RegisterParams) {
  * 获取当前用户信息
  */
 export function getCurrentUser() {
-  return request.get<UserInfo>('/auth/me')
+  return request.get<UserInfo>('/auth/me', { loading: false, errorToast: false, cancelRepeat: false })
 }
 
 /**
@@ -62,5 +60,7 @@ export function logout() {
  * 修改密码
  */
 export function changePassword(params: { old_password: string; new_password: string }) {
-  return request.post('/auth/change-password', params)
+  return request.post<{ message: string }>('/auth/change-password', params, {
+    loading: false, errorToast: false, cancelRepeat: false,
+  })
 }

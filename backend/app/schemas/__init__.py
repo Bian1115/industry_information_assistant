@@ -27,9 +27,6 @@ from .chat import (
     SessionResponse,
     SessionWithMessagesResponse,
     MessageResponse,
-    AttachmentResponse,
-    AttachmentListResponse,
-    ChatWithAttachmentsRequest,
 )
 
 from .knowledge import (
@@ -65,9 +62,6 @@ __all__ = [
     'SessionResponse',
     'SessionWithMessagesResponse',
     'MessageResponse',
-    'AttachmentResponse',
-    'AttachmentListResponse',
-    'ChatWithAttachmentsRequest',
 
     # Knowledge Base schemas
     'KnowledgeBaseCreate',

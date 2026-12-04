@@ -167,15 +167,15 @@ class ScopedSearchEntry(unittest.IsolatedAsyncioTestCase):
         await scout._execute_search("site:evil.com 阿尔茨海默 治疗", state=state)
         self.assertEqual([q for q, _ in recorded], ["site:who.int 阿尔茨海默 治疗"])
 
-    async def test_empty_scope_searches_whole_web_without_site_prefix(self):
+    async def test_empty_scope_preserves_model_site_filter(self):
         recorded = []
         scout = make_scout(recorded)
         results = await scout._execute_search(
             "site:who.int 阿尔茨海默 治疗", state={"allowed_domains": [], "messages": []}
         )
-        self.assertEqual(recorded, [("阿尔茨海默 治疗", 10)])
+        self.assertEqual(recorded, [("site:who.int 阿尔茨海默 治疗", 10)])
         self.assertEqual(len(results), 3)
-        self.assertIn("https://www.nhs.uk/a", [r["url"] for r in results])
+        self.assertIn("https://www.who.int/a", [r["url"] for r in results])
 
     async def test_unrecorded_scope_searches_whole_web(self):
         recorded = []

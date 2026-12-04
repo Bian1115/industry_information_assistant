@@ -102,7 +102,7 @@ export async function getMedicalResearch(runId: string): Promise<MedicalBundle> 
       `/research/runs/${encodeURIComponent(runId)}/state`,
       // 资料展示、状态恢复和轮询可同时读取同一 run，不能相互取消。
       // 页面通过请求序号丢弃过期结果，不依赖全局重复请求取消。
-      { loading: false, errorToast: false, serviceEnvelope: false, cancelRepeat: false },
+      { loading: false, errorToast: false, cancelRepeat: false },
     )
     const state = response.data.state
     if (state.pipeline !== 'legacy') {
@@ -113,12 +113,12 @@ export async function getMedicalResearch(runId: string): Promise<MedicalBundle> 
   } catch (error) {
     if ((error as { response?: { status?: number } }).response?.status !== 404) throw error
   }
-  const response = await request.get(`/research/legacy/medical/${encodeURIComponent(runId)}`, { loading: false, errorToast: false, serviceEnvelope: false, cancelRepeat: false })
+  const response = await request.get(`/research/legacy/medical/${encodeURIComponent(runId)}`, { loading: false, errorToast: false, cancelRepeat: false })
   const data = response.data
   return { ...(data.medical_research ? { ...data.medical_research, final_report: data.final_report } : data), pipeline: 'legacy' }
 }
 export async function getMedicalPaper(runId: string, paperId: string): Promise<Paper> {
-  const response = await request.get<Paper>(`/research/legacy/medical/${encodeURIComponent(runId)}/papers/${encodeURIComponent(paperId)}`, { loading: false, errorToast: false, serviceEnvelope: false })
+  const response = await request.get<Paper>(`/research/legacy/medical/${encodeURIComponent(runId)}/papers/${encodeURIComponent(paperId)}`, { loading: false, errorToast: false })
   return response.data
 }
 // 人工纳排与证据纠正入口已随独立医疗编排下线：历史记录只读，
@@ -126,7 +126,7 @@ export async function getMedicalPaper(runId: string, paperId: string): Promise<P
 export type ExportFormat = 'markdown' | 'csv' | 'bibtex' | 'ris' | 'json' | 'html' | 'docx'
 export async function exportMedicalResearch(runId: string, format: ExportFormat, disease: string) {
   const response = await request.get<Blob>(`/research/legacy/medical/${encodeURIComponent(runId)}/export`, {
-    params: { format }, responseType: 'blob', loading: false, serviceEnvelope: false,
+    params: { format }, responseType: 'blob', loading: false,
   })
   const extension = { markdown: 'md', csv: 'csv', bibtex: 'bib', ris: 'ris', json: 'json', html: 'html', docx: 'docx' }[format]
   const url = URL.createObjectURL(response.data)

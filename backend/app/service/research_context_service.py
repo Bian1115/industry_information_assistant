@@ -346,8 +346,8 @@ class ResearchContextService:
 
         started = time.monotonic()
         try:
-            client = create_openai_client(api_key=os.getenv("DASHSCOPE_API_KEY", ""),
-                base_url=os.getenv("OPENAI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"), max_retries=0)
+            client = create_openai_client(api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+                base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), max_retries=0)
             context.task_trace["model_called"] = True
             attempts = context.task_trace["query_alignment_attempts"] = []
             for attempt in range(2):

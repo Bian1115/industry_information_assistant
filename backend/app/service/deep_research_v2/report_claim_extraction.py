@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from service.context_policy import NLISettings
+from service.context_policy import NLISettings, REMOTE_NLI_MODELS
 from .evidence import normalize_url
 
 VERSION = "final-report-claims-v1"
@@ -109,16 +109,14 @@ def extraction_messages(units: list[dict]) -> list[dict]:
 
 async def call_report_model(messages, settings: NLISettings, *, component: str) -> tuple[str, dict]:
     """抽取与证据句选择共用无历史调用，并分别登记冻结预算。"""
-    from config.llm_config import LLMConfig
+    from service.nli_api import resolve_nli_api
     from service.llm_client import create_async_openai_client
     from service.qwen_token_counter import get_qwen_token_counter
     from service.verification_budget import current_budget
-    if settings.model_id != "qwen3-max":
+    if settings.model_id not in REMOTE_NLI_MODELS:
         from service.nli_verifier import RetiredNLIBackendError
-        raise RetiredNLIBackendError("独立报告抽取要求 qwen3-max，请为旧运行创建新核验配置")
-    config = LLMConfig()
-    if not config.api_key:
-        raise ValueError("报告论断提取缺少DASHSCOPE_API_KEY")
+        raise RetiredNLIBackendError("独立报告抽取要求 API 核验模型，请为旧运行创建新核验配置")
+    config = resolve_nli_api(settings.model_id)
     ledger = current_budget()
     estimated = get_qwen_token_counter().count_messages(messages)
     ticket = ledger.reserve(settings.model_id, estimated, settings.output_tokens) if ledger else None
@@ -128,14 +126,16 @@ async def call_report_model(messages, settings: NLISettings, *, component: str) 
             read_timeout=settings.timeout_seconds, max_retries=0) as client:
         response = await client.chat.completions.create(model=settings.model_id, messages=messages,
             temperature=0, max_tokens=settings.output_tokens, response_format={"type": "json_object"},
-            extra_body={"enable_thinking": False}, timeout=settings.timeout_seconds)
+            extra_body=config.extra_body, timeout=settings.timeout_seconds)
     usage = response.usage.model_dump() if response.usage else {}
     if ledger:
         ledger.complete(ticket, usage)
     if response.choices[0].finish_reason != "stop":
         raise ValueError("报告论断提取输出未完整结束")
     return response.choices[0].message.content, {"model": settings.model_id, "usage": usage,
-        "request_id": response.id, "estimated_input_tokens": estimated, "component": component}
+        "provider": config.provider, "base_url": config.base_url,
+        "request_id": response.id, "estimated_input_tokens": estimated,
+        "token_estimator": "qwen_tokenizer", "component": component}
 
 
 async def call_extractor(messages, settings: NLISettings) -> tuple[str, dict]:

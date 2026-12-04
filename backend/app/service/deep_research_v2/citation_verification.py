@@ -30,7 +30,7 @@ def resolve_citation_verification_options(value: Mapping[str, Any] | None = None
     """仅首跑解析部署默认；显式请求和历史检查点保持各自的开关语义。"""
     if value is not None:
         return CitationVerificationOptions.model_validate(value)
-    raw = os.getenv("RESEARCH_WRITER_CITATION_VERIFICATION_ENABLED", "true").strip().lower()
+    raw = os.getenv("RESEARCH_WRITER_CITATION_VERIFICATION_ENABLED", "false").strip().lower()
     if raw in {"true", "1", "yes", "on"}:
         enabled = True
     elif raw in {"false", "0", "no", "off"}:

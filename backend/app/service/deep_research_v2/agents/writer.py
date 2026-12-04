@@ -33,9 +33,10 @@ from ..writer_claims import (
     normalize_claims, bind_claim,
 )
 from .base import BaseAgent
-from ..outline_evidence import BEGIN, END, evidence_prompt, revision_evidence_prompt
+from service.agent_context import isolated_agent_input
+from ..outline_evidence import BEGIN, END, evidence_prompt
 from service.web_document import source_available
-from ..state import ResearchState, ResearchPhase, reopen_sections_for_rewrite
+from ..state import ResearchState, ResearchPhase
 from ..quality_pipeline import (
     evaluate_report_gate,
     MARKDOWN_LINK,
@@ -70,6 +71,29 @@ class LeadWriter(BaseAgent):
     outlook_chars = 150
     max_tokens = 60000
 
+    async def call_llm(self, *args, **kwargs):
+        """Writer只发送本次显式组装的材料；原始调用仍归档，不回放或摘要历史。"""
+        with isolated_agent_input():
+            result = await super().call_llm(*args, **kwargs)
+            if self.last_finish_reason not in {None, "stop"}:
+                raise ValueError("Writer 输出未完整完成，拒绝应用部分正文")
+            return result
+
+    def _model_identity(self):
+        model = getattr(self, "model", "")
+        if not model.startswith("gpt-"):
+            return {"model": model}
+        import os
+        from service.gpt_agent import request_payload
+        payload = request_payload({"model": model, "messages": [], "max_tokens": self.max_tokens}, self.name)
+        return {"model": model, "reasoning": payload["reasoning"], "api": "responses",
+                "base_url": os.getenv("RESEARCH_GPT_BASE_URL", "https://api.openai.com/v1")}
+
+    @staticmethod
+    def _writing_context(state, section_id=None):
+        from ..writer_input import build_section_input, build_synthesis_input, render
+        return render(build_section_input(state, section_id) if section_id else build_synthesis_input(state))
+
     SECTION_WRITING_PROMPT = """
 
 ## 研究主题
@@ -91,14 +115,10 @@ class LeadWriter(BaseAgent):
 {claim_instructions}
 
 
-### 数据点
-{data_points}
-
 ### 相关图表
 {charts_info}
 
-### 已完成章节的术语上下文
-{terminology_context}
+{writing_context}
 
 ## 写作要求
 1. **专业性**：使用行业术语，体现专业深度
@@ -130,12 +150,9 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
 ```json
 {{
     "content": "章节完整正文（Markdown格式，不包含章节标题；关键事实和数字须在对应位置插入引用，例如：具体事实或数字（[来源名称](已提供的完整URL)）。）",
-    "key_points": ["本章节的核心要点"],
     "suggested_improvements": ["如果有更多信息可以改进的地方"],
     "claims": [
-        {{"claim": "本章一个原子事实论断", "evidence": [
-            {{"document_id": "已提供的正文编号", "sentence_ids": ["已提供的原句编号"]}}
-        ]}}
+        {{"claim": "本章一个原子事实论断", "report_quote": "正文中完整句段及引用", "evidence_ids": ["本次facts中的id"]}}
     ]
 }}
 ```
@@ -224,86 +241,11 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
 程序会把你产出的这些字段与已写好的各章节正文组装成最终报告，
 结构为：执行摘要 → 各章节正文 → 结论与展望 → 参考文献。"""
 
-    REVISION_PROMPT = """你是首席笔杆，需要根据审核反馈修订报告。
-
-## 原始报告
-{original_content}
-
-## 审核反馈
-{feedback}
-
-## 补充的新信息
-{new_info}
-
-## 任务
-根据反馈修订报告，解决指出的问题。
-
-## 修订原则
-1. 针对性修改：只修改有问题的部分
-2. 补充来源：对缺少来源的观点补充引用
-3. 修正错误：纠正事实错误或逻辑漏洞
-4. 保持风格：修订后保持报告整体风格一致
-
-输出JSON：
-```json
-{{
-    "revised_content": "修订后的内容",
-    "changes_made": ["修改1", "修改2"],
-    "addressed_issues": ["已解决的问题ID"],
-    "unable_to_address": ["无法解决的问题及原因"]
-}}
-```"""
-
-    SECTION_REVISION_PROMPT = """你是负责修订研究报告的资深编辑。
-
-## 研究问题
-{query}
-
-## 当前章节
-章节ID: {section_id}
-章节标题: {section_title}
-
-## 原章节正文
-{original_content}
-
-## 本章需要处理的审核反馈
-{feedback}
-
-## 可用的补充证据
-{new_info}
-
-## 可逐字引用的原文片段（包含原章节和补充事实的来源）
-{claim_evidence}
-
-{claim_instructions}
-claims 必须覆盖修订后的完整章节，包括保留的事实；返回整章新列表，不能只返回变更部分。
-
-## 修订规则
-1. 只输出该章节的正文，不要输出报告其他章节，不要重复章节标题。
-2. 必须保留原章节中未被指出有问题的内容，不得用摘要代替全文。
-3. 只能使用本次提供的事实或原句证据中明确给出的 URL，不得编造链接。
-4. 证据不足时应降低结论强度或明确标注局限，不得编造数据、模拟结果或验证结论。
-5. 修订后的章节应控制在 {min_section_chars}-{max_section_chars} 字，优先压缩重复背景，不得删掉关键证据与引用。
-
-只输出 JSON：
-```json
-{{
-  "revised_content": "修订后的完整章节正文",
-  "addressed_issues": ["已解决的问题ID"],
-  "unable_to_address": ["仍无法解决的问题ID及原因"],
-  "claims": [
-    {{"claim": "修订后的一个原子事实论断", "evidence": [
-      {{"document_id": "已提供的正文编号", "sentence_ids": ["已提供的原句编号"]}}
-    ]}}
-  ]
-}}
-```"""
-
     def __init__(
         self,
         llm_api_key: str,
         llm_base_url: str,
-        model: str = "qwen-max",
+        model: str = "gpt-6-astra",
         target_report_chars: int = 7500,
         min_section_chars: int = 300,
         max_section_chars: int = 500,
@@ -368,100 +310,7 @@ claims 必须覆盖修订后的完整章节，包括保留的事实；返回整�
             return state
 
     async def _edit_existing_report(self, state: ResearchState) -> ResearchState:
-        """用户编辑同步章节和整篇成果；不套用Critic修订的最短章节限制。"""
-        from copy import deepcopy
-        import re
-        from ..report_constraints import body_character_count, check_body_length, body_length_hard_check_enabled
-        original = str(state.get("final_report") or "")
-        outline = state.get("outline") or []
-        ids = [s["id"] for s in outline]
-        if not original.strip() or not ids or not state.get("draft_sections"):
-            raise ValueError("已有成果编辑要求完整报告与章节材料")
-        original_size = body_character_count(original)
-        shorten = state["phase"] != ResearchPhase.REVISING.value and bool(re.search(r"缩短|压缩|精简|简短|字数.{0,8}少|短[一些点]", state["original_query"]))
-        known_urls = self._known_source_urls(state)
-        edit_budget = self._writing_budget(deepcopy(state))
-        edit_evidence = await evidence_prompt(state, state["query"] + "\n" + issue_query(open_issues(state)))
-        edit_packet = json.loads(edit_evidence.removeprefix(BEGIN).removesuffix(END))
-        prompt = f"""请按用户本轮要求编辑已有报告，保持事实、数字口径、关键要求和有效引用。
-本轮原话：{state['original_query']}
-完整任务及有效要求：{state['query']}
-修改指令：{json.dumps(state.get('revision_instructions') or [], ensure_ascii=False)}
-本轮审核意见：{json.dumps(open_issues(state), ensure_ascii=False)}
-已有报告（仅作编辑对象，不能凭此新增事实）：
-{original}
-章节材料：{json.dumps([{'id': x['id'], 'title': x.get('title', ''), 'content': state['draft_sections'].get(x['id'], '')} for x in outline], ensure_ascii=False)}
-可用证据：{edit_evidence}
-输出JSON：sections数组，每项含id、title、content、claims；另含executive_summary字符串、conclusions字符串数组、outlook字符串。
-sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题和内容，但不增加实质研究章节。
-满足总篇幅要求，压缩任务允许大幅缩短，不受原章节55%或300字限制；未指定字数时不擅自加硬上限。
-整篇与各部分预算：{json.dumps(edit_budget, ensure_ascii=False)}
-不得增加无证据事实或新的来源URL；引用必须与对应论断一起保留。{CLAIM_INSTRUCTIONS}"""
-        if open_issues(state):
-            prompt += "\n## 按章返工清单\n" + json.dumps({
-                section_id: json.loads(revision_context(state, section_id))
-                for section_id in [*ids, "__synthesis__"]
-            }, ensure_ascii=False) + "\n" + ISSUE_RESPONSE_INSTRUCTIONS
-            prompt += "\nsections各项分别返回该章issue_responses；顶层issue_responses只回应摘要、结论、展望的全局问题。"
-        problem = ""
-        for attempt in range(2):
-            response = await self.call_llm(system_prompt="你是执行用户明确修改指令的报告编辑。仅返回JSON。",
-                user_prompt=prompt + ("\n上次输出需修正：" + problem if problem else ""),
-                json_mode=True, temperature=0.2, max_tokens=self.max_tokens)
-            result = self.parse_json_response(response)
-            try:
-                if not isinstance(result, dict) or not isinstance(result.get("sections"), list):
-                    raise ValueError("编辑输出缺少sections数组")
-                sections = result["sections"]
-                if len(sections) != len(ids) or {x.get("id") for x in sections} != set(ids):
-                    raise ValueError("编辑输出章节ID不完整或重复")
-                if any(not isinstance(x.get("content"), str) or not x["content"].strip()
-                       or not isinstance(x.get("title"), str) or not x["title"].strip() for x in sections):
-                    raise ValueError("编辑章节标题和正文不能为空")
-                if any(not isinstance(result.get(k), str) for k in ("executive_summary", "outlook")):
-                    raise ValueError("编辑摘要和展望必须是字符串")
-                conclusions = result.get("conclusions")
-                if not isinstance(conclusions, list) or any(not isinstance(x, str) for x in conclusions):
-                    raise ValueError("编辑结论必须为字符串数组")
-                proposal = deepcopy(state)
-                by_id = {x["id"]: x for x in sections}
-                for section in proposal["outline"]:
-                    section["title"] = by_id[section["id"]]["title"]
-                    section["status"] = "final"
-                proposal["draft_sections"] = {x["id"]: self._sanitize_citation_links(x["content"], known_urls) for x in sections}
-                proposal["section_claims"] = {x["id"]: self._read_claims(x) for x in sections}
-                proposal["synthesis_claims"] = [bind_claim(c, state, section_id) for c in self._read_claims(result)]
-                proposal["final_report"] = self._assemble_report(proposal, result["executive_summary"], conclusions, result["outlook"])
-                proposal["claims"] = collect_report_claims(proposal)
-                check_body_length(proposal)
-                if shorten and body_character_count(proposal["final_report"]) >= original_size:
-                    proposal["body_length_check"]["shorten_requirement_met"] = False
-                    proposal["body_length_check"]["shorten_failure_reason"] = "用户要求缩短，但编辑结果没有缩短正文"
-                    if body_length_hard_check_enabled():
-                        raise ValueError("用户要求缩短，但编辑结果没有缩短正文")
-                gate = evaluate_report_gate(proposal)
-                if not gate["passed"]:
-                    raise ValueError("编辑报告发布检查未通过：" + ";".join(gate["blocking_reasons"]))
-                proposal.setdefault("quality_gates", {})["report"] = gate
-                state.update(proposal)
-                break
-            except (ValueError, TypeError, KeyError) as exc:
-                problem = str(exc)
-                if attempt == 1:
-                    raise ValueError("用户编辑未生成有效报告：" + problem) from exc
-        verification = await self._verify_and_repair_citations(state)
-        for section_result in result["sections"]:
-            section_id = section_result["id"]
-            record_writer_responses(state, section_id, state["draft_sections"][section_id], section_result, edit_packet)
-        record_writer_responses(state, "__synthesis__", state["final_report"], result, edit_packet)
-        state["quality_gates"]["report"]["citation_verification"] = verification["status"]
-        state["user_edit_result"] = {"before_body_chars": original_size,
-            "after_body_chars": body_character_count(state["final_report"]), "attempts": attempt + 1}
-        state["phase"] = ResearchPhase.REVIEWING.value
-        self.add_message(state, "report_draft", {"agent": self.name, "content": state["final_report"],
-            "word_count": len(state["final_report"]), "edit_result": state["user_edit_result"],
-            "citation_verification": verification, "citation_repair": state.get("citation_repair", {})})
-        return state
+        return await self._revise_report(state, user_edit=True)
 
     async def _write_report(self, state: ResearchState) -> ResearchState:
         """撰写报告"""
@@ -546,8 +395,8 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                   if key not in ({"node_attempts", "runtime_budget", "storage_manifest", "evidence_extraction_metrics"}
                                  if saved.get("storage_protocol") else {"node_attempts", "runtime_budget"})}
         identity = {
-            "version": 1, "section_id": section["id"], "research": stable,
-            "model": getattr(self, "model", ""), "max_tokens": self.max_tokens,
+            "version": 3, "section_id": section["id"], "research": stable,
+            "model": self._model_identity(), "max_tokens": self.max_tokens,
             "section_prompt": self.SECTION_WRITING_PROMPT,
             "issue_response_prompt": ISSUE_RESPONSE_INSTRUCTIONS,
             "min_section_chars": self.min_section_chars,
@@ -557,6 +406,9 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         }
         input_hash = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
                                        allow_nan=False).encode()).hexdigest()
+        from ..writer_input import TEMPLATE_VERSION
+        identity["input_template_version"] = TEMPLATE_VERSION
+        input_hash = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         from ..checkpoint_events import EVENTS_CHANNEL, event_intent
 
         @task(name="writer_section_draft_v1")
@@ -627,25 +479,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         # 仅为历史检查点的原句绑定保留事实 ID；不把事实摘要重新注入写作。
         related_facts = [f for f in fact_views(state, verified_only=True) if section_id in f.get("related_sections", [])]
 
-        # 格式化数据点。不能再固定截取全局前10条，否则“10家公司×多个指标”
-        # 的后半家公司永远进不了写作提示词。
-        related_urls = {str(source.get("url") or source.get("source_url") or "")
-                        for source in state.get("raw_sources") or []
-                        if section_id in (source.get("related_sections") or []) and source_available(source)}
-        related_points = [
-            point for point in state["data_points"]
-            if str(point.get("source") or "") in related_urls
-        ]
-        data_text = []
-        for dp in related_points[:60]:
-            data_text.append(
-                f"- 对象={dp.get('entity') or '未标注'}；指标={dp.get('name')}；"
-                f"数值={dp.get('value')} {dp.get('unit', '')}；"
-                f"年份/期间={dp.get('year') or dp.get('period') or 'N/A'}；"
-                f"口径={dp.get('accounting_standard') or '未标注'}；"
-                f"来源={dp.get('source') or '无'}"
-            )
-
         # 格式化图表信息
         charts_info = []
         for chart in state["charts"]:
@@ -676,18 +509,6 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         # 自动量化契约已停用；旧检查点的指标范围/年份可能已被拆成字符。
         # 用户要求仍来自原问题及 explicit_requirements，不把这些旧字段再注入写作。
 
-        # 逐章独立调用模型时提供少量既有正文，帮助后续章节沿用已经建立的术语定义和口径。
-        terminology_context_parts = []
-        for previous_section in state["outline"]:
-            previous_id = previous_section.get("id")
-            previous_content = (state["draft_sections"].get(previous_id) or "").strip()
-            if not previous_content:
-                continue
-            terminology_context_parts.append(
-                f"- {previous_section.get('title', previous_id)}：{previous_content[:1000]}"
-            )
-        terminology_context = "\n".join(terminology_context_parts)[:4000]
-
         pending_issues = section_issues(state, section_id)
         claim_evidence = await evidence_prompt(state,
             ((state.get("session_task") or {}).get("resolved_query") or state["query"]) + "\n" + section.get("title", "") + "\n" + section.get("description", "") + "\n" + issue_query(pending_issues),
@@ -696,8 +517,9 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         if not evidence_payload.get("facts"):
             raise InsufficientEvidenceError(f"章节「{section.get('title', section_id)}」未检索到可用原文证据")
 
+        from ..writer_input import requirements, render
         prompt = self.SECTION_WRITING_PROMPT.format(
-            query=state["query"],
+            query=(state.get("session_task") or {}).get("resolved_query") or state["query"],
             section_title=section.get("title", ""),
             section_description=section.get("description", ""),
             section_type=section.get("section_type", "mixed"),
@@ -707,13 +529,16 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             ),
             claim_evidence=claim_evidence,
             claim_instructions=CLAIM_INSTRUCTIONS,
-            data_points="\n".join(data_text) if data_text else "（暂无数据点）",
             charts_info="\n".join(charts_info) if charts_info else "（暂无图表）",
-            terminology_context=terminology_context or "（尚无已完成章节；请在本章首次出现时建立清晰术语定义）",
+            writing_context=self._writing_context(state, section_id),
             section_target_chars=section_budget["target_chars"],
             min_section_chars=section_budget["min_chars"],
             max_section_chars=section_budget["max_chars"],
         )
+        current_requirements = requirements(state, section_id)
+        current_requirements.pop("显式要求", None)
+        current_requirements.pop("当前问题", None)
+        prompt += "\n本章有效约束：" + render(current_requirements)
         if pending_issues:
             prompt += ("\n## 本章按问题返工清单\n" + revision_context(state, section_id)
                        + "\n## 返工前章节正文（只作编辑对象）\n"
@@ -770,14 +595,13 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                 "section_title": section.get("title"),
                 "content": section_content,  # 完整章节内容
                 "word_count": len(section_content),
-                "key_points": result.get("key_points", []),
                 "claims": state["section_claims"][section_id],
             })
 
             # 发送观察消息（显示在左侧步骤流程）
             self.add_message(state, "observation", {
                 "agent": self.name,
-                "content": f"章节「{section.get('title')}」撰写完成\n字数: {len(section_content)}\n要点: {', '.join(result.get('key_points', [])[:2]) if result.get('key_points') else '无'}"
+                "content": f"章节「{section.get('title')}」撰写完成\n字数: {len(section_content)}"
             })
 
     def _read_claims(self, result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -838,27 +662,23 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             "content": "正在整合各章节，生成完整研究报告..."
         })
 
-        # 准备各章节内容
-        sections_content = []
-        for section in state["outline"]:
-            section_id = section["id"]
-            content = state["draft_sections"].get(section_id, "")
-            if content:
-                sections_content.append(f"## {section.get('title')}（章节编号：{section_id}）\n{content}")
-
         budget = self._writing_budget(state)
         claim_index = build_synthesis_claim_index(state)
         prompt = self.SYNTHESIS_PROMPT.format(
             query=state["query"],
             research_requirements=self._synthesis_requirements(state, budget),
-            sections_content="\n\n".join(sections_content) if sections_content else "（暂无章节内容）",
+            sections_content=self._writing_context(state),
             section_claim_index=format_synthesis_claim_index(claim_index),
             summary_chars=budget["summary_chars"],
             conclusion_chars=budget["conclusion_chars"],
             outlook_chars=budget["outlook_chars"],
             claim_instructions=SYNTHESIS_CLAIM_INSTRUCTIONS,
         )
-        if section_issues(state, "__synthesis__"):
+        synthesis_feedback = state.get("writer_synthesis_feedback") or []
+        if synthesis_feedback:
+            prompt += "\n当前首尾：" + json.dumps(state.get("report_synthesis", {}), ensure_ascii=False)
+            prompt += "\n首尾修改意见：" + json.dumps(synthesis_feedback, ensure_ascii=False) + "\n" + ISSUE_RESPONSE_INSTRUCTIONS
+        elif section_issues(state, "__synthesis__"):
             prompt += ("\n## 摘要、结论与展望的按问题返工清单\n"
                        + revision_context(state, "__synthesis__")
                        + "\n" + ISSUE_RESPONSE_INSTRUCTIONS)
@@ -876,6 +696,12 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         result = self.parse_json_response(response)
         self.logger.info(f"[LeadWriter] JSON 解析结果: {bool(result)}, keys: {result.keys() if result else 'N/A'}")
 
+        if state.get("writer_feedback_responses") and (
+                not isinstance(result, dict) or not isinstance(result.get("executive_summary"), str)
+                or not result["executive_summary"].strip() or not isinstance(result.get("conclusions"), list)
+                or not isinstance(result.get("outlook"), str) or not result["outlook"].strip()
+                or not isinstance(result.get("claims"), list)):
+            raise ValueError("修订后的首尾输出不完整，拒绝提交候选报告")
         executive_summary = (result or {}).get("executive_summary", "")
         conclusions = (result or {}).get("conclusions", []) or []
         if not isinstance(conclusions, list):
@@ -938,8 +764,12 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                 state["claims"] = []
                 raise InsufficientEvidenceError(message)
         verification = await self._verify_and_repair_citations(state)
-        record_writer_responses(state, "__synthesis__", state["final_report"], result or {},
-                                {"source_claim_index": claim_index})
+        if synthesis_feedback:
+            from ..writer_revision import record_synthesis_responses
+            record_synthesis_responses(state, result, synthesis_feedback, claim_index)
+        elif not state.get("writer_feedback_responses"):
+            record_writer_responses(state, "__synthesis__", state["final_report"], result or {},
+                                    {"source_claim_index": claim_index})
         state["quality_gates"]["report"]["citation_verification"] = verification["status"]
         if verification["status"] in {"rejected", "incomplete", "error"}:
             self.add_message(state, "warning", {
@@ -1010,8 +840,9 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
             "conclusions数组、outlook字符串及摘要结论展望对应的claims数组。\n"
             f"有效任务：{state['query']}\n"
             f"整篇预算：{json.dumps(self._writing_budget(state), ensure_ascii=False)}\n"
-            f"原报告：{state['final_report']}\n"
+            f"原首尾：{json.dumps(state.get('report_synthesis', {}), ensure_ascii=False)}\n"
             f"章节ID：{json.dumps(ids, ensure_ascii=False)}\n"
+            f"{self._writing_context(state)}\n"
             f"可用原句证据：{await evidence_prompt(state)}\n{CLAIM_INSTRUCTIONS}"
         )
         problem = ""
@@ -1037,7 +868,7 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
                 proposal["draft_sections"] = {
                     s["id"]: self._sanitize_citation_links(s["content"], known_urls) for s in sections}
                 proposal["section_claims"] = {s["id"]: self._read_claims(s) for s in sections}
-                proposal["synthesis_claims"] = [bind_claim(c, state, section_id) for c in self._read_claims(result)]
+                proposal["synthesis_claims"] = [bind_claim(c, proposal) for c in self._read_claims(result)]
                 summary, conclusions, outlook = result["executive_summary"], result["conclusions"], result["outlook"]
                 proposal["final_report"] = self._assemble_report(proposal, summary, conclusions, outlook)
                 check_body_length(proposal)
@@ -1123,115 +954,87 @@ sections必须恰好保留所有章节ID{json.dumps(ids)}，允许调整标题�
         return "\n".join(parts).strip()
 
 
-    async def _revise_report(self, state: ResearchState) -> ResearchState:
-        """按章节修订报告，避免局部输出覆盖整篇。"""
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": "根据审核反馈修订报告..."
-        })
+    async def _revise_report(self, state: ResearchState, user_edit=False) -> ResearchState:
+        """模型自行选择改动章节；整批候选通过结构校验后再进入合稿与核验。"""
+        from ..writer_input import (build_revision_input, render, revision_feedback,
+                                    revision_identity, revision_evidence_ids, TEMPLATE_VERSION)
+        from ..writer_revision import REVISION_INSTRUCTIONS, apply_revision
+        from ..report_constraints import body_character_count, body_length_hard_check_enabled
+        work = deepcopy({k: v for k, v in state.items() if not k.startswith("_")})
+        work.update({k: v for k, v in state.items() if k.startswith("_")})
+        for section in work.get("outline", []):
+            if not work.get("draft_sections", {}).get(section["id"]):
+                await self._write_checkpointed_section(work, section)
+        pending_events = []
+        original_emit = work.get("_emit_event")
+        work["_emit_event"] = pending_events.append
+        feedback = revision_feedback(work, user_edit)
+        if not feedback:
+            raise ValueError("修订缺少修改意见")
+        original_identity = revision_identity(state, revision_feedback(state, user_edit))
+        evidence = await evidence_prompt(work, fact_ids=revision_evidence_ids(work, feedback))
+        packet = json.loads(evidence.removeprefix(BEGIN).removesuffix(END))
+        prompt = (render(build_revision_input(work, feedback)) + "\n可用原文证据：" + evidence
+                  + "\n篇幅要求：" + render(self._writing_budget(work))
+                  + "\n" + CLAIM_INSTRUCTIONS + "\n" + REVISION_INSTRUCTIONS)
+        identity = sha256(render({"template": TEMPLATE_VERSION, "prompt": prompt,
+                                 "model": self._model_identity(), "max_tokens": self.max_tokens}).encode()).hexdigest()
 
-        unresolved = open_issues(state)
-        drafts = state.get("draft_sections") or {}
-        if not unresolved or not drafts:
-            # 低分但 issues 为空仍须实际写作；把总评与原正文交给逐章写作入口。
-            state.setdefault("revision_original_sections", {}).update(drafts)
-            reopen_sections_for_rewrite(state, [section["id"] for section in state["outline"]])
-            return await self._write_report(state)
+        async def generate(payload):
+            problem = ""
+            for attempt in range(2):
+                response = await self.call_llm(system_prompt="你是根据修改意见自主修订研究报告的编辑。只输出JSON。",
+                    user_prompt=payload["prompt"] + ("\n请修正输出结构问题：" + problem if problem else ""),
+                    json_mode=True, temperature=0.2, max_tokens=self.max_tokens)
+                if self.last_finish_reason not in {None, "stop"}:
+                    raise ValueError("修订输出被截断，原稿未替换")
+                try:
+                    artifact = {"version": TEMPLATE_VERSION, "input_hash": payload["identity"],
+                                "result": self.parse_json_response(response)}
+                    apply_revision(work, artifact["result"], feedback, packet)
+                    break
+                except (ValueError, TypeError, KeyError) as exc:
+                    problem = str(exc)
+                    if attempt == 1:
+                        raise ValueError("修订输出校验失败：" + problem) from exc
+            from ..storage_reconciliation import current_storage_coordinator
+            coordinator = current_storage_coordinator()
+            if coordinator is not None:
+                artifact = await coordinator.seal(artifact, work, node="writer_revision", kind="writer_revision")
+            return artifact
 
-        budget = self._writing_budget(state)
-        known_urls = self._known_source_urls(state)
-        addressed_ids = set()
-        unable_to_address = []
-        revised_sections = 0
-
-        for section in state.get("outline") or []:
-            section_id = section.get("id")
-            pending_issues = section_issues(state, section_id)
-            if pending_issues and section.get("status") == "pending" and not drafts.get(section_id):
-                # Critic 新增的章节没有旧正文，调用章节写作入口生成后再合稿。
-                await self._write_checkpointed_section(state, section)
-                revised_sections += 1
-                continue
-            original_content = (drafts.get(section_id) or "").strip()
-            if not section_id or not original_content:
-                continue
-
-            if not pending_issues:
-                continue
-            feedback_text = revision_context(state, section_id)
-            related_facts = [
-                fact for fact in fact_views(state, verified_only=True)
-                if section_id in (fact.get("related_sections") or [])
-            ]
-            new_info = "\n".join(
-                f"- {source.get('title') or '原文来源'} (URL: {source.get('url') or source.get('source_url')})"
-                for source in state.get("raw_sources") or []
-                if section_id in (source.get("related_sections") or []) and source_available(source)
-            ) or "无可用补充证据；只能降低结论强度并说明局限。"
-
-            claim_evidence = await revision_evidence_prompt(
-                state, section_id, [str(fact.get("id") or "") for fact in related_facts],
-                query=issue_query(pending_issues),
-            )
-            evidence_payload = json.loads(claim_evidence.removeprefix(BEGIN).removesuffix(END))
-            prompt = self.SECTION_REVISION_PROMPT.format(
-                query=state["query"],
-                section_id=section_id,
-                section_title=section.get("title", ""),
-                original_content=original_content,
-                feedback=feedback_text,
-                new_info=new_info,
-                claim_evidence=claim_evidence,
-                claim_instructions=CLAIM_INSTRUCTIONS,
-                min_section_chars=budget["sections"][section_id]["min_chars"],
-                max_section_chars=budget["sections"][section_id]["max_chars"],
-            ) + "\n" + ISSUE_RESPONSE_INSTRUCTIONS
-            response = await self.call_llm(
-                system_prompt=(
-                    "你是负责修订单个报告章节的资深编辑，"
-                    "必须保持内容完整且不得编造证据。"
-                ),
-                user_prompt=prompt,
-                json_mode=True,
-                temperature=0.2,
-                max_tokens=self.max_tokens,
-            )
-            result = self.parse_json_response(response)
-            revised_content = (result or {}).get("revised_content", "").strip()
-            if not revised_content:
-                unable_to_address.append(f"{section_id}: 修订输出无效")
-                continue
-
-            minimum_length = (budget["sections"][section_id]["min_chars"]
-                              if budget["max_body_chars"] is not None else max(self.min_section_chars, int(len(original_content) * 0.55)))
-            if len(revised_content) < minimum_length:
-                unable_to_address.append(
-                    f"{section_id}: 修订结果过短({len(revised_content)}<{minimum_length})"
-                )
-                continue
-
-            drafts[section_id] = self._sanitize_citation_links(
-                revised_content, known_urls
-            )
-            state.setdefault("section_claims", {})[section_id] = [bind_claim(c, state, section_id) for c in self._read_claims(result or {})]
-            responses = record_writer_responses(state, section_id, drafts[section_id], result, evidence_payload)
-            revised_sections += 1
-            addressed_ids.update(row["issue_id"] for row in responses if row["status"] == "addressed")
-            unable_to_address.extend((result or {}).get("unable_to_address", []))
-
-        if revised_sections or section_issues(state, "__synthesis__"):
-            await self._synthesize_report(state)
-
-        self.add_message(state, "revision_complete", {
-            "agent": self.name,
-            "changes_count": revised_sections,
-            "addressed_issues": sorted(addressed_ids),
-            "unable_to_address": unable_to_address,
-        })
-
-        # 回到审核阶段
-        state["phase"] = ResearchPhase.REVIEWING.value
-
+        try:
+            config = get_config()
+        except RuntimeError:
+            config = {}
+        invoke = task(name="writer_revision_v1")(generate) if config.get("configurable", {}).get("__pregel_call") else generate
+        artifact = await invoke({"prompt": prompt, "identity": identity})
+        if artifact.get("version") != TEMPLATE_VERSION or artifact.get("input_hash") != identity:
+            raise ValueError("修订产物版本或输入不一致")
+        proposal, changed = apply_revision(work, artifact["result"], feedback, packet)
+        before = body_character_count(state.get("final_report", ""))
+        if changed or proposal.get("writer_synthesis_feedback"):
+            await self._synthesize_report(proposal)
+        if user_edit:
+            shorten = bool(re.search(r"缩短|压缩|精简|简短|字数.{0,8}少|短[一些点]", state.get("original_query", "")))
+            after = body_character_count(proposal.get("final_report", ""))
+            if shorten and after >= before and body_length_hard_check_enabled():
+                raise ValueError("用户要求缩短，但编辑结果没有缩短正文")
+            proposal["user_edit_result"] = {"before_body_chars": before, "after_body_chars": after,
+                                           "changed_sections": changed, "shorten_requirement_met": not shorten or after < before}
+        if revision_identity(state, revision_feedback(state, user_edit)) != original_identity:
+            raise ValueError("修订期间原稿发生变化，拒绝覆盖新版本")
+        proposal["phase"] = ResearchPhase.REVIEWING.value
+        if original_emit is None:
+            proposal.pop("_emit_event", None)
+        else:
+            proposal["_emit_event"] = original_emit
+        state.update(proposal)
+        if original_emit is not None:
+            for event in pending_events:
+                original_emit(event)
+        self.add_message(state, "revision_complete", {"agent": self.name, "changes_count": len(changed),
+                         "changed_sections": changed, "issue_responses": state["writer_feedback_responses"]})
         return state
 
     @staticmethod

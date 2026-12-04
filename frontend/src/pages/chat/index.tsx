@@ -7,14 +7,14 @@ import * as api from '@/api'
 import { isAxiosError, isCancel } from 'axios'
 import type { ResearchCheckpoint } from '@/api/session'
 import ComPageLayout from '@/components/page-layout'
-import ComSender, { AttachmentInfo } from '@/components/sender'
+import ComSender from '@/components/sender'
 import { ChatRole, ChatType } from '@/configs'
 import { deviceActions, deviceState } from '@/store/device'
 import { sessionState } from '@/store/session'
 import { usePageTransport } from '@/utils'
 import { useUnmount } from 'ahooks'
 import { uniqueId } from 'lodash-es'
-import { Select, message } from 'antd'
+import { Select } from 'antd'
 import MedicalWorkbench from './component/medical-workbench'
 import GraphWorkbench from './component/graph-workbench'
 import './component/research-start.scss'
@@ -167,8 +167,6 @@ export default function Index() {
   }, [researchSteps])
 
   // 附件状态管理
-  const [attachments, setAttachments] = useState<AttachmentInfo[]>([])
-  const attachmentPollingRef = useRef<NodeJS.Timeout | null>(null)
 
   const [chat] = useState(() => {
     return proxy({
@@ -189,10 +187,6 @@ export default function Index() {
   }, [loading])
   useUnmount(() => {
     deviceActions.setChatting(false)
-    // 清理轮询
-    if (attachmentPollingRef.current) {
-      clearInterval(attachmentPollingRef.current)
-    }
   })
 
   // 用于取消请求的 ref
@@ -247,97 +241,11 @@ export default function Index() {
     ))
   }, [chat])
 
-  // 轮询检查附件处理状态
-  useEffect(() => {
-    const pendingAttachments = attachments.filter(
-      att => att.status === 'pending' || att.status === 'processing'
-    )
-
-    if (pendingAttachments.length > 0 && !attachmentPollingRef.current) {
-      attachmentPollingRef.current = setInterval(async () => {
-        for (const att of pendingAttachments) {
-          try {
-            const res = await api.session.getAttachment(att.id)
-            if (res.data) {
-              setAttachments(prev =>
-                prev.map(a =>
-                  a.id === att.id ? { ...a, status: res.data.status } : a
-                )
-              )
-            }
-          } catch (e) {
-            console.error('Failed to check attachment status', e)
-          }
-        }
-      }, 2000)
-    } else if (pendingAttachments.length === 0 && attachmentPollingRef.current) {
-      clearInterval(attachmentPollingRef.current)
-      attachmentPollingRef.current = null
-    }
-
-    return () => {
-      if (attachmentPollingRef.current) {
-        clearInterval(attachmentPollingRef.current)
-        attachmentPollingRef.current = null
-      }
-    }
-  }, [attachments])
-
-  // 上传附件
-  const handleUploadAttachment = useCallback(async (file: File) => {
-    if (!id) {
-      message.error('请先创建会话')
-      return null
-    }
-
-    // 添加临时附件
-    const tempId = uniqueId('temp-attachment-')
-    setAttachments(prev => [
-      ...prev,
-      { id: tempId, filename: file.name, status: 'uploading' }
-    ])
-
-    try {
-      const res = await api.session.uploadAttachment(id, file)
-      if (res.data) {
-        // 替换临时附件为真实附件
-        setAttachments(prev =>
-          prev.map(a =>
-            a.id === tempId
-              ? { id: res.data.id, filename: res.data.filename, status: res.data.status }
-              : a
-          )
-        )
-        message.success(`附件 ${file.name} 上传成功`)
-        return res.data
-      }
-    } catch (e: any) {
-      message.error(`附件上传失败: ${e.message || '未知错误'}`)
-      // 移除失败的附件
-      setAttachments(prev => prev.filter(a => a.id !== tempId))
-    }
-    return null
-  }, [id])
-
-  // 移除附件
-  const handleRemoveAttachment = useCallback(async (attachmentId: string) => {
-    try {
-      // 只有非临时 ID 才需要调用删除 API
-      if (!attachmentId.startsWith('temp-')) {
-        await api.session.deleteAttachment(attachmentId)
-      }
-      setAttachments(prev => prev.filter(a => a.id !== attachmentId))
-    } catch (e) {
-      console.error('Failed to delete attachment', e)
-    }
-  }, [])
-
   const sendChat = useCallback(
     async (
       target: API.ChatItem,
       message: string,
       turnId: string,
-      attachmentIds?: string[],
     ) => {
       setCurrentChatItem(target)
       target.loading = true
@@ -369,25 +277,13 @@ export default function Index() {
             search_knowledge: sources.includes('local'),
           }
 
-          if (attachmentIds && attachmentIds.length > 0) {
-            // 使用带附件的聊天接口
-            res = await api.session.chatWithAttachments({
-              session_id: id!,
-              turn_id: turnId,
-              question: message,
-              attachment_ids: attachmentIds,
-              ...sourceParams,
-              ...kbParams,
-            })
-          } else {
-            res = await api.session.chat({
-              session_id: id!,
-              turn_id: turnId,
-              question: message,
-              ...sourceParams,
-              ...kbParams,
-            })
-          }
+          res = await api.session.chat({
+            session_id: id!,
+            turn_id: turnId,
+            question: message,
+            ...sourceParams,
+            ...kbParams,
+          })
         }
 
         const reader = res.data.getReader()
@@ -971,7 +867,7 @@ export default function Index() {
               target.reactSteps.push({
                 step: target.reactSteps.length + 1,
                 type: 'observation',
-                content: `✍️ 章节「${content.section_title || '未知'}」撰写完成\n字数: ${content.word_count || 0}\n要点: ${(content.key_points || []).join('、')}`,
+                content: `✍️ 章节「${content.section_title || '未知'}」撰写完成\n字数: ${content.word_count || 0}`,
                 timestamp: Date.now(),
               })
             } else if (json.type === 'section_content') {
@@ -1057,7 +953,7 @@ export default function Index() {
                 target.reactSteps.push({
                   step: target.reactSteps.length + 1,
                   type: 'observation',
-                  content: `✍️ 章节「${sectionTitle}」已写入过程报告\n字数: ${sectionContent.length}\n要点: ${(content.key_points || []).slice(0, 2).join('、') || '无'}`,
+                  content: `✍️ 章节「${sectionTitle}」已写入过程报告\n字数: ${sectionContent.length}`,
                   timestamp: Date.now(),
                 })
               }
@@ -1299,18 +1195,18 @@ export default function Index() {
   )
 
   const send = useCallback(
-    async (message: string, attachmentIds?: string[]) => {
+    async (message: string) => {
       if (loadingRef.current) return
       // 统一研究接口以 query + session_id 读取多轮上下文；重新打开图研究时
       // 没有旧医疗 protocol.disease，不能用该可选字段拦截追问。
-      if (!message && (!attachmentIds || attachmentIds.length === 0)) return
+      if (!message) return
 
       const turnId = crypto.randomUUID()
       chat.list.push({
         id: createChatId(),
         role: ChatRole.User,
         type: ChatType.Normal,
-        content: message || '(附件问答)',
+        content: message,
         runId: deviceState.executionMode === 'research' ? turnId : undefined,
       })
 
@@ -1324,12 +1220,7 @@ export default function Index() {
 
       const target = chat.list[chat.list.length - 1]
 
-      await sendChat(target, message || '请分析附件内容', turnId, attachmentIds)
-
-      // 发送后清空附件列表
-      if (attachmentIds && attachmentIds.length > 0) {
-        setAttachments([])
-      }
+      await sendChat(target, message, turnId)
     },
     [chat, sendChat],
   )
@@ -1788,7 +1679,7 @@ export default function Index() {
         previousMedicalRunRef.current = ctx.data.previousRunId
         deviceActions.setExecutionMode('research')
       }
-      void send(ctx.data.message, ctx.data.attachmentIds)
+      void send(ctx.data.message)
     }
   }, [ctx, send, id])
 
@@ -1962,11 +1853,8 @@ export default function Index() {
         <>
           <ComSender
             loading={loading}
-            attachments={attachments}
             onSend={send}
             onStop={handleStop}
-            onUploadAttachment={handleUploadAttachment}
-            onRemoveAttachment={handleRemoveAttachment}
           />
         </>
       }

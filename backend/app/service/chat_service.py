@@ -33,8 +33,8 @@ class ChatService:
         """
         self.document_service = document_service
         self.web_search_service = web_search_service
-        self.openai_api_key = os.environ.get("DASHSCOPE_API_KEY", "")
-        self.openai_base_url = os.environ.get("OPENAI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.openai_api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        self.openai_base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
         self.openai_model = os.environ.get("OPENAI_MODEL", "deepseek-r1")
         self.token_counter = get_qwen_token_counter()
     

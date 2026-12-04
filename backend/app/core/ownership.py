@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from core.time_utils import utc_now
-from models.chat import ChatAttachment, ChatSession
+from models.chat import ChatSession
 from models.knowledge import Document, KnowledgeBase
 
 
@@ -27,26 +27,16 @@ def require_owned_session(db, session_id, user_id):
     return session
 
 
-def owned_attachments(db, user_id):
-    owner = resource_uuid(user_id, "用户")
-    # 两层归属同时成立；历史匿名附件或错误绑定的附件不自动继承会话权限。
-    return db.query(ChatAttachment).join(ChatSession).filter(
-        ChatAttachment.user_id == owner,
-        ChatSession.user_id == owner,
-        ChatSession.expires_at > utc_now(),
-    )
+def require_owned_task(db, *, session_id, user_id, task):
+    """校验数据库查得的任务及 URL 会话；后续订阅接口在发送任何事件前调用。
 
-
-def require_owned_attachment(db, attachment_id, user_id, *, session_id=None):
-    query = owned_attachments(db, user_id).filter(
-        ChatAttachment.id == resource_uuid(attachment_id, "附件"),
-    )
-    if session_id is not None:
-        query = query.filter(ChatAttachment.session_id == resource_uuid(session_id, "会话"))
-    attachment = query.first()
-    if attachment is None:
-        raise HTTPException(404, "附件不存在")
-    return attachment
+    task 由调用方按 URL 中的任务编号从数据库读取，必须包含 session_id、user_id。
+    本函数不创建任务表，也不启动任务；步骤 2 的任务模型可直接使用此检查。
+    """
+    session = require_owned_session(db, session_id, user_id)
+    if task is None or str(task.session_id) != str(session.id) or str(task.user_id) != str(session.user_id):
+        raise HTTPException(404, "任务不存在")
+    return task
 
 
 def require_owned_knowledge_base(db, kb_id, user_id):

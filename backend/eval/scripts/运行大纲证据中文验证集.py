@@ -86,7 +86,7 @@ def score(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True)
     p.add_argument('--dataset',type=Path,default=Path('/Users/bxy/Desktop/DeepResearch验证集'))
-    p.add_argument('--concurrency',type=int,default=4);p.add_argument('--ids');p.add_argument('--timeout',type=int,default=3600);p.add_argument('--score-only',action='store_true')
+    p.add_argument('--concurrency',type=int,default=4);p.add_argument('--ids');p.add_argument('--timeout',type=int,default=0,help='单题超时秒数，0 表示不限时（默认）');p.add_argument('--score-only',action='store_true')
     args=p.parse_args()
     if args.score_only:score(args)
     else:asyncio.run(collect(args))

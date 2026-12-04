@@ -1,90 +1,114 @@
-/**
- * Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
- * 未经授权，禁止转售或仿制。
- */
-
-import { proxy, subscribe } from 'valtio'
+/** 登录身份由后端 Cookie 验证；前端内存只保存用于展示的用户资料。 */
+import { proxy } from 'valtio'
+import { changePassword as changePasswordRequest, getCurrentUser, logout as logoutRequest, UserInfo } from '@/api/auth'
 import { deviceActions } from './device'
 import { sessionActions } from './session'
 
-export interface UserInfo {
-  id: string
-  username: string
-  email: string
-  is_active: boolean
-  created_at: string
-}
+// 清除旧版落在浏览器存储中的凭证，不读取或沿用它们。
+localStorage.removeItem('auth')
 
-interface AuthState {
-  token: string | null
+export const authState = proxy<{
   user: UserInfo | null
   isLoggedIn: boolean
+  initialized: boolean
+  error: string | null
+  notice: string | null
+}>({ user: null, isLoggedIn: false, initialized: false, error: null, notice: null })
+
+let generation = 0
+let restoring: Promise<void> | null = null
+let credentialChange: { generation: number; unauthorized: boolean } | null = null
+
+function resetPrivateState() {
+  sessionActions.reset()
+  deviceActions.clearSelectedKbs()
+  deviceActions.setChatting(false)
 }
-
-const AUTH_STORAGE_KEY = 'auth'
-
-// 从 localStorage 加载初始状态
-function loadAuthState(): AuthState {
-  try {
-    const saved = localStorage.getItem(AUTH_STORAGE_KEY)
-    if (saved) {
-      return JSON.parse(saved)
-    }
-  } catch (e) {
-    console.error('Failed to load auth state:', e)
-  }
-  return {
-    token: null,
-    user: null,
-    isLoggedIn: false,
-  }
-}
-
-// 保存状态到 localStorage
-function saveAuthState(state: AuthState) {
-  try {
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(state))
-  } catch (e) {
-    console.error('Failed to save auth state:', e)
-  }
-}
-
-export const authState = proxy<AuthState>(loadAuthState())
-
-// 订阅状态变化，自动保存
-subscribe(authState, () => {
-  saveAuthState({
-    token: authState.token,
-    user: authState.user,
-    isLoggedIn: authState.isLoggedIn,
-  })
-})
 
 export const authActions = {
-  login(token: string, user: UserInfo) {
-    sessionActions.reset()
-    deviceActions.clearSelectedKbs()
-    deviceActions.setChatting(false)
-    authState.token = token
-    authState.user = user
-    authState.isLoggedIn = true
-    // 请求插件从 localStorage 取 Token；导航前同步提交，避免沿用上一账号身份。
-    saveAuthState({ token, user, isLoggedIn: true })
+  getGeneration() {
+    return generation
   },
 
-  logout() {
-    sessionActions.reset()
-    deviceActions.clearSelectedKbs()
-    deviceActions.setChatting(false)
-    authState.token = null
+  login(user: UserInfo) {
+    generation++
+    resetPrivateState()
+    authState.user = user
+    authState.isLoggedIn = true
+    authState.initialized = true
+    authState.error = null
+    authState.notice = null
+  },
+
+  clear(notice: string | null = null) {
+    generation++
+    resetPrivateState()
     authState.user = null
     authState.isLoggedIn = false
-    localStorage.removeItem(AUTH_STORAGE_KEY)
+    authState.initialized = true
+    authState.error = null
+    authState.notice = notice
+  },
+
+  handleUnauthorized(requestGeneration: number | undefined, isPasswordChange: boolean) {
+    if (requestGeneration !== generation) return
+    if (credentialChange?.generation === generation && !isPasswordChange) {
+      // 改密响应尚未到达时，旧 Cookie 的普通请求可能已收到 401；先等待改密结果。
+      credentialChange.unauthorized = true
+      return
+    }
+    authActions.clear('登录已失效，请重新登录')
+  },
+
+  async changePassword(params: { old_password: string; new_password: string }) {
+    if (credentialChange) throw new Error('正在修改密码，请勿重复提交')
+    const transition = { generation, unauthorized: false }
+    credentialChange = transition
+    try {
+      const response = await changePasswordRequest(params)
+      if (generation !== transition.generation) throw new Error('登录状态已变更，请重新确认')
+      // 新 Cookie 已由浏览器保存。只推进请求代次，不清除当前账号的会话数据。
+      generation++
+      authState.notice = null
+      return response
+    } catch (error) {
+      if (generation === transition.generation && transition.unauthorized) {
+        authActions.clear('登录已失效，请重新登录')
+      }
+      throw error
+    } finally {
+      if (credentialChange === transition) credentialChange = null
+    }
+  },
+
+  async logout() {
+    // 服务端删除 Cookie 成功后再退出界面；失败时不能假装退出成功。
+    await logoutRequest()
+    authActions.clear()
+  },
+
+  restore() {
+    if (restoring) return restoring
+    const current = generation
+    authState.error = null
+    restoring = (async () => {
+      try {
+        const { data } = await getCurrentUser()
+        if (current !== generation) return
+        authState.user = data
+        authState.isLoggedIn = true
+        authState.initialized = true
+      } catch {
+        if (current !== generation) return // 401 已由请求插件清理，或用户已切换账号。
+        authState.error = '无法确认登录状态，请重试'
+      } finally {
+        restoring = null
+      }
+    })()
+    return restoring
   },
 
   updateUser(user: Partial<UserInfo>) {
-    if (authState.user) {
-      Object.assign(authState.user, user)
-    }
+    if (authState.user) Object.assign(authState.user, user)
   },
 }

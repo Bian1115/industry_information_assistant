@@ -59,3 +59,6 @@ USER_ACTION.md
 backend/eval/data/
 backend/eval/schemas/*.txt
 backend/eval/longmemeval_s/*.local.json
+
+# 本地临时文件：数据库备份、验收脚本截图等
+tmp/

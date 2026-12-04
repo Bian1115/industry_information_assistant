@@ -43,7 +43,6 @@ class ProcessingDetails(BaseModel):
 
 class UploadDocumentResponse(BaseModel):
     """上传文档响应模型"""
-    status: str
     message: str
     document: Optional[Dict[str, Any]] = None
     document_id: Optional[str] = None

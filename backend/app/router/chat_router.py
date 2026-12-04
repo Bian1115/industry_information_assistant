@@ -16,12 +16,12 @@ from sqlalchemy.orm import Session
 from starlette.status import HTTP_200_OK
 
 from core.database import SessionLocal, get_db
-from core.ownership import owned_documents, require_owned_attachment
+from core.ownership import owned_documents
 from models.chat import ChatMessage
 from models.knowledge import KnowledgeBase
 from models.user import User
 from router.auth_router import get_current_user_required
-from schemas import ChatRequest, ChatWithAttachmentsRequest
+from schemas import ChatRequest
 from service import ChatService, DocumentService, ServiceConfig, WebSearchService
 from service.conversation_service import (
     ConversationNotFoundError,
@@ -233,78 +233,6 @@ async def chat_completion(
         session_id=session_id,
         turn_id=turn_id,
         question_for_model=request.question,
-        history=history,
-        documents=documents,
-    )
-
-
-@router.post("/completion/v3", status_code=HTTP_200_OK)
-async def chat_completion_with_attachments(
-    request: ChatWithAttachmentsRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_required),
-    services: Dict[str, Any] = Depends(get_services),
-):
-    session_id = str(request.session_id)
-    turn_id = str(request.turn_id)
-    # 附件先整体授权，再持久化本轮消息；非法绑定不能污染会话或进入模型上下文。
-    attachments = [
-        require_owned_attachment(db, attachment_id, current_user.id, session_id=session_id)
-        for attachment_id in request.attachment_ids or []
-    ]
-    history, completed = _prepare_turn(
-        db,
-        current_user,
-        session_id,
-        turn_id,
-        request.question,
-    )
-    if completed:
-        return StreamingResponse(_replay_chat_message(completed), media_type="text/event-stream")
-
-    attachment_contents = []
-    for attachment in attachments:
-        if attachment and attachment.status == "completed" and attachment.content_text:
-            attachment_contents.append({
-                "filename": attachment.filename,
-                "content": attachment.content_text[:10000],
-            })
-
-    chat_service: ChatService = services["chat_service"]
-    knowledge_documents = (
-        retrieve_from_user_knowledge_bases(
-            db,
-            current_user,
-            request.question,
-            request.kb_ids,
-        )
-        if request.search_knowledge
-        else []
-    )
-    web_documents = (
-        chat_service.retrieve_from_web(request.question) if request.search_web else []
-    )
-    documents = await asyncio.to_thread(chat_service.rerank_documents,
-        request.question,
-        knowledge_documents + web_documents,
-    )
-
-    question_for_model = request.question
-    if attachment_contents:
-        attachment_text = "\n\n".join(
-            f"--- {item['filename']} ---\n{item['content']}" for item in attachment_contents
-        )
-        question_for_model = (
-            f"用户问题：{request.question}\n\n"
-            f"请结合以下上传的附件内容回答：\n{attachment_text}"
-        )
-
-    return _completion_response(
-        chat_service=chat_service,
-        current_user=current_user,
-        session_id=session_id,
-        turn_id=turn_id,
-        question_for_model=question_for_model,
         history=history,
         documents=documents,
     )

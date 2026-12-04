@@ -402,6 +402,7 @@ class DeepResearchV2Service:
                 allowed_domains=self.resolve_allowed_domains(allowed_domains),
                 research_context=research_context,
                 max_iterations=self.config.research.max_iterations,
+                max_total_searches=self.config.research.max_total_searches,
                 critic_enabled=True if critic_enabled is None else critic_enabled,
             )
             initial["context_policy"] = context_policy
@@ -550,7 +551,8 @@ class DeepResearchV2Service:
             live_budget = await read_runtime_budget(self.checkpointer.conn, run_id)
             if live_budget is not None:
                 research["runtime_budget"] = live_budget
-                research["node_attempts"] = dict(live_budget["node_attempts"])
+                # 已提交次数来自图检查点；实时预算包含正在执行的次数，不能混入。
+                # 工作台用两者区分当前进度和已提交结果。
         resume_state = _snapshot_resume_state(snapshot)
         if research.get("graph_version") != GRAPH_VERSION:
             resume_state.update(resumable=False, delivery_ready=False)

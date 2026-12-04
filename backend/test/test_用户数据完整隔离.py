@@ -32,7 +32,6 @@ from models.user import User
 from service.conversation_service import ConversationService
 from service.retrieval_service import kb_collection_name
 
-attachments = importlib.import_module('router.attachment_router')
 documents = importlib.import_module('router.document_router')
 knowledge = importlib.import_module('router.knowledge_router')
 chat = importlib.import_module('router.chat_router')
@@ -92,14 +91,13 @@ class UserIsolationTests(unittest.TestCase):
         ])
         self.db.commit()
         self.start_patch(patch.object(security, 'SECRET_KEY', 'isolation-test-only-' + 'a' * 48))
-        self.token_a = security.create_access_token({'sub': str(self.a.id)})
-        self.token_b = security.create_access_token({'sub': str(self.b.id)})
-        self.client = TestClient(app_main.app)
+        self.token_a = security.create_access_token({'sub': str(self.a.id), 'token_version': self.a.token_version})
+        self.token_b = security.create_access_token({'sub': str(self.b.id), 'token_version': self.b.token_version})
+        self.client = TestClient(app_main.app, base_url="https://testserver", headers={"Origin": "https://testserver"})
         self.addCleanup(self.client.close)
         app_main.app.dependency_overrides[get_db] = lambda: self.db
         self.addCleanup(app_main.app.dependency_overrides.clear)
         self.start_patch(patch('core.database.SessionLocal', self.factory))
-        self.start_patch(patch.object(attachments, 'UPLOAD_DIR', self.temporary.name))
         self.start_patch(patch.object(knowledge, 'UPLOAD_DIR', self.temporary.name))
         self.docmind = self.start_patch(patch('service.docmind_service.process_document_with_docmind',
                                             return_value={'success': True, 'document_count': 1, 'message': 'test'}))
@@ -146,7 +144,7 @@ class UserIsolationTests(unittest.TestCase):
     def request(self, method, path, *, user='a', **kwargs):
         headers = kwargs.pop('headers', {})
         if user:
-            headers['Authorization'] = 'Bearer ' + (self.token_a if user == 'a' else self.token_b)
+            headers['Cookie'] = 'auth_session=' + (self.token_a if user == 'a' else self.token_b)
         return self.client.request(method, path, headers=headers, **kwargs)
 
     def chat_body(self, **changes):
@@ -154,7 +152,7 @@ class UserIsolationTests(unittest.TestCase):
                 'search_web': False, 'search_knowledge': False, **changes}
 
     def test_every_private_route_requires_real_authentication(self):
-        public = {'/auth/register', '/auth/login', '/auth/token', '/hello'}
+        public = {'/auth/register', '/auth/login', '/auth/logout', '/hello'}
         checked = 0
         # 使用 OpenAPI 展开的实际路由，兼容 FastAPI 延迟 include_router 的版本。
         for path, operations in app_main.app.openapi()['paths'].items():
@@ -171,91 +169,13 @@ class UserIsolationTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 401, response.text)
         self.assertGreater(checked, 30)
 
-    def test_foreign_attachment_upload_has_no_file_or_db_side_effects(self):
-        before = set(Path(self.temporary.name).iterdir())
-        count = self.db.query(ChatAttachment).count()
-        response = self.request('POST', '/attachments', data={'session_id': str(self.sb.id)}, files={'file': ('越权.txt', b'forbidden')})
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(set(Path(self.temporary.name).iterdir()), before)
-        self.assertEqual(self.db.query(ChatAttachment).count(), count)
-
-    def test_foreign_attachment_read_list_and_delete_are_rejected(self):
-        for method, path in [('GET', f'/attachments/{self.ab.id}'), ('GET', f'/attachments/session/{self.sb.id}'), ('DELETE', f'/attachments/{self.ab.id}')]:
-            with self.subTest(method=method):
-                self.assertEqual(self.request(method, path).status_code, 404)
-        self.assertTrue(Path(self.ab.file_path).exists())
-        self.assertIsNotNone(self.db.get(ChatAttachment, self.ab.id))
-
-    def test_owner_attachment_upload_read_list_delete_still_work(self):
-        response = self.request('POST', '/attachments', data={'session_id': str(self.sa.id), 'user_id': str(self.b.id)}, files={'file': ('报告.txt', '本人上传内容'.encode())})
-        self.assertEqual(response.status_code, 201, response.text)
-        aid = response.json()['id']
-        row = self.db.query(ChatAttachment).filter(ChatAttachment.id == __import__('uuid').UUID(aid)).one()
-        self.assertEqual(row.user_id, self.a.id)
-        self.db.refresh(row)
-        self.assertEqual(row.content_text, '本人上传内容')
-        self.assertEqual(self.request('GET', f'/attachments/{aid}').status_code, 200)
-        ids = [item['id'] for item in self.request('GET', f'/attachments/session/{self.sa.id}').json()['attachments']]
-        self.assertIn(aid, ids)
-        self.assertNotIn(str(self.ab.id), ids)
-        self.assertEqual(self.request('DELETE', f'/attachments/{aid}').status_code, 204)
-        self.assertFalse(Path(row.file_path).exists())
-
-    def test_anonymous_and_mismatched_historical_attachments_are_quarantined(self):
-        anonymous = self.new_attachment(None, self.sa, '匿名历史文本')
-        mismatch = self.new_attachment(self.b, self.sa, '错误归属文本')
-        self.db.commit()
-        for row in (anonymous, mismatch):
-            self.assertEqual(self.request('GET', f'/attachments/{row.id}').status_code, 404)
-            self.assertEqual(self.request('DELETE', f'/attachments/{row.id}').status_code, 404)
-        listed = self.request('GET', f'/attachments/session/{self.sa.id}').json()['attachments']
-        self.assertEqual([x['id'] for x in listed], [str(self.aa.id)])
-
-    def test_expired_session_cannot_upload_read_list_or_delete_attachment(self):
-        self.sa.expires_at = utc_now() - timedelta(seconds=1)
-        self.db.commit()
-        self.assertEqual(self.request('POST', '/attachments', data={'session_id': str(self.sa.id)}, files={'file': ('过期.txt', b'test')}).status_code, 404)
-        for method, path in [('GET', f'/attachments/{self.aa.id}'), ('GET', f'/attachments/session/{self.sa.id}'), ('DELETE', f'/attachments/{self.aa.id}')]:
-            self.assertEqual(self.request(method, path).status_code, 404)
-        self.assertTrue(Path(self.aa.file_path).exists())
-
-    def test_invalid_attachment_ids_return_400(self):
-        for path in ['/attachments/bad', '/attachments/session/bad']:
-            self.assertEqual(self.request('GET', path).status_code, 400)
-
-    def test_attachment_filename_never_controls_storage_path(self):
-        response = self.request('POST', '/attachments', data={'session_id': str(self.sa.id)}, files={'file': ('../../乙/内容.txt', b'safe')})
-        self.assertEqual(response.status_code, 201)
-        row = self.db.get(ChatAttachment, __import__('uuid').UUID(response.json()['id']))
-        self.assertEqual(row.filename, '内容.txt')
-        self.assertEqual(Path(row.file_path).parent, Path(self.temporary.name))
-        self.assertIn(self.a.id.hex, Path(row.file_path).name)
-        self.assertEqual(Path(row.file_path).stat().st_mode & 0o777, 0o600)
-
-    def test_attachment_worker_rechecks_owner_before_reading_file(self):
-        with patch('builtins.open') as reader:
-            asyncio.run(attachments.process_attachment(str(self.ab.id), self.ab.file_path, self.factory, user_id=str(self.a.id)))
-            reader.assert_not_called()
-
-    def test_foreign_and_cross_session_chat_attachments_never_reach_model(self):
-        other = ChatSession(id=uuid4(), user_id=self.a.id)
-        self.db.add(other)
-        self.db.flush()
-        own_other = self.new_attachment(self.a, other, '同用户另一会话文本')
-        self.db.commit()
-        count = self.db.query(ChatMessage).count()
-        for row in (self.ab, own_other):
-            response = self.request('POST', '/chat/completion/v3', json=self.chat_body(attachment_ids=[str(row.id)]))
-            self.assertEqual(response.status_code, 404, response.text)
-        self.model_response.assert_not_called()
-        self.assertEqual(self.db.query(ChatMessage).count(), count)
-
-    def test_owner_chat_attachment_reaches_model_and_plain_chat_still_works(self):
-        response = self.request('POST', '/chat/completion/v3', json=self.chat_body(attachment_ids=[str(self.aa.id)]))
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn('甲私有文本', response.json()['question'])
-        self.assertNotIn('乙私有文本', response.json()['question'])
-        self.assertEqual(self.request('POST', '/chat/completion', json=self.chat_body()).status_code, 200)
+    def test_attachment_endpoints_are_removed(self):
+        # 附件功能已于 2026-12-03 按用户要求删除，相关接口不应再存在。
+        for method, path in [('POST', '/attachments'), ('GET', f'/attachments/{self.aa.id}'),
+                             ('GET', f'/attachments/session/{self.sa.id}'), ('DELETE', f'/attachments/{self.aa.id}'),
+                             ('POST', '/chat/completion/v3')]:
+            with self.subTest(method=method, path=path):
+                self.assertIn(self.request(method, path).status_code, {404, 405})
 
     def test_foreign_session_chat_is_rejected_before_model(self):
         response = self.request('POST', '/chat/completion', json=self.chat_body(session_id=str(self.sb.id)))
@@ -384,7 +304,7 @@ class UserIsolationTests(unittest.TestCase):
         rerank = Mock(side_effect=lambda query, rows: rows[-8:])
         app_main.app.dependency_overrides[chat.get_services] = lambda: {'chat_service': SimpleNamespace(
             rerank_documents=rerank, retrieve_from_web=lambda query: [])}
-        for path in ['/chat/completion', '/chat/completion/v3']:
+        for path in ['/chat/completion']:
             with self.subTest(path=path):
                 response = self.request('POST', path, json=self.chat_body(search_knowledge=True))
                 self.assertEqual(response.status_code, 200, response.text)
@@ -428,12 +348,12 @@ class UserIsolationTests(unittest.TestCase):
 
     def test_invalid_expired_disabled_and_default_key_forged_tokens_are_rejected(self):
         tokens = [
-            'invalid-token', security.create_access_token({'sub': str(self.a.id)}, expires_delta=timedelta(seconds=-1)),
-            security.create_access_token({'sub': 'not-a-uuid'}),
-            jwt.encode({'sub': str(self.a.id)}, 'your-super-secret-key-change-in-production', algorithm='HS256'),
+            'invalid-token', security.create_access_token({'sub': str(self.a.id), 'token_version': self.a.token_version}, expires_delta=timedelta(seconds=-1)),
+            security.create_access_token({'sub': 'not-a-uuid', 'token_version': 0}),
+            jwt.encode({'sub': str(self.a.id), 'token_version': self.a.token_version}, 'your-super-secret-key-change-in-production', algorithm='HS256'),
         ]
         for token in tokens:
-            response = self.client.get('/sessions', headers={'Authorization': 'Bearer ' + token})
+            response = self.client.get('/sessions', headers={'Cookie': 'auth_session=' + token})
             self.assertEqual(response.status_code, 401)
         self.a.is_active = False
         self.db.commit()
@@ -445,14 +365,11 @@ class UserIsolationTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     security.validate_security_configuration()
                 with self.assertRaises(RuntimeError):
-                    security.create_access_token({'sub': str(self.a.id)})
+                    security.create_access_token({'sub': str(self.a.id), 'token_version': self.a.token_version})
                 self.assertIsNone(security.decode_token(self.token_a))
 
     def test_second_user_has_own_resources_and_cannot_access_first_user(self):
         self.assertEqual([x['id'] for x in self.request('GET', '/sessions', user='b').json()], [str(self.sb.id)])
-        self.assertEqual(self.request('GET', f'/attachments/{self.ab.id}', user='b').status_code, 200)
-        self.assertEqual(self.request('GET', f'/attachments/{self.aa.id}', user='b').status_code, 404)
-        self.assertEqual(self.request('DELETE', f'/attachments/{self.aa.id}', user='b').status_code, 404)
         self.assertEqual(self.request('GET', f'/documents/list?kb_id={self.ka.id}', user='b').status_code, 404)
         own_docs = self.request('GET', f'/documents/list?kb_id={self.kb.id}', user='b').json()['data']['docs']
         self.assertEqual([doc['id'] for doc in own_docs], [str(self.dob.id)])

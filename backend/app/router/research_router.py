@@ -394,6 +394,7 @@ async def get_run_state(
         "claims": research.get("claims", []),
         "critic_feedback": research.get("critic_feedback", []),
         "writer_revision_records": research.get("writer_revision_records", []),
+        "writer_feedback_responses": research.get("writer_feedback_responses", []),
         "quality_gates": research.get("quality_gates", {}),
         "node_attempts": research.get("node_attempts", {}),
         "raw_sources": research.get("raw_sources", []),

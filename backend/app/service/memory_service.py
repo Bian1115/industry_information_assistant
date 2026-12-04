@@ -361,10 +361,10 @@ class MemoryService:
     """Native Provider 的 PostgreSQL + Milvus 底层实现。"""
 
     def __init__(self):
-        self.api_key = os.getenv("DASHSCOPE_API_KEY")
+        self.api_key = os.getenv("DEEPSEEK_API_KEY")
         self.base_url = os.getenv(
-            "DASHSCOPE_BASE_URL",
-            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "DEEPSEEK_BASE_URL",
+            "https://api.deepseek.com",
         )
         self.model = os.getenv(
             "MEMORY_SUMMARY_MODEL",

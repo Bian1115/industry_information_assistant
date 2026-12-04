@@ -422,7 +422,9 @@ def decode_service_event(chunk: str):
 
 async def run_one(service, task: Dict[str, Any], model_name: str, run_id: str,
                   timeout: int, no_refs: bool, artifact_dir=None) -> Dict[str, Any]:
-    """跑一道题，返回 DRB 要求的记录格式。"""
+    """跑一道题，返回 DRB 要求的记录格式；timeout=0 表示不限时。"""
+    if timeout < 0:
+        raise ValueError("单题超时秒数不能为负数；0 表示不限时")
     task_id = str(task["id"])
     prompt = task["prompt"]
     session_id = make_session_id(model_name, run_id, task_id)
@@ -490,9 +492,9 @@ async def run_one(service, task: Dict[str, Any], model_name: str, run_id: str,
             raise RuntimeError("研究流已结束，但未收到 research_complete")
 
     try:
-        await asyncio.wait_for(_consume(), timeout=timeout)
-    except asyncio.TimeoutError:
-        error = f"timeout after {timeout}s"
+        await asyncio.wait_for(_consume(), timeout=timeout if timeout > 0 else None)
+    except asyncio.TimeoutError as exc:
+        error = f"timeout after {timeout}s" if timeout > 0 else f"{type(exc).__name__}: {exc}"
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
 
@@ -564,7 +566,8 @@ async def run_bench(args):
     print(f"本轮 run_id : {run_id}")
     print(f"筛选        : lang={args.lang} topic={args.topic or '全部'}")
     print(f"选中题目    : {len(selected)}   已完成 {len(done)}   待跑 {len(pending)}")
-    print(f"并发        : {args.concurrency}   单题超时 {args.timeout}s")
+    timeout_label = f"{args.timeout}s" if args.timeout > 0 else "不限时"
+    print(f"并发        : {args.concurrency}   单题超时 {timeout_label}")
     print(f"完成标准    : {'hard pass（verdict=pass 且三维百分制评分>=60）' if args.require_pass else '文章非空'}")
     print(f"输出        : {output_path(args.model_name)}")
     print("=" * 70)
@@ -981,7 +984,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="最多跑几道，0 表示不限")
     parser.add_argument("--concurrency", type=int, default=1,
                         help="并发数，默认 1（每题都会大量调用搜索 API）")
-    parser.add_argument("--timeout", type=int, default=1800, help="单题超时秒数，默认 1800")
+    parser.add_argument("--timeout", type=int, default=0, help="单题超时秒数，0 表示不限时（默认）")
     parser.add_argument("--max-iterations", type=int, default=2, choices=range(6),
                         help="研究最大迭代轮数，默认 2")
     parser.add_argument("--no-refs", action="store_true",
