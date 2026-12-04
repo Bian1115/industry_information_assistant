@@ -268,7 +268,6 @@ class SessionSummaryIntegrationTests(unittest.TestCase):
         service = ResearchContextService.__new__(ResearchContextService)
         service.token_counter = CharCounter()
         service.history_token_limit = 3000
-        service.memory_token_limit = 2000
         working = WorkingMemoryContext(
             messages=self.prepared.messages,
             original_tokens=self.prepared.original_tokens,
@@ -282,8 +281,6 @@ class SessionSummaryIntegrationTests(unittest.TestCase):
             config_fingerprint=self.prepared.config_fingerprint,
         )
         service._load_history = Mock(return_value=working)
-        service._load_memories = Mock(return_value=[])
-        service._fit_memories = Mock(return_value=[])
         with patch("service.session_task_service.load_artifact_candidates", return_value=[]), \
                 patch("service.research_context_service.compact_messages", side_effect=AssertionError("不应执行旧裁剪")):
             result = service.build(

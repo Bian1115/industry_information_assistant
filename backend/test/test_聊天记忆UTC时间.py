@@ -11,8 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 from core.time_utils import UTCDateTime, as_utc, utc_now
-from models.chat import ChatAttachment, ChatSession, ChatMessage, LongTermMemory, MemoryJob
-from service.memory_service import _select_relevant_raw_messages
+from models.chat import ChatSession, ChatMessage, MemoryJob
 
 MIGRATION = Path(__file__).resolve().parents[1] / 'alembic/versions/20260924_0009_聊天记忆时间统一UTC.py'
 spec = importlib.util.spec_from_file_location('utc_migration', MIGRATION)
@@ -45,21 +44,13 @@ class UTCTimeTests(unittest.TestCase):
         self.assertIsNone(column.process_result_value(None, postgresql.dialect()))
 
     def test_model_time_columns_declare_timestamptz(self):
-        for model in (ChatAttachment, ChatSession, ChatMessage, LongTermMemory, MemoryJob):
+        for model in (ChatSession, ChatMessage, MemoryJob):
             for column in model.__table__.columns:
                 if isinstance(column.type, UTCDateTime):
                     with self.subTest(table=model.__tablename__, column=column.name):
                         self.assertEqual(column.type.compile(dialect=postgresql.dialect()), 'TIMESTAMP WITH TIME ZONE')
                         if column.default is not None:
                             self.assertEqual(column.default.arg(None).utcoffset(), timedelta(0))
-
-    def test_recalled_messages_sort_mixed_legacy_and_aware_times(self):
-        rows = [
-            SimpleNamespace(id='later', content='UTC', created_at=datetime(2026, 9, 24, 21, tzinfo=timezone(timedelta(hours=8)))),
-            SimpleNamespace(id='earlier', content='UTC', created_at=datetime(2026, 9, 24, 12)),
-        ]
-        result = _select_relevant_raw_messages('UTC', [], rows)
-        self.assertEqual([row.id for row in result], ['earlier', 'later'])
 
 
 class UTCMigrationTests(unittest.TestCase):

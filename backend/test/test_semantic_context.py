@@ -70,7 +70,7 @@ class SemanticContextServiceTests(unittest.TestCase):
 class SemanticContextWorkerTests(unittest.TestCase):
     def test_memory_worker_processes_semantic_job_without_memory_provider(self):
         from unittest.mock import Mock, patch
-        from service import memory_service
+        from service import semantic_context_service
 
         job = SimpleNamespace(
             id=uuid.uuid4(),
@@ -97,8 +97,7 @@ class SemanticContextWorkerTests(unittest.TestCase):
         cache = Mock()
 
         with (
-            patch.object(memory_service, "SessionLocal", return_value=db),
-            patch.object(memory_service, "get_memory_provider") as provider,
+            patch.object(semantic_context_service, "SessionLocal", return_value=db),
             patch(
                 "service.semantic_context_service.execute_semantic_context_job",
                 return_value=session,
@@ -111,9 +110,8 @@ class SemanticContextWorkerTests(unittest.TestCase):
                 return_value=cache,
             ),
         ):
-            memory_service._execute_memory_job(str(job.id))
+            semantic_context_service._execute_semantic_context_job(str(job.id))
 
-        provider.assert_not_called()
         execute.assert_called_once_with(db, job)
         enqueue.assert_called_once()
         self.assertEqual(job.status, "succeeded")

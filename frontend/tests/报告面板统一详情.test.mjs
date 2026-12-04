@@ -42,7 +42,6 @@ async function component(path) {
         useState: value => [value, () => {}], useRef: value => ({ current: value }), useMemo: fn => fn(),
       }
       if (id === '@/components/markdown') return { default: 'Markdown' }
-      if (id === '@/api/medical') return { scopeFromBundle: () => null }
       if (id === 'antd' || id === '@ant-design/icons') return new Proxy({}, { get: (_, key) => key })
       return {}
     },
@@ -50,7 +49,6 @@ async function component(path) {
   return exports.default
 }
 const GraphWorkbench = await component('../src/pages/chat/component/graph-workbench.tsx')
-const MedicalWorkbench = await component('../src/pages/chat/component/medical-workbench.tsx')
 
 function reportText(node) {
   if (!node || typeof node !== 'object') return ''
@@ -63,16 +61,16 @@ function fixture() {
   const stream = new ReadableStream({ start(value) { controller = value } })
   const target = { type: 'deepsearch', role: 'assistant', content: '', reactSteps: [] }
   const context = vm.createContext({
-    ...events, jsx, Fragment: 'Fragment', GraphWorkbench, MedicalWorkbench,
+    ...events, jsx, Fragment: 'Fragment', GraphWorkbench,
     console: { log() {}, debug() {}, warn() {} }, Date, Map, Set, JSON, TextDecoder,
     id: 'session', ChatType: { Deepsearch: 'deepsearch' },
-    scopeRef: { current: {} }, activeMedicalRunRef: { current: null },
+    activeResearchRunRef: { current: null },
     resultRequestRef: { current: 0 }, researchStopRequestedRef: { current: false },
     researchDetailsRef: { current: new Map() }, researchStepsRef: { current: [] },
     researchProtocolRef: { current: events.initialResearchProtocolState },
     currentSessionIdRef: { current: 'session' }, currentRunIdRef: { current: null },
-    readerRef: { current: null }, scopeFromBundle: () => null,
-    medicalRunId: null, medicalBundle: null, medicalStatus: 'idle', medicalError: '',
+    readerRef: { current: null }, resolvedQueries: {},
+    researchRunId: null, researchBundle: null, researchStatus: 'idle', researchError: '',
     researchSteps: [], selectedResearchDetail: null, researchDataVersion: 0,
     currentChatItem: target, selectedStepDetail: null, isDeepResearchMode: true,
     aggregatedResearchData: null, list: [], loading: false, disposed: false,
@@ -82,12 +80,12 @@ function fixture() {
     api: { session: { deepsearch: async () => ({ data: stream }) } },
   })
   for (const [setter, key] of Object.entries({
-    setMedicalRunId: 'medicalRunId', setMedicalBundle: 'medicalBundle',
-    setMedicalStatus: 'medicalStatus', setMedicalError: 'medicalError',
+    setResearchRunId: 'researchRunId', setResearchBundle: 'researchBundle',
+    setResearchStatus: 'researchStatus', setResearchError: 'researchError',
     setResearchSteps: 'researchSteps', setSelectedResearchDetail: 'selectedResearchDetail',
     setResearchDataVersion: 'researchDataVersion', setCurrentChatItem: 'currentChatItem',
   })) context[setter] = value => { context[key] = typeof value === 'function' ? value(context[key]) : value }
-  for (const name of ['resetResearchDetails', 'updateReportDetail', 'applyMedicalBundle', 'loadMedicalRun', 'sendChat']) {
+  for (const name of ['resetResearchDetails', 'updateReportDetail', 'applyResearchBundle', 'loadResearchRun', 'sendChat']) {
     context[name] = vm.runInContext(compile(`(${initializer(name).arguments[0].getText(tree)})`), context)
   }
   for (const name of ['normalizeStepType', 'applyProjection']) {
@@ -129,7 +127,7 @@ test('首次发起在完成事件之前逐章显示，完成后用最终正文�
   f.push('research_start', { query: '测试报告' })
   f.push('section_content', section('1', '第一章正文'))
   await until(() => f.detail()?.streamingReport.includes('第一章正文'))
-  assert.equal(f.context.medicalStatus, 'running')
+  assert.equal(f.context.researchStatus, 'running')
   assert.equal(f.target.loading, true)
   assert.match(f.render(), /第一章正文/)
   f.push('section_content', section('2', '第二章正文'))
@@ -138,7 +136,7 @@ test('首次发起在完成事件之前逐章显示，完成后用最终正文�
   f.push('research_complete', { final_report: '审核后的最终报告', references: [] })
   f.close()
   await pending
-  assert.equal(f.context.medicalStatus, 'completed')
+  assert.equal(f.context.researchStatus, 'completed')
   assert.equal(f.detail().streamingReport, '审核后的最终报告')
   assert.equal(f.render(), '审核后的最终报告')
 })
@@ -185,9 +183,9 @@ test('没有提前章节的最终交付也会创建写作detail', async () => {
 test('结果刷新写入detail，运行中的旧快照不会清空已收到正文', () => {
   const f = fixture()
   f.context.updateReportDetail('正在生成的章节正文')
-  f.context.applyMedicalBundle({ pipeline: 'graph', run_status: 'running', final_report: '' })
+  f.context.applyResearchBundle({ pipeline: 'graph', run_status: 'running', final_report: '' })
   assert.equal(f.render(), '正在生成的章节正文')
-  f.context.applyMedicalBundle({ pipeline: 'graph', run_status: 'completed', final_report: '最终正文' })
+  f.context.applyResearchBundle({ pipeline: 'graph', run_status: 'completed', final_report: '最终正文' })
   assert.equal(f.render(), '最终正文')
 })
 
@@ -204,20 +202,20 @@ test('恢复投影缺少写作步骤时仍创建写作detail并驱动报告面�
 
 test('切换研究版本先清除上一个detail，读取完成后显示新版本', async () => {
   const f = fixture()
-  f.context.activeMedicalRunRef.current = 'previous'
+  f.context.activeResearchRunRef.current = 'previous'
   f.context.updateReportDetail('上一份报告')
   let resolve
-  f.context.getMedicalResearch = () => new Promise(done => { resolve = done })
-  const pending = f.context.loadMedicalRun('next')
+  f.context.getResearchBundle = () => new Promise(done => { resolve = done })
+  const pending = f.context.loadResearchRun('next')
   assert.equal(f.render(), '')
   resolve({ pipeline: 'graph', run_status: 'completed', final_report: '新的报告' })
   await pending
   assert.equal(f.render(), '新的报告')
 })
 
-test('两个工作台都读取detail，空detail不会绕过统一状态显示bundle中的报告', () => {
+test('研究工作台读取detail，空detail不会绕过统一状态显示bundle中的报告', () => {
   const props = { bundle: { final_report: 'bundle正文' }, status: 'completed', runId: 'run' }
-  for (const Workbench of [GraphWorkbench, MedicalWorkbench]) {
+  for (const Workbench of [GraphWorkbench]) {
     assert.equal(reportText(Workbench(props)), '')
     assert.equal(reportText(Workbench({ ...props, detail: { streamingReport: 'detail正文' } })), 'detail正文')
   }

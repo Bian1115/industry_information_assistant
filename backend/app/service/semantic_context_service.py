@@ -9,13 +9,14 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
+from core.database import SessionLocal
 from core.time_utils import as_utc, utc_now
 from models.chat import ChatMessage, ChatSession, MemoryJob
 from service.session_summarization import SessionSummarizer, SessionSummaryConfig, summary_message
@@ -388,3 +389,104 @@ def execute_semantic_context_job(db: Session, job: MemoryJob) -> ChatSession:
         raise RuntimeError("语义摘要任务的会话与用户不匹配")
     logger.info("忽略旧会话摘要任务 %s；摘要现由模型调用前准备", job.id)
     return session
+
+
+RETRY_DELAYS_SECONDS = (60, 300, 900, 3600, 21600)
+
+
+def _claim_semantic_context_jobs(batch_size: int) -> List[str]:
+    db = SessionLocal()
+    try:
+        now = utc_now()
+        stale_before = now - timedelta(minutes=10)
+        db.query(MemoryJob).filter(
+            MemoryJob.operation_type == SEMANTIC_JOB_TYPE,
+            MemoryJob.status == "running",
+            MemoryJob.locked_at < stale_before,
+        ).update({
+            MemoryJob.status: "retry",
+            MemoryJob.next_attempt_at: now,
+            MemoryJob.locked_at: None,
+            MemoryJob.last_error: "任务锁超时，已自动恢复",
+        }, synchronize_session=False)
+
+        jobs = db.query(MemoryJob).filter(
+            MemoryJob.operation_type == SEMANTIC_JOB_TYPE,
+            MemoryJob.status.in_(("pending", "retry")),
+            MemoryJob.next_attempt_at <= now,
+        ).order_by(MemoryJob.created_at.asc()).with_for_update(skip_locked=True).limit(batch_size).all()
+
+        for job in jobs:
+            job.status = "running"
+            job.attempts += 1
+            job.locked_at = now
+        ids = [str(job.id) for job in jobs]
+        db.commit()
+        return ids
+    finally:
+        db.close()
+
+
+def _execute_semantic_context_job(job_id: str) -> None:
+    db = SessionLocal()
+    try:
+        job = db.query(MemoryJob).filter(MemoryJob.id == _as_uuid(job_id)).first()
+        if not job or job.status != "running" or job.operation_type != SEMANTIC_JOB_TYPE:
+            return
+
+        session = execute_semantic_context_job(db, job)
+        job.status = "succeeded"
+        job.locked_at = None
+        job.last_error = None
+        db.flush()
+        enqueue_semantic_context_if_due(
+            db,
+            str(job.user_id),
+            str(job.session_id),
+            force=bool(job.payload.get("force_followup")),
+        )
+        db.commit()
+        from service.session_memory_service import get_session_memory_service
+
+        get_session_memory_service().invalidate(
+            user_id=str(session.user_id),
+            session_id=str(session.id),
+        )
+        return
+
+    except Exception as exc:
+        db.rollback()
+        job = db.query(MemoryJob).filter(MemoryJob.id == _as_uuid(job_id)).first()
+        if job:
+            attempt_index = max(0, job.attempts - 1)
+            if attempt_index >= len(RETRY_DELAYS_SECONDS):
+                job.status = "dead"
+            else:
+                job.status = "retry"
+                job.next_attempt_at = utc_now() + timedelta(
+                    seconds=RETRY_DELAYS_SECONDS[attempt_index]
+                )
+            job.locked_at = None
+            job.last_error = str(exc)[:4000]
+            if job.operation_type == "semantic_context" and job.session_id:
+                session = db.query(ChatSession).filter(
+                    ChatSession.id == job.session_id,
+                    ChatSession.user_id == job.user_id,
+                ).first()
+                if session:
+                    session.semantic_context_status = (
+                        "failed" if job.status == "dead" else "retry"
+                    )
+                    session.semantic_context_last_error = str(exc)[:4000]
+            db.commit()
+        logger.exception("会话摘要任务 %s 执行失败", job_id)
+    finally:
+        db.close()
+
+
+def process_semantic_context_jobs(batch_size: int = 10) -> int:
+    """调度器只领取会话摘要任务；不执行其他类型的任务。"""
+    job_ids = _claim_semantic_context_jobs(batch_size)
+    for job_id in job_ids:
+        _execute_semantic_context_job(job_id)
+    return len(job_ids)

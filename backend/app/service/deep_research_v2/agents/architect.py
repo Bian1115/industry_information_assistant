@@ -46,7 +46,6 @@ class ChiefArchitect(BaseAgent):
         resolution = dict(state.get("context_resolution") or {})
         context = render_planning_context({
             "conversation_context": state.get("conversation_context") or [],
-            "memory_context": state.get("memory_context") or [],
             "assumptions": resolution.get("assumptions") or [],
             "unresolved_references": resolution.get("unresolved_references") or [],
         })
@@ -80,7 +79,7 @@ class ChiefArchitect(BaseAgent):
 1. 直接通读本轮原话、当前课题和上下文，识别研究目标、对象、时间、地域、比较维度、指标、计算、字数、语言、输出格式及禁止事项。未明确的要求不要擅自补成用户硬约束。
 2. 本轮明确修改或取消的要求优先于旧要求；未修改的有效约束继续继承。如果后文提供已提交研究契约，以其为本轮有效约束，保持要求ID，不恢复已取消项。
 3. 历史对话用于理解背景和指代；模型建议的例子、实体、数据集或假设不等于用户指定对象。存在歧义时说明假设，不虚构用户要求。
-4. 所有影响研究结论的事实性内容都必须有可追溯原文及来源。可继承适用的父研究原文快照；对材料缺口、时效性或适用范围不明的内容安排重新检索、交叉验证。历史对话和长期记忆本身不是事实证据。
+4. 所有影响研究结论的事实性内容都必须有可追溯原文及来源。可继承适用的父研究原文快照；对材料缺口、时效性或适用范围不明的内容安排重新检索、交叉验证。历史对话本身不是事实证据。
 
 ## 生成计划
 1. outline 围绕研究问题组织，每章说明要回答的问题、研究范围和检索方向，合并重复内容。

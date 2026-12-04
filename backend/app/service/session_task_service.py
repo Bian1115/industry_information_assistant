@@ -129,7 +129,6 @@ class SessionTaskDecision(StrictModel):
     requirement_changes: list[RequirementChange] = Field(default_factory=list, max_length=20)
     revision_instructions: list[str] = Field(default_factory=list, max_length=20)
     search_tasks: list[SearchTask] = Field(default_factory=list, max_length=10)
-    used_memory_ids: list[str] = Field(default_factory=list, max_length=10)
     assumptions: list[str] = Field(default_factory=list, max_length=10)
     unresolved_references: list[str] = Field(default_factory=list, max_length=10)
     clarification_question: str = ""

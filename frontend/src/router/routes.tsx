@@ -12,7 +12,6 @@ import Chat from '@/pages/chat'
 import NewChat from '@/pages/chat/newchat'
 import Index from '@/pages/index'
 import KnowledgePage from '@/pages/knowledge'
-import MemoryPage from '@/pages/memory'
 import {
   Navigate,
   Outlet,
@@ -53,10 +52,6 @@ export const routes: IRouteObject[] = [
   {
     path: '/knowledge',
     Component: KnowledgePage,
-  },
-  {
-    path: '/memory',
-    Component: MemoryPage,
   },
   {
     path: '/404',

@@ -1,0 +1,12 @@
+.graph-start__eyebrow { color: #137d77; font-weight: 600; letter-spacing: .08em; font-size: 12px; }
+.graph-workbench { padding: 24px; background: #f8fbfa; min-height: 100%; min-width: 0; color: #20363b; }
+.graph-workbench h2 { font-size: 22px; margin: 4px 0 10px; }
+.graph-workbench__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.graph-workbench__muted { color: #718080; font-size: 13px; line-height: 1.7; }
+.graph-workbench__metrics { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.graph-workbench__metric { min-width: 90px; flex: 1; border: 1px solid #deebe7; border-radius: 10px; background: white; padding: 12px; }
+.graph-workbench__metric strong { display: block; font-size: 24px; color: #176a61; }
+.graph-paper { margin: 12px 0; padding: 18px; border: 1px solid #e0e9e6; border-radius: 12px; background: white; }
+.graph-paper blockquote { white-space: pre-wrap; border-left: 3px solid #318d82; padding: 10px 14px; background: #f0f7f5; line-height: 1.8; }
+.graph-workbench .ant-table { font-size: 12px; }
+@media (max-width: 780px) { .graph-workbench { padding: 16px; } }

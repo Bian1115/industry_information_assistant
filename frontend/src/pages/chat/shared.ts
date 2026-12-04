@@ -3,14 +3,11 @@
  * 未经授权，禁止转售或仿制。
  */
 
-import type { MedicalScope } from '@/api/medical'
 import { PageTransportKey } from '@/utils'
 
 export type ChatEnterData = {
   sessionId?: string
   message: string
-  researchScope?: MedicalScope
-  previousRunId?: string
   executionMode?: 'chat' | 'research'
 }
 

@@ -16,8 +16,6 @@ from typing import Any, Dict, List
 from core.database import SessionLocal
 from service.context_compaction import compact_messages
 from service.llm_client import create_openai_client
-from service.memory_contracts import MemoryScope, MemorySearchOptions
-from service.memory_service import get_memory_provider
 from service.qwen_token_counter import get_qwen_token_counter
 from service.session_memory_service import WorkingMemoryContext, get_session_memory_service
 
@@ -52,8 +50,6 @@ class ResearchContext:
     resolved_query: str
     is_follow_up: bool = False
     conversation_context: List[Dict[str, Any]] = field(default_factory=list)
-    memory_context: List[Dict[str, Any]] = field(default_factory=list)
-    used_memory_ids: List[str] = field(default_factory=list)
     assumptions: List[str] = field(default_factory=list)
     unresolved_references: List[str] = field(default_factory=list)
     token_counts: Dict[str, int] = field(default_factory=dict)
@@ -83,15 +79,6 @@ def render_planning_context(context: Dict[str, Any]) -> str:
             )
             lines.append(f"- {label}: {message.get('content', '')}")
 
-    memories = context.get("memory_context") or []
-    if memories:
-        lines.append("### 相关长期记忆（仅用于背景和指代消解，不是本轮事实证据）")
-        for memory in memories:
-            lines.append(
-                f"- [memory_id={memory.get('memory_id')}; "
-                f"type={memory.get('memory_type')}] {memory.get('content', '')}"
-            )
-
     if context.get("assumptions"):
         lines.append("### 追问补全时采用的假设")
         lines.extend(f"- {item}" for item in context["assumptions"])
@@ -107,9 +94,6 @@ class ResearchContextService:
         self.session_memory = get_session_memory_service()
         self.history_token_limit = int(
             os.getenv("RESEARCH_HISTORY_TOKEN_LIMIT", "3000")
-        )
-        self.memory_token_limit = int(
-            os.getenv("RESEARCH_MEMORY_TOKEN_LIMIT", "2000")
         )
 
     def build(
@@ -144,20 +128,13 @@ class ResearchContextService:
             )
             conversation_messages = compacted.messages
             conversation_tokens = compacted.compacted_tokens
-        memory_hits = self._load_memories(user_id, current_query)
-        memory_hits = self._fit_memories(memory_hits)
 
         context = ResearchContext(
             original_query=current_query,
             resolved_query=current_query,
             conversation_context=conversation_messages,
-            memory_context=memory_hits,
             token_counts={
                 "conversation": conversation_tokens,
-                "memory": sum(
-                    self.token_counter.count_text(str(item.get("content", "")))
-                    for item in memory_hits
-                ),
             },
             working_memory_cache_hit=working_memory.cache_hit,
             working_memory_last_message_id=working_memory.last_message_id,
@@ -183,15 +160,14 @@ class ResearchContextService:
             context.artifact_candidates = load_artifact_candidates(user_id, session_id, current_turn_id)
         except Exception as exc:
             logger.warning("会话成果索引读取失败: %s", exc)
-        if resolve_query and (messages or memory_hits or context.artifact_candidates):
+        if resolve_query and (messages or context.artifact_candidates):
             self._resolve_query(context)
         else:
             context.session_task = fallback_task(current_query, "没有历史或关闭会话判断")
         if context.session_task.get("topic_relation") == "new":
             # 判断可读取历史，执行只收到本轮相关材料；旧主题不污染新研究。
             context.conversation_context = []
-            context.memory_context = []
-            context.token_counts.update(conversation=0, memory=0)
+            context.token_counts.update(conversation=0)
         context.history_metrics.update(
             execution_messages=len(context.conversation_context),
             execution_tokens=context.token_counts["conversation"],
@@ -222,45 +198,6 @@ class ResearchContextService:
         finally:
             db.close()
 
-    def _load_memories(self, user_id: str, query: str) -> List[Dict[str, Any]]:
-        try:
-            hits = get_memory_provider().search(
-                MemoryScope(user_id=user_id),
-                query,
-                MemorySearchOptions(limit=5),
-            )
-        except Exception as exc:
-            logger.warning("DeepResearch 长期记忆检索降级为空上下文: %s", exc)
-            return []
-        return [
-            {
-                "memory_id": hit.memory_id,
-                "fragment_id": hit.fragment_id,
-                "memory_type": hit.memory_type,
-                "content": hit.content,
-                "score": hit.score,
-                "session_id": hit.session_id,
-                "source_times": hit.metadata.get("source_times") or [],
-            }
-            for hit in hits
-        ]
-
-    def _fit_memories(
-        self, memories: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        selected: List[Dict[str, Any]] = []
-        used = 0
-        for memory in memories:
-            content = str(memory.get("content", ""))
-            available = self.memory_token_limit - used
-            if available <= 0:
-                break
-            fitted = self.token_counter.truncate_text(content, available)
-            if not fitted:
-                continue
-            selected.append({**memory, "content": fitted})
-            used += self.token_counter.count_text(fitted)
-        return selected
 
     def _resolve_query(self, context: ResearchContext) -> None:
         from service.session_task_service import (SessionTaskDecision, validate_decision, fallback_task,
@@ -395,9 +332,6 @@ class ResearchContextService:
                 context.task_trace["effective_response"] = effective
                 task = validate_decision(effective, context.original_query, candidates, turn_id=turn_id)
                 repair_trace["status"] = "repaired"
-            known_memory_ids = {str(x["memory_id"]) for x in context.memory_context}
-            task["used_memory_ids"] = [x for x in task["used_memory_ids"] if x in known_memory_ids]
-            context.used_memory_ids = task["used_memory_ids"]
             context.session_task = task
             context.resolved_query = task["resolved_query"]
             context.is_follow_up = task["topic_relation"] in {"continue", "return_to_previous"}

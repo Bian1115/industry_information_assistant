@@ -38,15 +38,15 @@ function fixture({ mode = 'research', loading = false, disease = '', reject = fa
     deviceState: { executionMode: mode, selectedKbIds: [], searchModes: ['web'] },
     scopeRef: { current: { disease } },
     researchStopRequestedRef: { current: false },
-    activeMedicalRunRef: { current: null },
+    activeResearchRunRef: { current: null },
     currentSessionIdRef: { current: 'session-existing' },
     crypto: { randomUUID }, createChatId: randomUUID,
-    scrollToBottom() {}, setCurrentChatItem() {}, setMedicalRunId() {},
-    setMedicalStatus() {}, setMedicalError() {}, resetResearchDetails() {},
-    setMedicalBundle() {}, setAttachments() {},
-    setPendingMedicalQuestion: value => scopePrompts.push(value),
+    scrollToBottom() {}, setCurrentChatItem() {}, setResearchRunId() {},
+    setResearchStatus() {}, setResearchError() {}, resetResearchDetails() {},
+    setResearchBundle() {},
+    setPendingResearchQuestion: value => scopePrompts.push(value),
     setScopeEditorOpen: value => scopePrompts.push(value),
-    api: { session: Object.fromEntries(['deepsearch', 'chat', 'chatWithAttachments'].map(method => [
+    api: { session: Object.fromEntries(['deepsearch', 'chat'].map(method => [
       method, async payload => {
         calls.push({ method, payload })
         if (reject) throw new Error('测试网络失败')
@@ -93,14 +93,10 @@ test('正在生成和空消息不发送新请求', async () => {
   assert.equal(empty.context.chat.list.length, 1)
 })
 
-test('快速问答与附件请求保持原路径', async () => {
+test('快速问答继续通过普通聊天接口发送', async () => {
   const f = fixture({ mode: 'chat' })
   await f.send('解释上一份报告')
-  await f.send('', ['attachment-1'])
   assert.equal(f.calls[0].method, 'chat')
-  assert.equal(f.calls[1].method, 'chatWithAttachments')
-  assert.equal(f.calls[1].payload.question, '请分析附件内容')
-  assert.deepEqual(f.calls[1].payload.attachment_ids, ['attachment-1'])
 })
 
 test('第二轮请求失败后保留错误反馈并解除加载', async () => {

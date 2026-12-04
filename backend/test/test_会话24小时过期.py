@@ -18,16 +18,14 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import sessionmaker
 
 from core.time_utils import session_expiry_time, utc_now
-from models.chat import ChatAttachment, ChatMessage, ChatSession, LongTermMemory, MemoryJob
+from models.chat import ChatMessage, ChatSession, MemoryJob
 from models.user import User
-from models.session_evidence import SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk, SessionEvidencePurge
 from models.research import ResearchRun
 from service.conversation_service import ConversationNotFoundError, ConversationService
 from service.session_memory_service import RedisSessionMemoryService
 from service.session_retention_service import cleanup_expired_sessions
 
-MODELS = (User, ChatSession, ChatMessage, ChatAttachment, LongTermMemory, MemoryJob,
-          SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk, SessionEvidencePurge, ResearchRun)
+MODELS = (User, ChatSession, ChatMessage, MemoryJob, ResearchRun)
 
 
 class SessionExpiryTests(unittest.TestCase):
@@ -61,7 +59,6 @@ class SessionExpiryTests(unittest.TestCase):
         for mocker in (
             patch("service.session_retention_service.SessionLocal", self.factory),
             patch("service.session_memory_service.get_session_memory_service", return_value=self.memory),
-            patch("service.memory_service.enqueue_memory_if_due"),
             patch("service.semantic_context_service.enqueue_semantic_context_if_due"),
         ):
             mocker.start()
@@ -166,26 +163,14 @@ class SessionExpiryTests(unittest.TestCase):
         message = ChatMessage(id=uuid.uuid4(), session_id=self.session.id, role="user", content="过期原文")
         self.db.add(message)
         self.db.flush()
-        file = Path(self.temporary.name) / "过期附件.txt"
-        file.write_text("附件正文", encoding="utf-8")
-        self.db.add(ChatAttachment(session_id=self.session.id, message_id=message.id, user_id=self.user.id,
-                                   filename=file.name, file_type="txt", file_size=12, file_path=str(file)))
-        self.db.add(MemoryJob(user_id=self.user.id, session_id=self.session.id, operation_type="add",
+        self.db.add(MemoryJob(user_id=self.user.id, session_id=self.session.id, operation_type="semantic_context",
                               idempotency_key=str(uuid.uuid4())))
-        memory = LongTermMemory(user_id=self.user.id, session_id=self.session.id, summary="长期偏好",
-                                source_start_message_id=message.id, source_end_message_id=message.id)
-        self.db.add(memory)
         self.db.commit()
         session_id, user_id = str(self.session.id), str(self.user.id)
         self.assertEqual(self.cleanup(), 1)
-        for model in (ChatSession, ChatMessage, ChatAttachment, MemoryJob):
+        for model in (ChatSession, ChatMessage, MemoryJob):
             self.assertEqual(self.db.query(model).count(), 0)
-        self.assertFalse(file.exists())
         self.memory.invalidate.assert_called_once_with(user_id=user_id, session_id=session_id)
-        preserved = self.db.query(LongTermMemory).one()
-        self.assertIsNone(preserved.session_id)
-        self.assertIsNone(preserved.source_end_message_id)
-
     def test_fresh_session_and_renewed_old_session_survive(self):
         self.session.created_at = self.now - timedelta(days=10)
         self.session.expires_at = self.now + timedelta(seconds=1)

@@ -98,14 +98,6 @@ class ConversationService:
             session.title = content[:20] + ("..." if len(content) > 20 else "")
 
         try:
-            from service.memory_service import enqueue_memory_if_due
-
-            db.flush()
-            # 重要用户信息随原文一起入队，不等待长回答或研究任务结束。
-            enqueue_memory_if_due(
-                db, user_id=str(session.user_id), session_id=str(session.id),
-                urgent_only=True,
-            )
             db.commit()
         except IntegrityError:
             # 并发重试可能同时插入；唯一约束决定最终只有一条。
@@ -179,11 +171,9 @@ class ConversationService:
         session.expires_at = session_expiry_time(session.updated_at)
         db.flush()
 
-        # 助手消息与 outbox 任务在同一事务提交，避免消息已保存但任务丢失。
-        from service.memory_service import enqueue_memory_if_due
+        # 保留会话摘要调用点；当前策略在下次模型调用前生成滚动摘要。
         from service.semantic_context_service import enqueue_semantic_context_if_due
 
-        enqueue_memory_if_due(db, user_id=str(user_id), session_id=str(session_id))
         enqueue_semantic_context_if_due(
             db,
             user_id=str(user_id),

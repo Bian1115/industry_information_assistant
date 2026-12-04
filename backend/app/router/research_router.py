@@ -202,7 +202,6 @@ async def stream_research(
             "original_query": request.query,
             "resolved_query": request.query,
             "conversation_context": [],
-            "memory_context": [],
             "session_task": fallback_task(request.query, "会话上下文构建失败"),
         }
 
@@ -362,10 +361,6 @@ async def get_run_state(
     state = await service.read_state(run_id)
     research = state.pop("research")
     state["pipeline"] = "graph"
-    if not state.get("exists") and not run.graph_version:
-        from service.medical_research.storage import owned_medical_checkpoint
-        if owned_medical_checkpoint(db, run_id, str(current_user.id)) is not None:
-            state["pipeline"] = "legacy"
     # 检查点可能停在失败节点之前；执行状态以运行表为准。
     state["run_status"] = run.status
     state["error"] = (state.get("storage_reconciliation") or {}).get("reason", "")
@@ -446,46 +441,6 @@ async def get_research_events(
 
 # ============ 历史研究：只读 ============
 
-@router.get("/legacy/checkpoints", status_code=HTTP_200_OK)
-async def list_legacy_checkpoints(
-    status: Optional[str] = Query(None, description="过滤状态: running/paused/completed/failed"),
-    limit: int = Query(20, ge=1, le=100),
-    current_user: User = Depends(get_current_user_required),
-):
-    """列出本人的历史研究快照。
-
-    这些是 LangGraph 接管执行之前写入的完整业务快照。新运行不再写入，
-    也不能从这里续跑；保留入口只为让历史报告仍可读取。
-    """
-    from service.checkpoint_service import get_checkpoint_service
-
-    checkpoints = get_checkpoint_service().list_checkpoints(
-        user_id=str(current_user.id), status=status, limit=limit,
-    )
-    return {
-        "success": True,
-        "read_only": True,
-        "checkpoints": checkpoints,
-        "total": len(checkpoints),
-    }
-
-
-@router.get("/legacy/checkpoint/{session_id}", status_code=HTTP_200_OK)
-async def get_legacy_checkpoint(
-    session_id: str,
-    run_id: Optional[str] = Query(None),
-    current_user: User = Depends(get_current_user_required),
-):
-    """读取本人的历史研究快照全文（只读，不能作为新运行的恢复依据）。"""
-    from service.checkpoint_service import get_checkpoint_service
-
-    full = get_checkpoint_service().load_full_checkpoint(
-        session_id, user_id=str(current_user.id), run_id=run_id,
-    )
-    if not full:
-        return {"success": False, "message": "No legacy checkpoint found"}
-    return {"success": True, "read_only": True, "checkpoint": full}
-
 
 # ============ 内部工具 ============
 
@@ -532,11 +487,3 @@ def _mark_turn_status(session_id: str, turn_id: str, status: str) -> None:
 def is_research_cancelled(session_id: str) -> bool:
     """兼容旧调用方的会话级取消查询。"""
     return is_run_cancelled(session_id, session_id)
-
-
-# 历史疾病文献成果的只读查询与导出沿用研究路由的认证体系。
-from router.medical_research_router import router as medical_history_router  # noqa: E402
-
-router.include_router(
-    medical_history_router, prefix="/legacy/medical", tags=["历史疾病文献研究（只读）"]
-)

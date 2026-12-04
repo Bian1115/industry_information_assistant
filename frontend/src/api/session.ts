@@ -158,42 +158,9 @@ export function cancelResearch(sessionId: string, runId: string) {
 
 // ============ 研究检查点 API ============
 
-export interface ResearchStep {
-  type: string
-  status: 'pending' | 'running' | 'completed'
-  stats?: Record<string, number>
-}
-
-export interface ResearchUIState {
-  research_steps: ResearchStep[]
-  search_results: unknown[]
-  charts: unknown[]
-  knowledge_graph: unknown | null
-  streaming_report: string
-  references?: unknown[]
-}
-
-export interface ResearchCheckpoint {
-  id: string
-  session_id: string
-  run_id: string | null
-  last_event_seq: number
-  user_id: string | null
-  query: string
-  phase: string
-  iteration: number
-  status: 'running' | 'paused' | 'completed' | 'failed'
-  error_message: string | null
-  final_report: string | null
-  state_json?: Record<string, unknown>
-  ui_state_json?: ResearchUIState
-  created_at: string
-  updated_at: string
-}
-
 export interface ResearchRunState {
   progress?: { counts: { queries: number; sources: number; facts: number; references: number }; basis: 'in_progress'; node: string; attempt: number } | null
-  pipeline?: 'graph' | 'legacy'
+  pipeline?: 'graph'
   run_status?: string
   error?: string
   query?: string
@@ -245,17 +212,6 @@ export function getResearchRunState(runId: string) {
   )
 }
 
-/**
- * 读取历史研究快照（LangGraph 接管执行之前写入的完整快照，只读）。
- * 这些运行不能续跑，只能查看和导出。
- */
-export function getLegacyResearchCheckpoint(sessionId: string, runId?: string) {
-  return request.get<{ success: boolean; read_only: boolean; checkpoint?: ResearchCheckpoint; message?: string }>(
-    `/research/legacy/checkpoint/${sessionId}`,
-    { params: runId ? { run_id: runId } : undefined, loading: false }
-  )
-}
-
 export interface ResearchEventsResponse {
   run_id: string
   events: Array<Record<string, unknown>>
@@ -294,12 +250,20 @@ export function resumeResearch(
   )
 }
 
-/**
- * 获取历史研究快照列表（只读，不能据此续跑）。
- */
-export function listLegacyResearchCheckpoints(params?: { status?: string; limit?: number }) {
-  return request.get<{ success: boolean; read_only: boolean; checkpoints: ResearchCheckpoint[]; total: number }>(
-    '/research/legacy/checkpoints',
-    { params }
-  )
+export interface ResearchBundle {
+  fetched_at?: string
+  graph_state?: ResearchRunState
+  run_status?: string
+  final_report?: string
+}
+
+/** 从当前研究接口读取页面所需的资料和报告。 */
+export async function getResearchBundle(runId: string): Promise<ResearchBundle> {
+  const { data } = await getResearchRunState(runId)
+  const state = data.state
+  return {
+    graph_state: state,
+    run_status: state.run_status || state.status,
+    final_report: state.draft?.final_report || state.final_report || '',
+  }
 }

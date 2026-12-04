@@ -5,7 +5,7 @@
 
 import * as api from '@/api'
 import { isAxiosError, isCancel } from 'axios'
-import type { ResearchCheckpoint } from '@/api/session'
+import { getResearchBundle, type ResearchBundle, type ResearchRunState } from '@/api/session'
 import ComPageLayout from '@/components/page-layout'
 import ComSender from '@/components/sender'
 import { ChatRole, ChatType } from '@/configs'
@@ -15,12 +15,10 @@ import { usePageTransport } from '@/utils'
 import { useUnmount } from 'ahooks'
 import { uniqueId } from 'lodash-es'
 import { Select } from 'antd'
-import MedicalWorkbench from './component/medical-workbench'
 import GraphWorkbench from './component/graph-workbench'
 import './component/research-start.scss'
-import { defaultMedicalScope, getMedicalResearch, scopeFromBundle, type MedicalScope, type MedicalBundle } from '@/api/medical'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { proxy, useSnapshot } from 'valtio'
 import ChatMessage from './component/chat-message'
 import Drawer from './component/drawer'
@@ -33,7 +31,6 @@ import { applyRecoveryToMessages } from './recovery-messages'
 import {
   advanceResearchProtocol,
   consumeResearchSse,
-  createRecoveryProjection,
   projectionFromRunState,
   flattenResearchEvent,
   formatResearchReview,
@@ -64,18 +61,15 @@ async function scrollToBottom() {
 
 export default function Index() {
   const { id } = useParams()
-  const navigate = useNavigate()
-  const [medicalBundle, setMedicalBundle] = useState<MedicalBundle | null>(null)
-  const [medicalRunId, setMedicalRunId] = useState<string | null>(null)
-  const [medicalStatus, setMedicalStatus] = useState('idle')
-  const [medicalError, setMedicalError] = useState('')
+  const [researchBundle, setResearchBundle] = useState<ResearchBundle | null>(null)
+  const [researchRunId, setResearchRunId] = useState<string | null>(null)
+  const [researchStatus, setResearchStatus] = useState('idle')
+  const [researchError, setResearchError] = useState('')
   const [resolvedQueries, setResolvedQueries] = useState<Record<string, string>>({})
   const [recoveryNonce, setRecoveryNonce] = useState(0)
   const requestedResumeRunRef = useRef<string | null>(null)
   const researchStopRequestedRef = useRef(false)
-  const scopeRef = useRef<MedicalScope>(defaultMedicalScope())
-  const previousMedicalRunRef = useRef<string | undefined>(undefined)
-  const activeMedicalRunRef = useRef<string | null>(null)
+  const activeResearchRunRef = useRef<string | null>(null)
   const resultRequestRef = useRef(0)
 
   // 研究详情保存报告正文，首跑、恢复和结果读取共用同一份数据。
@@ -105,52 +99,50 @@ export default function Index() {
     setResearchDataVersion(version => version + 1)
   }, [])
 
-  const applyMedicalBundle = useCallback((bundle: MedicalBundle) => {
-    setMedicalBundle(bundle)
-    const scope = scopeFromBundle(bundle)
-    if (scope) scopeRef.current = scope
+  const applyResearchBundle = useCallback((bundle: ResearchBundle) => {
+    setResearchBundle(bundle)
     if ('final_report' in bundle) updateReportDetail(previous => {
       const saved = bundle.final_report || ''
       return bundle.run_status === 'running' && previous.length > saved.length ? previous : saved
     })
   }, [updateReportDetail])
-  const loadMedicalRun = useCallback(async (runId: string, status = 'completed', quiet = false) => {
+  const loadResearchRun = useCallback(async (runId: string, status = 'completed', quiet = false) => {
     const requestId = ++resultRequestRef.current
-    if (activeMedicalRunRef.current !== runId) {
-      setMedicalBundle(null)
+    if (activeResearchRunRef.current !== runId) {
+      setResearchBundle(null)
       resetResearchDetails()
-      setMedicalRunId(runId)
-      setMedicalStatus(status)
+      setResearchRunId(runId)
+      setResearchStatus(status)
     }
-    activeMedicalRunRef.current = runId
+    activeResearchRunRef.current = runId
     try {
-      const bundle = await getMedicalResearch(runId)
-      if (activeMedicalRunRef.current !== runId || requestId !== resultRequestRef.current) return
+      const bundle = await getResearchBundle(runId)
+      if (activeResearchRunRef.current !== runId || requestId !== resultRequestRef.current) return
       const resolvedQuery = bundle.graph_state?.resolved_query
       if (resolvedQuery) setResolvedQueries(previous => previous[runId] === resolvedQuery ? previous : { ...previous, [runId]: resolvedQuery })
-      applyMedicalBundle({ ...bundle, fetched_at: new Date().toISOString() })
-      setMedicalRunId(runId)
-      setMedicalStatus(bundle.run_status || status)
-      setMedicalError(bundle.graph_state?.error || '')
+      applyResearchBundle({ ...bundle, fetched_at: new Date().toISOString() })
+      setResearchRunId(runId)
+      setResearchStatus(bundle.run_status || status)
+      setResearchError(bundle.graph_state?.error || '')
     } catch (error) {
       // 主动取消不是读取故障；真正的 HTTP / 网络错误仍由下方提示。
       if (isCancel(error)) return
-      if (!quiet && activeMedicalRunRef.current === runId && requestId === resultRequestRef.current) {
+      if (!quiet && activeResearchRunRef.current === runId && requestId === resultRequestRef.current) {
         const code = isAxiosError(error) ? error.response?.status : undefined
-        setMedicalError(code === 404 ? '未找到本人的研究记录。' : code === 401 || code === 403 ? '登录已过期或无权读取此研究，请重新登录。' : '读取研究记录失败，请重试。')
+        setResearchError(code === 404 ? '未找到本人的研究记录。' : code === 401 || code === 403 ? '登录已过期或无权读取此研究，请重新登录。' : '读取研究记录失败，请重试。')
       }
     }
-  }, [applyMedicalBundle, resetResearchDetails])
+  }, [applyResearchBundle, resetResearchDetails])
   useEffect(() => {
-    if (!medicalRunId || medicalBundle?.pipeline === 'legacy') return
+    if (!researchRunId) return
     // 事件流驱动即时进度，定时读取补充检查点中的资料；终态再读取一次。
-    if (medicalStatus !== 'running') {
-      void loadMedicalRun(medicalRunId, medicalStatus, true)
+    if (researchStatus !== 'running') {
+      void loadResearchRun(researchRunId, researchStatus, true)
       return
     }
-    const timer = setInterval(() => { void loadMedicalRun(medicalRunId, medicalStatus, true) }, 5000)
+    const timer = setInterval(() => { void loadResearchRun(researchRunId, researchStatus, true) }, 5000)
     return () => clearInterval(timer)
-  }, [medicalRunId, medicalStatus, medicalBundle?.pipeline, loadMedicalRun])
+  }, [researchRunId, researchStatus, loadResearchRun])
   const { data: ctx } = usePageTransport(transportToChatEnter)
 
   const [currentChatItem, setCurrentChatItem] = useState<API.ChatItem | null>(
@@ -198,7 +190,7 @@ export default function Index() {
   // 停止生成
   const handleStop = useCallback(async () => {
     console.log('[handleStop] 用户点击停止按钮')
-    setMedicalStatus('cancelled')
+    setResearchStatus('cancelled')
     researchStopRequestedRef.current = true
 
     // 取消读取流
@@ -255,12 +247,12 @@ export default function Index() {
           target.runId = turnId
           target.researchStatus = 'running'
           researchStopRequestedRef.current = false
-          setMedicalRunId(turnId)
-          activeMedicalRunRef.current = turnId
-          setMedicalStatus('running')
-          setMedicalError('')
+          setResearchRunId(turnId)
+          activeResearchRunRef.current = turnId
+          setResearchStatus('running')
+          setResearchError('')
           resetResearchDetails()
-          setMedicalBundle({ pipeline: 'graph' })
+          setResearchBundle({})
           // 唯一主链路：不再选择研究类型，检索范围由后端配置的指定网站决定。
           res = await api.session.deepsearch({
             query: message,
@@ -298,8 +290,8 @@ export default function Index() {
         await read(reader)
         if (currentSessionIdRef.current === id && target.type === ChatType.Deepsearch && target.researchStatus === 'running') {
           target.researchStatus = 'failed'
-          setMedicalStatus('failed')
-          setMedicalError('连接已结束，但尚未收到研究完成事件。请刷新已保存的研究记录。')
+          setResearchStatus('failed')
+          setResearchError('连接已结束，但尚未收到研究完成事件。请刷新已保存的研究记录。')
         }
 
         // 清理 reader ref
@@ -308,8 +300,8 @@ export default function Index() {
         if (currentSessionIdRef.current !== id) return
         target.researchStatus = 'failed'
         if (target.type === ChatType.Deepsearch) {
-          setMedicalStatus('failed')
-          setMedicalError(error instanceof Error ? error.message : '研究请求失败，请重试。')
+          setResearchStatus('failed')
+          setResearchError(error instanceof Error ? error.message : '研究请求失败，请重试。')
         }
         target.content = target.content || '请求中断，请查看错误信息后重试。'
       } finally {
@@ -400,11 +392,6 @@ export default function Index() {
             const chunk = json.content?.chunk || ''
             updateReportDetail(previous => previous + chunk)
             target.content = (target.content || '') + chunk
-          }
-          if (json.type === 'literature_update') {
-            const bundle = json.content || json.medical_research
-            if (bundle && typeof bundle === 'object') applyMedicalBundle(bundle as MedicalBundle)
-            setMedicalRunId(protocolEvent.run_id)
           }
           if (target.type === ChatType.Deepsearch) {
             // 辅助函数：从 V2 格式中提取实际内容
@@ -673,9 +660,9 @@ export default function Index() {
               target.researchStatus = 'clarification'
               target.runId = undefined
               target.loading = false
-              setMedicalRunId('')
-              setMedicalStatus('idle')
-              setMedicalError('')
+              setResearchRunId('')
+              setResearchStatus('idle')
+              setResearchError('')
             }
 
             // V2 大纲事件
@@ -708,8 +695,7 @@ export default function Index() {
             // V2 研究完成事件
             if (json.type === 'research_complete') {
               target.researchStatus = 'completed'
-              setMedicalStatus('completed')
-              if (json.medical_research) applyMedicalBundle(json.medical_research)
+              setResearchStatus('completed')
               console.log('研究完成事件:', json)
               // 设置最终报告为内容
               if (json.final_report) {
@@ -1019,8 +1005,8 @@ export default function Index() {
               })
             } else if (json.type === 'error') {
               target.researchStatus = 'failed'
-              setMedicalStatus('failed')
-              setMedicalError(extractContent(json.content) || '研究执行失败')
+              setResearchStatus('failed')
+              setResearchError(extractContent(json.content) || '研究执行失败')
               // V2 错误事件
               if (!target.reactSteps) {
                 target.reactSteps = []
@@ -1033,7 +1019,7 @@ export default function Index() {
               })
             } else if (json.type === 'research_cancelled') {
               target.researchStatus = 'cancelled'
-              setMedicalStatus('cancelled')
+              setResearchStatus('cancelled')
               // 研究被取消事件
               console.log('[前端] 收到 research_cancelled 事件')
               if (!target.reactSteps) {
@@ -1191,7 +1177,7 @@ export default function Index() {
         }
       }
     },
-    [id, applyMedicalBundle, resetResearchDetails, updateReportDetail],
+    [id, applyResearchBundle, resetResearchDetails, updateReportDetail],
   )
 
   const send = useCallback(
@@ -1250,14 +1236,12 @@ export default function Index() {
       researchStepsRef.current = []
       resetResearchDetails()
       setCurrentChatItem(null)
-      setMedicalBundle(null)
-      setMedicalRunId(null)
-      activeMedicalRunRef.current = null
-      setMedicalError('')
-      setMedicalStatus('idle')
-      scopeRef.current = defaultMedicalScope()
+      setResearchBundle(null)
+      setResearchRunId(null)
+      activeResearchRunRef.current = null
+      setResearchError('')
+      setResearchStatus('idle')
       setResolvedQueries({})
-      previousMedicalRunRef.current = undefined
     }
   }, [id, chat, resetResearchDetails])
 
@@ -1293,7 +1277,7 @@ export default function Index() {
         chat.list.push(chatItem)
       }
       const latest = [...messages].reverse().find(msg => msg.run_id && msg.execution_mode === 'research')
-      if (latest) void loadMedicalRun(latest.run_id, latest.research_status || 'completed', true)
+      if (latest) void loadResearchRun(latest.run_id, latest.research_status || 'completed', true)
       // 首次 effect 可能早于异步历史消息返回，此时没有 runId；消息就绪后补做恢复。
       if (latest && !hasLoadedCheckpoint.current) setRecoveryNonce(value => value + 1)
     }
@@ -1353,22 +1337,15 @@ export default function Index() {
     }
 
     const applyProjection = (
-      checkpoint: Partial<ResearchCheckpoint> & { run_id: string | null },
+      checkpoint: Partial<Pick<ResearchRunState, 'run_id' | 'query' | 'status' | 'phase' | 'final_report'>> & { run_id: string | null },
       projection: ResearchRecoveryProjection,
     ) => {
       if (disposed) return
-      if (checkpoint.run_id && !projection.medical_research) {
-        setMedicalRunId(checkpoint.run_id)
-        activeMedicalRunRef.current = checkpoint.run_id
-        setMedicalStatus(projection.status)
+      if (checkpoint.run_id) {
+        setResearchRunId(checkpoint.run_id)
+        activeResearchRunRef.current = checkpoint.run_id
+        setResearchStatus(projection.status)
       }
-      if (projection.medical_research) {
-        applyMedicalBundle(projection.medical_research as MedicalBundle)
-        setMedicalRunId(checkpoint.run_id || null)
-        activeMedicalRunRef.current = checkpoint.run_id || null
-        setMedicalStatus(projection.status)
-      }
-
       let steps: ResearchStep[] = projection.research_steps.map(step => {
         const type = normalizeStepType(step.type || step.step_type)
         return {
@@ -1458,26 +1435,14 @@ export default function Index() {
         if (disposed) return
         const runState = res.data?.state
         if (!runState?.exists) {
-          // 旧版本运行没有本图可用的检查点：只按历史记录只读展示，
-          // 不重连 SSE，也不假装断点恢复。
-          if (runState?.pipeline === 'graph') {
-            hasLoadedCheckpoint.current = true
-            requestedResumeRunRef.current = null
-            await loadMedicalRun(targetRun)
-            return
-          }
-          const legacy = await api.session.getLegacyResearchCheckpoint(id!, targetRun)
-          if (disposed) return
-          if (legacy.data?.checkpoint) {
-            hasLoadedCheckpoint.current = true
-            applyProjection(legacy.data.checkpoint, createRecoveryProjection(legacy.data.checkpoint))
-          }
+          hasLoadedCheckpoint.current = true
           requestedResumeRunRef.current = null
+          await loadResearchRun(targetRun)
           return
         }
 
         {
-          const checkpoint: Partial<ResearchCheckpoint> & { run_id: string } = {
+          const checkpoint: Partial<Pick<ResearchRunState, 'run_id' | 'query' | 'status' | 'phase' | 'final_report'>> & { run_id: string } = {
             run_id: targetRun,
             query: runState.query || '',
             status: runState.pending_nodes.length > 0
@@ -1600,7 +1565,7 @@ export default function Index() {
                         const advance = advanceResearchProtocol(protocol, recovered)
                         if (advance.reason === 'gap') {
                           projection.status = 'failed'
-                          setMedicalError('研究事件记录不连续，已停止自动恢复，请刷新后重试。')
+                          setResearchError('研究事件记录不连续，已停止自动恢复，请刷新后重试。')
                           break
                         }
                         if (!advance.accepted) continue
@@ -1623,7 +1588,7 @@ export default function Index() {
                   }
                   if (projection.status === 'running' && httpStatus && [400, 401, 403, 404, 422].includes(httpStatus)) {
                     projection.status = 'failed'
-                    setMedicalError('无法继续此研究，请刷新记录或检查登录状态。')
+                    setResearchError('无法继续此研究，请刷新记录或检查登录状态。')
                   }
                 }
               } finally {
@@ -1635,7 +1600,7 @@ export default function Index() {
                 if (!activeLease) retry += 1
                 if (retry >= 6) {
                   projection.status = 'failed'
-                  setMedicalError('研究连接多次中断，已暂停自动重连。可刷新结果或点击继续。')
+                  setResearchError('研究连接多次中断，已暂停自动重连。可刷新结果或点击继续。')
                   break
                 }
                 await new Promise(resolve => setTimeout(resolve, Math.min(500 * 2 ** retry, 5000)))
@@ -1654,8 +1619,8 @@ export default function Index() {
       } catch (e) {
         console.log('[恢复状态] 加载失败:', e)
         if (!disposed) {
-          setMedicalError('读取或恢复研究失败，请刷新后重试。')
-          setMedicalStatus('failed')
+          setResearchError('读取或恢复研究失败，请刷新后重试。')
+          setResearchStatus('failed')
         }
       }
     }
@@ -1674,11 +1639,6 @@ export default function Index() {
     if (ctx?.data?.message && ctx.data.sessionId === id && !hasSentInitialMessage.current) {
       hasSentInitialMessage.current = true
       if (ctx.data.executionMode) deviceActions.setExecutionMode(ctx.data.executionMode)
-      if (ctx.data.researchScope) {
-        scopeRef.current = ctx.data.researchScope
-        previousMedicalRunRef.current = ctx.data.previousRunId
-        deviceActions.setExecutionMode('research')
-      }
       void send(ctx.data.message)
     }
   }, [ctx, send, id])
@@ -1814,11 +1774,11 @@ export default function Index() {
 
   // 确定右侧面板显示内容
   const rightPanelContent = useMemo(() => {
-    if (medicalRunId || medicalBundle) {
+    if (researchRunId || researchBundle) {
       const reportDetail = researchDetailsRef.current.get('writing')
       return <div style={{ overflowY: 'auto', height: '100%' }}>
-        {Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).length > 1 && <Select aria-label="历史研究版本" disabled={loading} value={medicalRunId} style={{ margin: '16px 24px 0', width: 280 }} onChange={runId => { const item = list.find(row => row.runId === runId); void loadMedicalRun(runId, item?.researchStatus || 'completed') }} options={Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).map((runId, index) => ({ value: runId, label: `研究 ${index + 1} · ${runId.slice(0, 8)}` }))} />}
-        {medicalBundle?.pipeline !== 'legacy' ? <GraphWorkbench bundle={medicalBundle} runId={medicalRunId} status={medicalStatus} detail={reportDetail} error={medicalError} title={scopeRef.current.disease} onRefresh={async () => { if (medicalRunId) await loadMedicalRun(medicalRunId, medicalStatus) }} onResume={() => { requestedResumeRunRef.current = medicalRunId; hasLoadedCheckpoint.current = false; setMedicalError(''); setRecoveryNonce(value => value + 1) }} /> : <MedicalWorkbench key={medicalRunId || 'pending'} bundle={medicalBundle} runId={medicalRunId} status={medicalStatus} detail={reportDetail} error={medicalError} onBundleChange={applyMedicalBundle} onRefresh={async () => { if (medicalRunId) await loadMedicalRun(medicalRunId, medicalStatus) }} onResume={() => { requestedResumeRunRef.current = medicalRunId; hasLoadedCheckpoint.current = false; setMedicalError(''); setRecoveryNonce(value => value + 1) }} onUpdate={() => navigate('/chat', { state: { scope: scopeRef.current, previousRunId: medicalRunId } })} />}
+        {Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).length > 1 && <Select aria-label="历史研究版本" disabled={loading} value={researchRunId} style={{ margin: '16px 24px 0', width: 280 }} onChange={runId => { const item = list.find(row => row.runId === runId); void loadResearchRun(runId, item?.researchStatus || 'completed') }} options={Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).map((runId, index) => ({ value: runId, label: `研究 ${index + 1} · ${runId.slice(0, 8)}` }))} />}
+        <GraphWorkbench bundle={researchBundle} runId={researchRunId} status={researchStatus} detail={reportDetail} error={researchError} title={resolvedQueries[researchRunId || ''] || ''} onRefresh={async () => { if (researchRunId) await loadResearchRun(researchRunId, researchStatus) }} onResume={() => { requestedResumeRunRef.current = researchRunId; hasLoadedCheckpoint.current = false; setResearchError(''); setRecoveryNonce(value => value + 1) }} />
       </div>
     }
     // 新版: 深度研究模式，显示研究详情面板
@@ -1845,7 +1805,7 @@ export default function Index() {
       )
     }
     return null
-  }, [currentChatItem, selectedStepDetail, isDeepResearchMode, aggregatedResearchData, researchSteps, researchDataVersion, handleResearchStepClick, medicalRunId, medicalBundle, medicalStatus, medicalError, applyMedicalBundle, loadMedicalRun, navigate, list, loading])
+  }, [currentChatItem, selectedStepDetail, isDeepResearchMode, aggregatedResearchData, researchSteps, researchDataVersion, handleResearchStepClick, researchRunId, researchBundle, researchStatus, researchError, resolvedQueries, loadResearchRun, list, loading])
 
   return (
     <ComPageLayout
@@ -1859,11 +1819,11 @@ export default function Index() {
         </>
       }
       right={rightPanelContent}
-      wideRight={isDeepResearchMode || Boolean(medicalRunId)}
+      wideRight={isDeepResearchMode || Boolean(researchRunId)}
     >
       <div className="research-conversation-header"><strong>AI DeepResearch · 研究对话</strong><span>继续追问、补充范围或调整报告要求</span></div>
       <div className={styles['chat-page']}>
-        <ChatMessage list={list} resolvedQueries={resolvedQueries} activeRunId={medicalRunId} onSend={send} onStepClick={handleStepClick} />
+        <ChatMessage list={list} resolvedQueries={resolvedQueries} activeRunId={researchRunId} onSend={send} onStepClick={handleStepClick} />
       </div>
     </ComPageLayout>
   )

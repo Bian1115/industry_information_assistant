@@ -146,7 +146,6 @@ class ResearchState(TypedDict):
     original_query: str                     # 本轮用户原话
     resolved_query: str                     # 结合历史补全后的独立研究问题
     conversation_context: List[Dict[str, Any]]  # 当前会话近期上下文
-    memory_context: List[Dict[str, Any]]     # 语义召回的长期记忆
     context_resolution: Dict[str, Any]       # 指代消解与上下文审计信息
     context_policy: Dict[str, Any]           # 创建运行时冻结的压缩配置及哈希；续跑沿用
     parent_run_id: Optional[str]
@@ -303,12 +302,10 @@ def create_initial_state(
         original_query=original_query,
         resolved_query=resolved_query,
         conversation_context=list(context.get("conversation_context") or []),
-        memory_context=list(context.get("memory_context") or []),
         context_resolution={
             key: context.get(key)
             for key in (
                 "is_follow_up",
-                "used_memory_ids",
                 "assumptions",
                 "unresolved_references",
                 "token_counts",

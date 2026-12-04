@@ -9,39 +9,15 @@ from sqlalchemy import (
     Text,
     ForeignKey,
     Integer,
-    BigInteger,
     Index,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 
 from core.database import Base
 from core.time_utils import UTCDateTime, session_expiry_time, utc_now
-
-
-class ChatAttachment(Base):
-    """聊天附件模型"""
-    __tablename__ = "chat_attachments"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    message_id = Column(UUID(as_uuid=True), ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=True)
-    session_id = Column(UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
-    filename = Column(String(255), nullable=False)
-    file_type = Column(String(50), nullable=False)  # pdf, docx, txt, image, etc.
-    file_size = Column(BigInteger, nullable=False)
-    file_path = Column(String(500), nullable=False)  # 文件存储路径
-    content_text = Column(Text)  # 提取的文本内容（用于问答）
-    status = Column(String(20), default="pending")  # pending, processing, completed, failed
-    error_message = Column(Text)  # 处理错误信息
-    created_at = Column(UTCDateTime(), default=utc_now)
-    updated_at = Column(UTCDateTime(), default=utc_now, onupdate=utc_now)
-
-    # 关系
-    message = relationship("ChatMessage", back_populates="attachments")
-    session = relationship("ChatSession", back_populates="attachments")
 
 
 class ChatSession(Base):
@@ -68,8 +44,6 @@ class ChatSession(Base):
     # 关系
     user = relationship("User", back_populates="sessions")
     messages = relationship("ChatMessage", back_populates="session", cascade="all, delete-orphan")
-    memories = relationship("LongTermMemory", back_populates="session")
-    attachments = relationship("ChatAttachment", back_populates="session", cascade="all, delete-orphan")
 
 
 class ChatMessage(Base):
@@ -92,7 +66,6 @@ class ChatMessage(Base):
 
     # 关系
     session = relationship("ChatSession", back_populates="messages")
-    attachments = relationship("ChatAttachment", back_populates="message")
 
     __table_args__ = (
         UniqueConstraint(
@@ -106,63 +79,13 @@ class ChatMessage(Base):
     )
 
 
-class LongTermMemory(Base):
-    """长期记忆模型"""
-    __tablename__ = "long_term_memories"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
-    session_id = Column(UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="SET NULL"), nullable=True)
-    summary = Column(Text, nullable=False)  # 记忆摘要
-    key_insights = Column(JSONB)  # 关键洞察
-    milvus_ids = Column(ARRAY(Text))  # Milvus 中的向量 ID
-    token_count = Column(Integer)
-    provider = Column(String(32), nullable=False, default="native")
-    source_start_message_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey(
-            "chat_messages.id",
-            name="fk_long_term_memories_source_start_message",
-            ondelete="SET NULL",
-        ),
-        nullable=True,
-    )
-    source_end_message_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey(
-            "chat_messages.id",
-            name="fk_long_term_memories_source_end_message",
-            ondelete="SET NULL",
-        ),
-        nullable=True,
-    )
-    index_status = Column(String(20), nullable=False, default="indexing")
-    last_error = Column(Text)
-    deleted_at = Column(UTCDateTime())
-    created_at = Column(UTCDateTime(), default=utc_now)
-    updated_at = Column(UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now)
-
-    # 关系
-    user = relationship("User", back_populates="memories")
-    session = relationship("ChatSession", back_populates="memories")
-
-    __table_args__ = (
-        UniqueConstraint(
-            "session_id",
-            "source_end_message_id",
-            name="uq_long_term_memories_session_source_end",
-        ),
-        Index("ix_long_term_memories_user_status", "user_id", "index_status"),
-    )
-
-
 class MemoryJob(Base):
-    """持久化的记忆操作任务（PostgreSQL Outbox）。"""
+    """会话摘要任务；表名及闲置字段在阶段 2 统一迁移。"""
 
     __tablename__ = "memory_jobs"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    operation_type = Column(String(20), nullable=False)  # add/update/delete/reset_user
+    operation_type = Column(String(20), nullable=False)  # semantic_context
     provider = Column(String(32), nullable=False, default="native")
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     session_id = Column(
@@ -172,7 +95,6 @@ class MemoryJob(Base):
     )
     memory_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("long_term_memories.id", ondelete="SET NULL"),
         nullable=True,
     )
     payload = Column(JSONB, nullable=False, default=dict)

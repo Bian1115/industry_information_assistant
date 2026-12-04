@@ -140,11 +140,10 @@ class ResolverTests(unittest.TestCase):
 
     def test_builder_new_topic_clears_old_context_and_counts(self):
         resolver = ResearchContextService.__new__(ResearchContextService)
-        resolver.token_counter = CharCounter(); resolver.history_token_limit = 3000; resolver.memory_token_limit = 2000
+        resolver.token_counter = CharCounter(); resolver.history_token_limit = 3000
         resolver._load_history = Mock(return_value=SimpleNamespace(messages=[{"role": "user", "content": "旧主题"}],
             cache_hit=False, last_message_id="old", compacted_tokens=3, original_tokens=3,
             summarized_messages=0, pruned_tool_results=0, semantic_context_version=0))
-        resolver._load_memories = Mock(return_value=[])
         def resolve(context):
             context.session_task = task("分析光伏", kinds=("research",), relation="new", depends=False, ref=None)
         resolver._resolve_query = resolve

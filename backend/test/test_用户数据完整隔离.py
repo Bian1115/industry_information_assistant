@@ -25,7 +25,7 @@ import app_main
 from core import security
 from core.database import Base, get_db
 from core.time_utils import utc_now
-from models.chat import ChatAttachment, ChatMessage, ChatSession, LongTermMemory
+from models.chat import ChatMessage, ChatSession
 from models.knowledge import Document, KnowledgeBase
 from models.research import AgentEvent, ResearchRun
 from models.user import User
@@ -36,7 +36,6 @@ documents = importlib.import_module('router.document_router')
 knowledge = importlib.import_module('router.knowledge_router')
 chat = importlib.import_module('router.chat_router')
 research = importlib.import_module('router.research_router')
-memories = importlib.import_module('router.memory_router')
 
 
 class UserIsolationTests(unittest.TestCase):
@@ -69,15 +68,11 @@ class UserIsolationTests(unittest.TestCase):
         self.kb = KnowledgeBase(id=uuid4(), user_id=self.b.id, name='乙私有库', document_count=1)
         self.db.add_all([self.sa, self.sb, self.ka, self.kb])
         self.db.flush()
-        self.aa = self.new_attachment(self.a, self.sa, '甲私有文本')
-        self.ab = self.new_attachment(self.b, self.sb, '乙私有文本')
         self.da = self.new_document(self.a, self.ka, '甲私有文档.pdf')
         self.dob = self.new_document(self.b, self.kb, '乙私有文档.pdf')
         self.db.add_all([
             ChatMessage(session_id=self.sa.id, role='user', content='甲私有消息'),
             ChatMessage(session_id=self.sb.id, role='user', content='乙私有消息'),
-            LongTermMemory(user_id=self.a.id, summary='甲私有记忆', index_status='ready'),
-            LongTermMemory(user_id=self.b.id, summary='乙私有记忆', index_status='ready'),
         ])
         self.run_a = str(uuid4())
         self.run_b = str(uuid4())
@@ -104,7 +99,6 @@ class UserIsolationTests(unittest.TestCase):
         self.milvus = self.start_patch(patch.object(knowledge, 'get_milvus_service'))
         self.es_delete = self.start_patch(patch.object(knowledge.es_service, 'delete_by_doc_id'))
         self.start_patch(patch.object(knowledge.es_service, 'delete_index'))
-        self.start_patch(patch('service.memory_service.enqueue_memory_if_due'))
         self.start_patch(patch('service.session_memory_service.get_session_memory_service', return_value=Mock()))
         conversation = ConversationService.__new__(ConversationService)
         conversation.get_prompt_history = Mock(return_value=[])
@@ -124,14 +118,6 @@ class UserIsolationTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return result
 
-    def new_attachment(self, user, session, text):
-        path = Path(self.temporary.name) / (uuid4().hex + '.txt')
-        path.write_text(text)
-        row = ChatAttachment(id=uuid4(), user_id=user.id if user else None, session_id=session.id,
-            filename='私有.txt', file_type='txt', file_size=len(text.encode()), file_path=str(path),
-            status='completed', content_text=text)
-        self.db.add(row)
-        return row
 
     def new_document(self, user, kb, filename):
         path = Path(self.temporary.name) / (uuid4().hex + '.pdf')
@@ -167,12 +153,12 @@ class UserIsolationTests(unittest.TestCase):
                 with self.subTest(method=method, path=path):
                     response = self.client.request(method, url)
                     self.assertEqual(response.status_code, 401, response.text)
-        self.assertGreater(checked, 30)
+        self.assertGreater(checked, 20)
 
     def test_attachment_endpoints_are_removed(self):
         # 附件功能已于 2026-12-03 按用户要求删除，相关接口不应再存在。
-        for method, path in [('POST', '/attachments'), ('GET', f'/attachments/{self.aa.id}'),
-                             ('GET', f'/attachments/session/{self.sa.id}'), ('DELETE', f'/attachments/{self.aa.id}'),
+        for method, path in [('POST', '/attachments'), ('GET', f'/attachments/{uuid4()}'),
+                             ('GET', f'/attachments/session/{self.sa.id}'), ('DELETE', f'/attachments/{uuid4()}'),
                              ('POST', '/chat/completion/v3')]:
             with self.subTest(method=method, path=path):
                 self.assertIn(self.request(method, path).status_code, {404, 405})
@@ -329,9 +315,7 @@ class UserIsolationTests(unittest.TestCase):
         self.assertEqual(self.request('GET', f'/sessions/{self.sb.id}/messages').status_code, 404)
         self.assertEqual(self.request('DELETE', f'/sessions/{self.sb.id}').status_code, 404)
         response = self.request('GET', '/memories')
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn('甲私有记忆', response.text)
-        self.assertNotIn('乙私有记忆', response.text)
+        self.assertEqual(response.status_code, 404, response.text)
 
     def test_research_state_resume_and_events_do_not_read_foreign_run(self):
         fake = SimpleNamespace(read_state=AsyncMock())
@@ -374,8 +358,7 @@ class UserIsolationTests(unittest.TestCase):
         own_docs = self.request('GET', f'/documents/list?kb_id={self.kb.id}', user='b').json()['data']['docs']
         self.assertEqual([doc['id'] for doc in own_docs], [str(self.dob.id)])
         own_memories = self.request('GET', '/memories', user='b')
-        self.assertIn('乙私有记忆', own_memories.text)
-        self.assertNotIn('甲私有记忆', own_memories.text)
+        self.assertEqual(own_memories.status_code, 404)
 
 
 if __name__ == '__main__':

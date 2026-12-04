@@ -135,11 +135,10 @@ class TraceExecutionTests(unittest.TestCase):
 class TracePersistenceTests(unittest.TestCase):
     def test_first_turn_without_classifier_still_preserves_sentence_index(self):
         resolver = ResearchContextService.__new__(ResearchContextService)
-        resolver.token_counter = CharCounter(); resolver.history_token_limit = 3000; resolver.memory_token_limit = 2000
+        resolver.token_counter = CharCounter(); resolver.history_token_limit = 3000
         resolver._load_history = Mock(return_value=SimpleNamespace(messages=[], cache_hit=False,
             last_message_id=None, compacted_tokens=0, original_tokens=0, summarized_messages=0,
             pruned_tool_results=0, semantic_context_version=0))
-        resolver._load_memories = Mock(return_value=[])
         with patch("service.session_task_service.load_artifact_candidates", return_value=[]), patch(
             "service.semantic_context_service.semantic_context_enabled", return_value=True):
             result = resolver.build(user_id="user", session_id="session", current_turn_id="turn-first",

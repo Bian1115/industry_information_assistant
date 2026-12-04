@@ -453,12 +453,11 @@ class DeepResearchV2Service:
                         initial["session_planning_context"] = planning_context(parent, parent_id, inheritance.planning_context_tokens)
                 if task.get("topic_relation") == "new" or task.get("status") == "fallback":
                     initial["conversation_context"] = []
-                    initial["memory_context"] = []
                 prepare_task(initial, task, parent)
                 initial["session_task"] = task
                 initial["session_task_hash"] = digest(task)
                 initial["session_task_metrics"] = (research_context or {}).get("task_metrics") or {}
-            elif any((research_context or {}).get(key) for key in ("conversation_context", "memory_context", "is_follow_up")):
+            elif any((research_context or {}).get(key) for key in ("conversation_context", "is_follow_up")):
                 raise SessionTaskClarification("追问须先由会话层构建并提交本轮任务，不能交由Architect解析旧契约。")
             return pack_state(initial)
 

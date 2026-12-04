@@ -12,7 +12,6 @@ from llama_index.postprocessor.dashscope_rerank import DashScopeRerank
 
 from .document_service import DocumentService
 from .web_search_service import WebSearchService
-from .memory_service import get_memory_service
 import logging
 from service.llm_client import create_openai_client
 from service.qwen_token_counter import get_qwen_token_counter
@@ -186,7 +185,7 @@ class ChatService:
             question: 用户问题
             retrieved_content: 检索到的内容
             history_messages: 从 PostgreSQL 读取并截断后的短期历史
-            user_id: 用户ID（用于检索长期记忆）
+            user_id: 当前请求的用户ID
             on_complete: 模型正常结束后的持久化回调
 
         Returns:
@@ -211,27 +210,12 @@ class ChatService:
         else:
             history_context = ""
 
-        # 获取长期记忆上下文
-        memory_context = ""
-        if user_id:
-            try:
-                memory_service = get_memory_service()
-                memory_context = memory_service.build_memory_context(
-                    user_id=user_id,
-                    current_query=question,
-                    max_memories=3
-                )
-            except Exception as e:
-                logger.error(f"获取长期记忆失败: {e}")
-
         prompt = f"""你是一个智能助手，负责根据用户的问题和提供的参考内容生成回答。请严格按照以下要求生成回答：
 1. 回答必须基于提供的参考内容。
 2. 在回答中，每一块内容都必须标注引用的来源，格式为：##编号$$。例如：##1$$ 表示引用自第1条参考内容。
 3. 如果没有参考内容，请明确说明。
 4. 注意保持与历史对话的连贯性。
-5. 如果有相关历史记忆，请结合历史信息来回答。
 
-{memory_context}
 参考内容：
 {formatted_references}
 {history_context}

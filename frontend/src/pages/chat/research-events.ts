@@ -81,7 +81,6 @@ export interface ResearchRecoveryProjection {
   knowledge_graph: JsonObject | null
   streaming_report: string
   references: JsonObject[]
-  medical_research: JsonObject | null
   phase: string
   status: ResearchProtocolState['status']
 }
@@ -142,7 +141,6 @@ export function createRecoveryProjection(checkpoint: {
     knowledge_graph: isObject(ui.knowledge_graph) ? ui.knowledge_graph : null,
     streaming_report: String(ui.streaming_report || checkpoint.final_report || ''),
     references: asObjects(ui.references),
-    medical_research: isObject(ui.medical_research) ? ui.medical_research : null,
     phase: String(checkpoint.phase || ''),
     status,
   }
@@ -187,7 +185,6 @@ export function projectionFromRunState(state: {
     knowledge_graph: isObject(draft.knowledge_graph) ? draft.knowledge_graph : null,
     streaming_report: String(draft.final_report || ''),
     references: asObjects(draft.references),
-    medical_research: null,
     phase: String(state.phase || ''),
     status,
   }
@@ -223,8 +220,6 @@ export function reduceRecoveryProjection(
     next.search_results = content.isIncremental || data.isIncremental
       ? mergeResults(projection.search_results, incoming)
       : incoming
-  } else if (event.type === 'literature_update') {
-    next.medical_research = content
   } else if (event.type === 'knowledge_graph') {
     const graph = isObject(content.graph) ? content.graph : content
     next.knowledge_graph = graph
@@ -255,7 +250,6 @@ export function reduceRecoveryProjection(
     next.streaming_report = String(data.final_report || projection.streaming_report)
     next.references = asObjects(data.references)
     next.status = 'completed'
-    if (isObject(data.medical_research)) next.medical_research = data.medical_research
     next.research_steps = projection.research_steps.map(step => ({ ...step, status: 'completed' }))
   } else if (event.type === 'research_cancelled') {
     next.status = 'cancelled'

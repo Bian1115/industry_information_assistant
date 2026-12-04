@@ -209,7 +209,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_followup_without_session_task_cannot_use_architect_legacy_entry(self):
         for context in ({"conversation_context": [{"role": "user", "content": "项目运营分析"}]},
-                        {"memory_context": [{"content": "历史要求"}]}, {"is_follow_up": True}):
+                        {"is_follow_up": True}):
             with self.subTest(context=context):
                 graph = SimpleNamespace(aget_state=AsyncMock())
                 with patch("service.deep_research_v2.followup_context.latest_parent_run") as locate:

@@ -1,4 +1,4 @@
-"""研究结果接口：归属校验、图业务底稿与历史兼容。"""
+"""研究结果接口：归属校验、图业务底稿与无检查点状态。"""
 import copy
 import importlib
 import sys
@@ -32,9 +32,9 @@ class ResearchResultTests(unittest.TestCase):
             'final_report': '已保存报告', 'search_budget': {'queries': [{'query': '检索词'}]},
         }}
 
-    def fetch(self, status='failed', graph_version='single-main-v1', legacy=None):
+    def fetch(self, status='failed', graph_version='single-main-v1'):
         service = SimpleNamespace(read_state=AsyncMock(return_value=copy.deepcopy(self.state)))
-        with patch.object(routes, '_owned_run', return_value=SimpleNamespace(status=status, graph_version=graph_version)), patch.object(routes, 'get_research_service', return_value=service), patch('service.medical_research.storage.owned_medical_checkpoint', return_value=legacy):
+        with patch.object(routes, '_owned_run', return_value=SimpleNamespace(status=status, graph_version=graph_version)), patch.object(routes, 'get_research_service', return_value=service):
             return self.client.get(f'/research/runs/{self.run_id}/state')
 
     def test_failed_run_returns_saved_sources_and_authoritative_status(self):
@@ -54,9 +54,6 @@ class ResearchResultTests(unittest.TestCase):
         self.assertEqual(state['pipeline'], 'graph')
         self.assertFalse(state['resumable'])
 
-    def test_legacy_run_is_explicitly_marked(self):
-        self.state.update(exists=False, pending_nodes=[], resumable=False, graph_version='', research={})
-        self.assertEqual(self.fetch(graph_version=None, legacy=object()).json()['state']['pipeline'], 'legacy')
 
     def test_unowned_run_never_reads_checkpoint(self):
         with patch.object(routes, '_owned_run', side_effect=HTTPException(404, '未找到本人的研究运行')), patch.object(routes, 'get_research_service') as service:

@@ -18,7 +18,6 @@ from router.auth_router import router as auth_router
 from router.auth_router import get_current_user_required
 from router.session_router import router as session_router
 from router.knowledge_router import router as knowledge_router
-from router.memory_router import router as memory_router
 # 注册 ORM 元数据；历史业务模型仍保留，取消入口不等于删除历史数据表。
 import models  # noqa: F401
 
@@ -61,7 +60,7 @@ async def lifespan(app: FastAPI):
         try:
             from service.scheduler_service import init_scheduler
             await init_scheduler()
-            logger.info("记忆维护调度器启动成功")
+            logger.info("后台定时任务调度器启动成功")
         except Exception as e:
             logger.error(f"定时任务调度器启动失败: {e}")
         try:
@@ -92,7 +91,6 @@ app.include_router(auth_router)
 private_dependencies = [Depends(get_current_user_required)]
 app.include_router(session_router, dependencies=private_dependencies)
 app.include_router(knowledge_router, dependencies=private_dependencies)
-app.include_router(memory_router, dependencies=private_dependencies)
 app.include_router(document_router, dependencies=private_dependencies)
 app.include_router(search_router, dependencies=private_dependencies)
 app.include_router(chat_router, dependencies=private_dependencies)
