@@ -6,27 +6,27 @@ from sqlalchemy import Column, String, Text, DateTime, BigInteger, Integer, Fore
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from core.database import Base
+from core.time_utils import db_now
 
 
 class AgentContext(Base):
     __tablename__ = "agent_contexts"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    # 新上下文按run隔离；旧会话共享上下文保留用于历史审计。
-    run_id = Column(String(64), ForeignKey("research_runs.run_id", ondelete="SET NULL"), nullable=True)
-    history_scope_id = Column(String(128), nullable=False)
+    # 数据库把智能体上下文归属到任务；任务删除时级联删除上下文。
+    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     agent_name = Column(String(64), nullable=False)
-    context_key = Column(String(128), nullable=False, default="main")
-    next_seq = Column(BigInteger, nullable=False, default=0, server_default="0")
-    summary = Column(Text, nullable=False, default="", server_default="")
-    summary_version = Column(Integer, nullable=False, default=0, server_default="0")
-    covered_seq = Column(BigInteger, nullable=False, default=0, server_default="0")
-    summary_metadata = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    offloaded_source_ids = Column(JSONB, nullable=False, default=list, server_default="[]")
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    context_key = Column(String(128), nullable=False, server_default="main")
+    next_seq = Column(BigInteger, nullable=False, server_default="0")
+    summary = Column(Text, nullable=False, server_default="")
+    summary_version = Column(Integer, nullable=False, server_default="0")
+    covered_seq = Column(BigInteger, nullable=False, server_default="0")
+    summary_metadata = Column(JSONB, nullable=False, server_default="{}")
+    offloaded_source_ids = Column(JSONB, nullable=False, server_default="[]")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=db_now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=db_now())
 
-    __table_args__ = (UniqueConstraint("history_scope_id", "agent_name", "context_key", name="uq_agent_context_scope"),)
+    __table_args__ = (UniqueConstraint("task_id", "agent_name", "context_key", name="uq_agent_context_task"),)
 
 
 class AgentMessage(Base):
@@ -34,8 +34,7 @@ class AgentMessage(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     context_id = Column(UUID(as_uuid=True), ForeignKey("agent_contexts.id", ondelete="CASCADE"), nullable=False)
-    # 不随共享context的创建run变化；用于逐run审计和导出。
-    run_id = Column(String(64), nullable=False, index=True)
+    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
     seq = Column(BigInteger, nullable=False)
     kind = Column(String(32), nullable=False)
     call_id = Column(UUID(as_uuid=True), nullable=False)
@@ -43,6 +42,6 @@ class AgentMessage(Base):
     node = Column(String(64), nullable=False)
     payload = Column(JSONB, nullable=False)
     content_hash = Column(String(64), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=db_now())
 
     __table_args__ = (UniqueConstraint("context_id", "seq", name="uq_agent_message_seq"),)

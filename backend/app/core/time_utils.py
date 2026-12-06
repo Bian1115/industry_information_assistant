@@ -3,12 +3,38 @@
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import DateTime
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.types import TypeDecorator
 
 
 def utc_now() -> datetime:
     """生成带 UTC 时区的当前时间。"""
     return datetime.now(timezone.utc)
+
+
+class db_now(FunctionElement):
+    """数据库默认写入时间：取实际写入时刻，而不是事务开始时刻。
+
+    PostgreSQL 的 now() 在同一事务内恒定，同一事务写入的提问和回答会时间相同、
+    按 created_at 排序时顺序不定；clock_timestamp() 每行取实际时刻。
+    SQLite（离线测试）没有 clock_timestamp()，改用精确到毫秒的 UTC 时间；
+    同一毫秒内的多行仍可能相同，离线测试需要严格顺序时应显式写 created_at。
+    """
+
+    type = DateTime(timezone=True)
+    inherit_cache = True
+    name = "db_now"
+
+
+@compiles(db_now)
+def _db_now_default(element, compiler, **kw):
+    return "(STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))"
+
+
+@compiles(db_now, "postgresql")
+def _db_now_postgresql(element, compiler, **kw):
+    return "clock_timestamp()"
 
 
 def session_expiry_time(now: datetime | None = None) -> datetime:

@@ -245,12 +245,9 @@ async def checkpointer_lifespan(app: Any, database_url: Optional[str] = None):
 
 
 async def prepare_checkpoint_schema(database_url: Optional[str] = None) -> None:
-    """部署时调用一次，创建或迁移 saver 所需的表结构。"""
-    async with AsyncPostgresSaver.from_conn_string(
-        database_url or checkpoint_database_url()
-    ) as saver:
-        await saver.setup()
-    logger.info("LangGraph 检查点表结构已就绪")
+    """部署建表实现与运行代码分开，迁移直接使用同一实现。"""
+    from core.checkpoint_schema import prepare_checkpoint_schema as prepare
+    await prepare(database_url or checkpoint_database_url())
 
 
 if __name__ == "__main__":  # pragma: no cover - 部署脚本入口

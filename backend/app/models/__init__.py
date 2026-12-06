@@ -2,26 +2,29 @@
 # 未经授权，禁止转售或仿制。
 
 from .user import User
-from .chat import ChatSession, ChatMessage, MemoryJob
+from .chat import ChatSession, ChatMessage, SessionSummaryJob
 from .knowledge import KnowledgeBase, Document
 from .industry_data import IndustryStats, CompanyData, PolicyData
-from .research import AgentEvent
+from .task import Task, TaskEvent
+from .session_purge import SessionPurge
 from .research_budget import ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall
 from .news import IndustryNews, BiddingInfo, NewsCollectionTask
-from .eval_trace import AgentRun
+from .agent_run import AgentRun
 from .agent_history import AgentContext, AgentMessage
 
 __all__ = [
     "User",
     "ChatSession",
     "ChatMessage",
-    "MemoryJob",
+    "SessionSummaryJob",
     "KnowledgeBase",
     "Document",
     "IndustryStats",
     "CompanyData",
     "PolicyData",
-    "AgentEvent",
+    "Task",
+    "TaskEvent",
+    "SessionPurge",
     "ResearchBudget",
     "ResearchBudgetAttempt",
     "ResearchBudgetCall",

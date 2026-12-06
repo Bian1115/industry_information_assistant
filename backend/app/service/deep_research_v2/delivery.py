@@ -231,7 +231,6 @@ def make_commit_result(
             run.status = "completed"
             run.graph_version = payload["graph_version"]
             run.final_checkpoint_id = checkpoint_id
-            run.last_projected_checkpoint_id = checkpoint_id
             run.delivered_event_id = uuid.UUID(envelope.event_id)
             run.updated_at = datetime.utcnow()
 

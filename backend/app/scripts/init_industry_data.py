@@ -2,7 +2,7 @@
 # 未经授权，禁止转售或仿制。
 
 """
-初始化行业数据表并插入示例数据
+在已迁移的数据库中插入行业示例数据
 
 使用方法：
     python -m scripts.init_industry_data
@@ -14,19 +14,12 @@ from datetime import date
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy.orm import Session
-from core.database import engine, Base
-# 导入所有模型以确保表被创建
+from core.database import engine
+# 结构由 Alembic 创建；本脚本仅写入行业数据。
 from models import (
     User, ChatSession, ChatMessage,
     KnowledgeBase, Document, IndustryStats, CompanyData, PolicyData
 )
-
-
-def create_tables():
-    """创建数据表"""
-    print("Creating industry data tables...")
-    Base.metadata.create_all(bind=engine)
-    print("Tables created successfully!")
 
 
 def insert_sample_data():
@@ -235,7 +228,6 @@ def main():
     print("Initializing Industry Data Tables")
     print("=" * 50)
 
-    create_tables()
     insert_sample_data()
 
     print("\n" + "=" * 50)

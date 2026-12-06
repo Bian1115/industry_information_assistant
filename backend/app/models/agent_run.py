@@ -1,52 +1,29 @@
-# Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
-# 未经授权，禁止转售或仿制。
-
-"""
-评估追踪模型 - 记录每一次 LLM 调用的原始事实。
-
-实现集中在 backend/eval；app/models/eval_trace.py 仅保留兼容导入。
-
-为什么需要它：评估体系的前提是"有数据可查"。系统跑完一次研究，
-6 个 Agent 前后调用十几次 LLM，但这些调用的耗时、token、是否解析成功
-全部只进了 logging，进程一退就没了。没有落库的调用记录，
-就无法回答"这个 badcase 到底坏在哪个 Agent"这类问题。
-
-与 research_checkpoints 的分工：
-- research_checkpoints 存"一次研究的最终结果"（一行）
-- agent_runs 存"这次研究里每一跳 LLM 调用"（十几行）
-两者用 session_id 关联。
-"""
+"""模型调用记录；数据库在删除所属任务时级联删除记录。"""
 import uuid
-from datetime import datetime
 from sqlalchemy import (
-    Column, String, Text, DateTime, Float, Integer, Boolean, Index
+    true,
+    Column, String, Text, Float, Integer, Boolean, Index, ForeignKey
 )
 from sqlalchemy.dialects.postgresql import UUID
 
 from core.database import Base
+from core.time_utils import UTCDateTime, utc_now, db_now
 
 
 class AgentRun(Base):
-    """
-    单次 LLM 调用记录
-
-    刻意不对 users 表建外键：用户被删除时评估数据仍需保留，
-    否则历史 badcase 会随用户注销一起消失。
-    """
+    """一次模型调用的输入输出、消耗、耗时和结果。"""
     __tablename__ = "agent_runs"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
     # ---- 关联信息 ----
-    session_id = Column(String(64), index=True, nullable=False, comment="研究会话 ID")
-    user_id = Column(UUID(as_uuid=True), nullable=True, comment="用户 ID（不建外键，保留历史数据）")
-    query = Column(Text, comment="原始查询（冗余存储，便于直接翻 badcase）")
+    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
 
     # ---- 调用主体 ----
     agent_name = Column(String(64), index=True, nullable=False, comment="Agent 名称")
     model = Column(String(64), comment="使用的模型")
     phase = Column(String(32), comment="所处阶段 planning/researching/...")
-    iteration = Column(Integer, default=0, comment="第几轮迭代")
+    iteration = Column(Integer, server_default="0", comment="第几轮迭代")
 
     # ---- 调用参数 ----
     temperature = Column(Float, comment="温度参数")
@@ -59,7 +36,7 @@ class AgentRun(Base):
     duration_ms = Column(Integer, comment="耗时（毫秒）")
 
     # ---- 结果 ----
-    success = Column(Boolean, default=True, index=True, comment="调用是否成功")
+    success = Column(Boolean, server_default=true(), index=True, comment="调用是否成功")
     error_type = Column(String(128), comment="异常类名")
     error_message = Column(Text, comment="异常信息")
 
@@ -75,11 +52,11 @@ class AgentRun(Base):
     input_preview = Column(Text, comment="输入截断快照")
     output_preview = Column(Text, comment="输出截断快照")
 
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(UTCDateTime(), server_default=db_now(), index=True)
 
     __table_args__ = (
-        # 翻某次研究的完整调用链：按 session 查 + 按时间排
-        Index("ix_agent_runs_session_created", "session_id", "created_at"),
+        # 翻某次研究的完整调用链：按 task 查 + 按时间排
+        Index("ix_agent_runs_task_created", "task_id", "created_at"),
         # 按 Agent 统计失败率
         Index("ix_agent_runs_agent_success", "agent_name", "success"),
     )
@@ -87,7 +64,7 @@ class AgentRun(Base):
     def to_dict(self, include_payload: bool = False):
         result = {
             "id": str(self.id),
-            "session_id": self.session_id,
+            "task_id": str(self.task_id),
             "agent_name": self.agent_name,
             "model": self.model,
             "phase": self.phase,
@@ -103,7 +80,6 @@ class AgentRun(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
         if include_payload:
-            result["query"] = self.query
             result["input_preview"] = self.input_preview
             result["output_preview"] = self.output_preview
             result["error_message"] = self.error_message

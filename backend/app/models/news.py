@@ -5,11 +5,11 @@
 行业资讯和招投标信息模型
 """
 import uuid
-from datetime import datetime
-from sqlalchemy import Column, String, Text, DateTime, Integer, Boolean
+from sqlalchemy import false, CheckConstraint, Column, String, Text, Integer, Boolean
 from sqlalchemy.dialects.postgresql import UUID
 
 from core.database import Base
+from core.time_utils import UTCDateTime, utc_now, db_now
 
 
 class IndustryNews(Base):
@@ -22,14 +22,14 @@ class IndustryNews(Base):
     content = Column(Text, comment="资讯内容/摘要")
     source = Column(String(200), comment="来源")
     source_url = Column(Text, comment="来源链接")
-    category = Column(String(50), default="新闻", index=True, comment="分类：政策/纪要/研报/新闻")
+    category = Column(String(50), server_default="新闻", index=True, comment="分类：政策/纪要/研报/新闻")
     department = Column(String(200), comment="发布部门/机构")
-    publish_time = Column(DateTime, index=True, comment="发布时间")
-    collected_at = Column(DateTime, default=datetime.utcnow, comment="采集时间")
+    publish_time = Column(UTCDateTime(), index=True, comment="发布时间")
+    collected_at = Column(UTCDateTime(), server_default=db_now(), comment="采集时间")
     keywords = Column(String(500), comment="关键词")
-    is_read = Column(Boolean, default=False, comment="是否已读")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_read = Column(Boolean, server_default=false(), comment="是否已读")
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     def to_dict(self):
         return {
@@ -61,12 +61,12 @@ class BiddingInfo(Base):
     province = Column(String(50), index=True, comment="省份")
     city = Column(String(50), comment="城市")
     content = Column(Text, comment="详细内容")
-    publish_time = Column(DateTime, index=True, comment="发布时间")
-    source = Column(String(200), default="81api", comment="数据来源")
-    collected_at = Column(DateTime, default=datetime.utcnow, comment="采集时间")
-    is_read = Column(Boolean, default=False, comment="是否已读")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    publish_time = Column(UTCDateTime(), index=True, comment="发布时间")
+    source = Column(String(200), server_default="81api", comment="数据来源")
+    collected_at = Column(UTCDateTime(), server_default=db_now(), comment="采集时间")
+    is_read = Column(Boolean, server_default=false(), comment="是否已读")
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     def to_dict(self):
         return {
@@ -90,14 +90,16 @@ class NewsCollectionTask(Base):
     """资讯采集任务记录表"""
     __tablename__ = "news_collection_tasks"
 
+    __table_args__ = (CheckConstraint("status IN ('pending', 'running', 'completed', 'failed')", name="ck_news_collection_tasks_status"),)
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     task_type = Column(String(50), nullable=False, comment="任务类型：news/bidding")
-    status = Column(String(20), default="pending", comment="状态：pending/running/completed/failed")
-    total_collected = Column(Integer, default=0, comment="采集数量")
+    status = Column(String(20), comment="状态：pending/running/completed/failed")
+    total_collected = Column(Integer, server_default="0", comment="采集数量")
     error_message = Column(Text, comment="错误信息")
-    started_at = Column(DateTime, comment="开始时间")
-    completed_at = Column(DateTime, comment="完成时间")
-    created_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(UTCDateTime(), comment="开始时间")
+    completed_at = Column(UTCDateTime(), comment="完成时间")
+    created_at = Column(UTCDateTime(), server_default=db_now())
 
     def to_dict(self):
         return {

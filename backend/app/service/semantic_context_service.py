@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from core.database import SessionLocal
 from core.time_utils import as_utc, utc_now
-from models.chat import ChatMessage, ChatSession, MemoryJob
+from models.chat import ChatMessage, ChatSession, SessionSummaryJob
 from service.session_summarization import SessionSummarizer, SessionSummaryConfig, summary_message
 from prompts.session_summary import PROMPT_VERSION as ROLLING_PROMPT_VERSION
 
@@ -380,7 +380,7 @@ def enqueue_semantic_context_if_due(db, user_id, session_id, *, force=False):
     return None
 
 
-def execute_semantic_context_job(db: Session, job: MemoryJob) -> ChatSession:
+def execute_semantic_context_job(db: Session, job: SessionSummaryJob) -> ChatSession:
     """旧 Outbox 任务安全退役，禁止覆盖新策略摘要或推进覆盖游标。"""
     session = db.query(ChatSession).filter(
         ChatSession.id == job.session_id, ChatSession.user_id == job.user_id,
@@ -399,22 +399,22 @@ def _claim_semantic_context_jobs(batch_size: int) -> List[str]:
     try:
         now = utc_now()
         stale_before = now - timedelta(minutes=10)
-        db.query(MemoryJob).filter(
-            MemoryJob.operation_type == SEMANTIC_JOB_TYPE,
-            MemoryJob.status == "running",
-            MemoryJob.locked_at < stale_before,
+        db.query(SessionSummaryJob).filter(
+            SessionSummaryJob.operation_type == SEMANTIC_JOB_TYPE,
+            SessionSummaryJob.status == "running",
+            SessionSummaryJob.locked_at < stale_before,
         ).update({
-            MemoryJob.status: "retry",
-            MemoryJob.next_attempt_at: now,
-            MemoryJob.locked_at: None,
-            MemoryJob.last_error: "任务锁超时，已自动恢复",
+            SessionSummaryJob.status: "retry",
+            SessionSummaryJob.next_attempt_at: now,
+            SessionSummaryJob.locked_at: None,
+            SessionSummaryJob.last_error: "任务锁超时，已自动恢复",
         }, synchronize_session=False)
 
-        jobs = db.query(MemoryJob).filter(
-            MemoryJob.operation_type == SEMANTIC_JOB_TYPE,
-            MemoryJob.status.in_(("pending", "retry")),
-            MemoryJob.next_attempt_at <= now,
-        ).order_by(MemoryJob.created_at.asc()).with_for_update(skip_locked=True).limit(batch_size).all()
+        jobs = db.query(SessionSummaryJob).filter(
+            SessionSummaryJob.operation_type == SEMANTIC_JOB_TYPE,
+            SessionSummaryJob.status.in_(("pending", "retry")),
+            SessionSummaryJob.next_attempt_at <= now,
+        ).order_by(SessionSummaryJob.created_at.asc()).with_for_update(skip_locked=True).limit(batch_size).all()
 
         for job in jobs:
             job.status = "running"
@@ -430,7 +430,7 @@ def _claim_semantic_context_jobs(batch_size: int) -> List[str]:
 def _execute_semantic_context_job(job_id: str) -> None:
     db = SessionLocal()
     try:
-        job = db.query(MemoryJob).filter(MemoryJob.id == _as_uuid(job_id)).first()
+        job = db.query(SessionSummaryJob).filter(SessionSummaryJob.id == _as_uuid(job_id)).first()
         if not job or job.status != "running" or job.operation_type != SEMANTIC_JOB_TYPE:
             return
 
@@ -456,7 +456,7 @@ def _execute_semantic_context_job(job_id: str) -> None:
 
     except Exception as exc:
         db.rollback()
-        job = db.query(MemoryJob).filter(MemoryJob.id == _as_uuid(job_id)).first()
+        job = db.query(SessionSummaryJob).filter(SessionSummaryJob.id == _as_uuid(job_id)).first()
         if job:
             attempt_index = max(0, job.attempts - 1)
             if attempt_index >= len(RETRY_DELAYS_SECONDS):
