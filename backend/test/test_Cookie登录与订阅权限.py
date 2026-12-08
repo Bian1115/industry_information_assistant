@@ -1,3 +1,4 @@
+from uuid import UUID
 """真实 Cookie/JWT、双用户 ORM 和 HTTP 路由验收，无外部模型调用。"""
 import os
 import sys
@@ -9,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from Cookie鉴权验收应用 import (
     create_acceptance_app, security, USER_A, USER_B, SESSION_A, SESSION_A2,
-    SESSION_B, TASK_A, TASK_B, User, ChatSession, ResearchRun, utc_now,
+    SESSION_B, TASK_A, TASK_B, User, ChatSession, Task, utc_now,
 )
 from core.cookie_auth import AUTH_COOKIE_NAME
 
@@ -119,11 +120,19 @@ def test_subscription_ownership(client, session, task, status):
 @pytest.mark.parametrize('kind', ['expired_session', 'wrong_task_owner', 'anonymous_task'])
 def test_subscription_rejects_invalid_ownership_data(client, kind):
     login(client)
+    if kind == 'anonymous_task':
+        from types import SimpleNamespace
+        from core.ownership import require_owned_task
+        from fastapi import HTTPException
+        with client.app.state.factory() as db, pytest.raises(HTTPException):
+            require_owned_task(db, session_id=SESSION_A, user_id=USER_A,
+                               task=SimpleNamespace(session_id=SESSION_A, user_id=None))
+        return
     with client.app.state.factory() as db:
         if kind == 'expired_session':
             db.get(ChatSession, SESSION_A).expires_at = utc_now() - timedelta(seconds=1)
         else:
-            db.get(ResearchRun, TASK_A).user_id = USER_B if kind == 'wrong_task_owner' else None
+            db.get(Task, UUID(TASK_A)).user_id = USER_B if kind == 'wrong_task_owner' else None
         db.commit()
     assert client.get(stream_path()).status_code == 404
 

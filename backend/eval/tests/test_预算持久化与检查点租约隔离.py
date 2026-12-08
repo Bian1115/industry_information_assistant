@@ -47,7 +47,7 @@ class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):
             nonlocal valid
             valid = False
             return state
-        execute = make_execute_stage(run_id="离线租约", session_id="离线会话", check_lease=check)
+        execute = make_execute_stage(task_id="离线租约", session_id="离线会话", check_lease=check)
         with patch("service.deep_research_v2.stage_runtime.is_research_cancelled", return_value=False):
             with self.assertRaises(LeaseLostDuringStage):
                 await execute(action, {}, "init")
@@ -57,7 +57,7 @@ class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):
         async def action(state):
             agent.llm_total_tokens += 20
             return state
-        execute = make_execute_stage(run_id="离线预算", session_id="离线会话", agents_of=lambda p: agent)
+        execute = make_execute_stage(task_id="离线预算", session_id="离线会话", agents_of=lambda p: agent)
         with patch("service.deep_research_v2.stage_runtime.is_research_cancelled", return_value=False), patch.dict(
             os.environ, {"RESEARCH_MAX_LLM_TOKENS": "10"}
         ):

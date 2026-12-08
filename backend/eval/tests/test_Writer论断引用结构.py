@@ -101,7 +101,7 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(event["content"]["claims"])
         saved = json.loads(json.dumps(pack_state(state), ensure_ascii=False))
         self.assertEqual(saved["research"]["claims"], state["claims"])
-        complete = build_complete_event(state, run_id="run", checkpoint_id="checkpoint")
+        complete = build_complete_event(state, task_id="run", checkpoint_id="checkpoint")
         self.assertEqual(complete["claims"], state["claims"])
         self.assertEqual(complete["citation_verification"]["status"], "not_executed")
 
@@ -145,7 +145,7 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from router.research_router import get_run_state
         state = make_state()
         state["claims"] = [{**claim(), "section_id": "sec_1"}]
-        service = SimpleNamespace(read_state=AsyncMock(return_value={"research": state}))
+        service = SimpleNamespace(read_state=AsyncMock(return_value={"research": state, "exists": True}))
         ident = UUID("00000000-0000-0000-0000-000000000001")
         with patch("router.research_router._owned_run"), patch(
             "router.research_router.get_research_service", return_value=service,

@@ -31,52 +31,42 @@ def requires_commit(event: dict) -> bool:
 
 def event_intent(event: dict) -> dict:
     # ID 随产物保存。aput 重试或后续快照再次包含此意图时沿用同一 ID。
-    return {"event_id": str(uuid4()), "event": deepcopy(event)}
+    return {"intent_id": str(uuid4()), "event": deepcopy(event)}
 
 
 def envelope_from_row(row) -> ResearchEventEnvelope:
-    occurred = row["occurred_at"]
+    from core.time_utils import as_utc
     return ResearchEventEnvelope(
-        event_id=str(row["event_id"]), type=row["event_type"],
-        session_id=row["session_id"], run_id=row["run_id"],
-        turn_id=str(row["turn_id"]) if row["turn_id"] else None,
-        seq=row["seq"], timestamp=occurred.replace(tzinfo=timezone.utc).isoformat(),
-        data=row["payload"],
+        task_id=str(row["task_id"]), intent_id=str(row["intent_id"]), seq=row["seq"],
+        event_type=row["event_type"], item_id=row["item_id"], parent_item_id=row["parent_item_id"],
+        item_type=row["item_type"], attempt=row["attempt"], payload=row["payload"],
+        created_at=as_utc(row["created_at"]).isoformat(),
     )
 
 
 async def append_events(cur, lease, intents, reference, *, turn_id=None) -> int:
-    """调用方已持有 run 行锁；本函数不打开连接、不提交事务。"""
+    """saver 已锁 tasks；计数和事件随检查点一起提交或回滚。"""
+    from service.research_events import same_event
     inserted = 0
     for intent in intents:
-        event = make_research_event(
-            intent["event"], session_id=lease.session_id, run_id=lease.run_id,
-            turn_id=turn_id, seq=1, event_id=intent["event_id"],
-        )
-        await cur.execute("SELECT * FROM agent_events WHERE event_id=%s", (event.event_id,))
+        event = make_research_event(intent["event"], task_id=lease.task_id,
+                                    seq=1, intent_id=intent["intent_id"])
+        await cur.execute("SELECT * FROM task_events WHERE task_id=%s AND intent_id=%s",
+                          (lease.task_id, event.intent_id))
         existing = await cur.fetchone()
         if existing:
-            payload = dict(existing["payload"])
-            payload.pop("persistence", None)
-            if (existing["run_id"] != lease.run_id or existing["session_id"] != lease.session_id
-                    or existing["event_type"] != event.type or payload != event.data):
-                raise ResearchEventPersistenceError("完成事件 ID 与已保存内容冲突，拒绝提交产物")
+            if not same_event(envelope_from_row(existing), event):
+                raise ResearchEventPersistenceError("完成意图与已保存内容冲突")
             continue
-        await cur.execute(
-            "UPDATE research_runs SET next_event_seq=next_event_seq+1, "
-            "updated_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE run_id=%s RETURNING next_event_seq",
-            (lease.run_id,),
-        )
+        await cur.execute("UPDATE tasks SET next_event_seq=next_event_seq+1, "
+                          "updated_at=clock_timestamp() WHERE id=%s RETURNING next_event_seq", (lease.task_id,))
         event.seq = (await cur.fetchone())["next_event_seq"]
-        payload = {**event.data, "persistence": reference}
-        occurred = datetime.fromisoformat(event.timestamp.replace("Z", "+00:00"))
-        if occurred.tzinfo is not None:
-            occurred = occurred.astimezone(timezone.utc).replace(tzinfo=None)
         await cur.execute(
-            "INSERT INTO agent_events (event_id,session_id,run_id,turn_id,user_id,seq,event_type,"
-            "payload,occurred_at,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (event.event_id, lease.session_id, lease.run_id, turn_id, lease.user_id, event.seq,
-             event.type, Jsonb(payload), occurred, datetime.now(timezone.utc).replace(tzinfo=None)),
+            "INSERT INTO task_events (task_id,seq,intent_id,event_type,item_id,parent_item_id,item_type,attempt,payload) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (lease.task_id, event.seq, event.intent_id, event.event_type, event.item_id,
+             event.parent_item_id, event.item_type, event.attempt,
+             Jsonb({**event.payload, "persistence": reference})),
         )
         inserted += 1
     return inserted
@@ -87,9 +77,10 @@ async def read_committed(conn, lease, after_seq, *, limit=500):
     async with shared_connection(conn) as connection:
         async with connection.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT * FROM agent_events WHERE run_id=%s AND session_id=%s "
-                "AND user_id IS NOT DISTINCT FROM %s::uuid AND seq>%s ORDER BY seq LIMIT %s",
-                (lease.run_id, lease.session_id, lease.user_id, after_seq, limit),
+                "SELECT e.* FROM task_events e JOIN tasks t ON t.id=e.task_id "
+                "WHERE e.task_id=%s AND t.session_id=%s AND t.user_id=%s "
+                "AND e.seq>%s ORDER BY e.seq LIMIT %s",
+                (lease.task_id, lease.session_id, lease.user_id, after_seq, limit),
             )
             return [envelope_from_row(row) for row in await cur.fetchall()]
 

@@ -87,7 +87,7 @@ def checkpoint_section_catalogs(candidates: list[dict], session_id: str) -> dict
         with PostgresSaver.from_conn_string(make_conninfo(checkpoint_database_url(), connect_timeout=3)) as saver:
             for candidate in candidates:
                 try:
-                    config = {"configurable": {"thread_id": candidate["run_id"], "checkpoint_ns": ""}}
+                    config = {"configurable": {"thread_id": candidate["task_id"], "checkpoint_ns": ""}}
                     item = saver.get_tuple(config)
                     state = (item.checkpoint.get("channel_values") or {}).get("research") if item else None
                     if not state or state.get("session_id") != session_id or state.get("status") != "completed":
@@ -96,7 +96,7 @@ def checkpoint_section_catalogs(candidates: list[dict], session_id: str) -> dict
                         continue
                     result[candidate["artifact_ref"]] = outline_sections(state.get("outline") or [])
                 except Exception as exc:
-                    logger.warning("旧报告大纲读取不可用，run=%s，错误类型=%s", candidate["run_id"], type(exc).__name__)
+                    logger.warning("旧报告大纲读取不可用，run=%s，错误类型=%s", candidate["task_id"], type(exc).__name__)
     except Exception as exc:
         logger.warning("检查点目录读取不可用，错误类型=%s", type(exc).__name__)
     return result
@@ -225,18 +225,21 @@ def report_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def load_artifact_candidates(user_id: str, session_id: str, exclude_run_id: str) -> list[dict]:
+def load_artifact_candidates(user_id: str, session_id: str, exclude_task_id: str) -> list[dict]:
     """保留最早及最近成果，按时间排序；模型只看到有界索引。"""
     from core.database import SessionLocal
     from models.chat import ChatMessage, ChatSession
+    from models.task import Task
     from core.time_utils import utc_now
     with SessionLocal() as db:
         query = (db.query(ChatMessage).join(ChatSession, ChatSession.id == ChatMessage.session_id)
-                 .filter(ChatSession.user_id == uuid.UUID(user_id), ChatSession.id == uuid.UUID(session_id),
+               .join(Task, Task.id == ChatMessage.task_id)
+                 .filter(ChatSession.user_id == uuid.UUID(user_id), Task.user_id == uuid.UUID(user_id),
+                       Task.session_id == uuid.UUID(session_id), ChatSession.id == uuid.UUID(session_id),
                          ChatSession.expires_at > utc_now(),
-                         ChatMessage.role == "assistant", ChatMessage.execution_mode == "research",
-                         ChatMessage.research_status == "completed", ChatMessage.run_id.isnot(None),
-                         ChatMessage.run_id != exclude_run_id))
+                         ChatMessage.role == "assistant", Task.task_type == "research",
+                         Task.status == "completed", ChatMessage.task_id.isnot(None),
+                         ChatMessage.task_id != uuid.UUID(str(exclude_task_id))))
         recent = query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(24).all()
         first = query.order_by(ChatMessage.created_at, ChatMessage.id).limit(4).all()
         rows = sorted({str(r.id): r for r in first + recent}.values(), key=lambda r: (r.created_at, str(r.id)))
@@ -249,7 +252,7 @@ def load_artifact_candidates(user_id: str, session_id: str, exclude_run_id: str)
             meta = row.references_data or {}
             contract = meta.get("research_contract") or {}
             content = str(row.content or "")
-            result.append({"artifact_ref": "report:" + str(row.id), "run_id": row.run_id,
+            result.append({"artifact_ref": "report:" + str(row.id), "task_id": str(row.task_id),
                            "query": users.get(str(row.turn_id), contract.get("query", ""))[:700],
                            "excerpt": content[:240], "report_hash": report_hash(content),
                            "section_titles": re.findall(r"^##\s+(.+)$", content, re.M)[:12],
@@ -264,17 +267,20 @@ def load_artifact_candidates(user_id: str, session_id: str, exclude_run_id: str)
         return result
 
 
-def authorize_artifact(user_id: str, session_id: str, run_id: str, expected_hash: str) -> None:
-    """再次验证输入契约，不以模型生成的run_id作为授权。"""
+def authorize_artifact(user_id: str, session_id: str, task_id: str, expected_hash: str) -> None:
+    """再次验证输入契约，不以模型生成的task_id作为授权。"""
     from core.database import SessionLocal
     from models.chat import ChatMessage, ChatSession
+    from models.task import Task
     from core.time_utils import utc_now
     with SessionLocal() as db:
         row = (db.query(ChatMessage).join(ChatSession, ChatSession.id == ChatMessage.session_id)
-               .filter(ChatSession.user_id == uuid.UUID(user_id), ChatSession.id == uuid.UUID(session_id),
+               .join(Task, Task.id == ChatMessage.task_id)
+               .filter(ChatSession.user_id == uuid.UUID(user_id), Task.user_id == uuid.UUID(user_id),
+                       Task.session_id == uuid.UUID(session_id), ChatSession.id == uuid.UUID(session_id),
                        ChatSession.expires_at > utc_now(),
-                       ChatMessage.role == "assistant", ChatMessage.execution_mode == "research",
-                       ChatMessage.research_status == "completed", ChatMessage.run_id == run_id).one_or_none())
+                       ChatMessage.role == "assistant", Task.task_type == "research",
+                       Task.status == "completed", ChatMessage.task_id == uuid.UUID(str(task_id))).one_or_none())
         if row is None or report_hash(row.content) != expected_hash:
             raise PermissionError("目标成果不属于当前用户会话、未交付或版本已变化")
 

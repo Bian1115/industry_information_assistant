@@ -9,24 +9,21 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from core.database import SessionLocal
 from core.time_utils import as_utc, utc_now
-from models.chat import ChatMessage, ChatSession, SessionSummaryJob
+from models.chat import ChatMessage, ChatSession
 from service.session_summarization import SessionSummarizer, SessionSummaryConfig, summary_message
 from prompts.session_summary import PROMPT_VERSION as ROLLING_PROMPT_VERSION
 
 
 logger = logging.getLogger(__name__)
 
-SEMANTIC_JOB_TYPE = "semantic_context"
-ACTIVE_JOB_STATUSES = ("pending", "running", "retry")
 LEGACY_PROMPT_VERSION = "semantic-context-v1"
 
 SemanticCategory = Literal[
@@ -340,7 +337,6 @@ def prepare_semantic_context(
                         session.semantic_context_last_message_id = _as_uuid(last["id"])
                         session.semantic_context_model = state.model
                         session.semantic_context_status = "ready"
-                        session.semantic_context_last_error = None
                         session.semantic_context_updated_at = utc_now()
                         db.flush()
                     db.commit()
@@ -373,120 +369,3 @@ def prepare_semantic_context(
         semantic_context_version=state.version, last_message_id=last_id,
         metrics=metrics, config_fingerprint=service.config.fingerprint,
     )
-
-
-def enqueue_semantic_context_if_due(db, user_id, session_id, *, force=False):
-    """滚动摘要改为模型调用前执行；不再创建回应后的异步摘要任务。"""
-    return None
-
-
-def execute_semantic_context_job(db: Session, job: SessionSummaryJob) -> ChatSession:
-    """旧 Outbox 任务安全退役，禁止覆盖新策略摘要或推进覆盖游标。"""
-    session = db.query(ChatSession).filter(
-        ChatSession.id == job.session_id, ChatSession.user_id == job.user_id,
-    ).first()
-    if not session:
-        raise RuntimeError("语义摘要任务的会话与用户不匹配")
-    logger.info("忽略旧会话摘要任务 %s；摘要现由模型调用前准备", job.id)
-    return session
-
-
-RETRY_DELAYS_SECONDS = (60, 300, 900, 3600, 21600)
-
-
-def _claim_semantic_context_jobs(batch_size: int) -> List[str]:
-    db = SessionLocal()
-    try:
-        now = utc_now()
-        stale_before = now - timedelta(minutes=10)
-        db.query(SessionSummaryJob).filter(
-            SessionSummaryJob.operation_type == SEMANTIC_JOB_TYPE,
-            SessionSummaryJob.status == "running",
-            SessionSummaryJob.locked_at < stale_before,
-        ).update({
-            SessionSummaryJob.status: "retry",
-            SessionSummaryJob.next_attempt_at: now,
-            SessionSummaryJob.locked_at: None,
-            SessionSummaryJob.last_error: "任务锁超时，已自动恢复",
-        }, synchronize_session=False)
-
-        jobs = db.query(SessionSummaryJob).filter(
-            SessionSummaryJob.operation_type == SEMANTIC_JOB_TYPE,
-            SessionSummaryJob.status.in_(("pending", "retry")),
-            SessionSummaryJob.next_attempt_at <= now,
-        ).order_by(SessionSummaryJob.created_at.asc()).with_for_update(skip_locked=True).limit(batch_size).all()
-
-        for job in jobs:
-            job.status = "running"
-            job.attempts += 1
-            job.locked_at = now
-        ids = [str(job.id) for job in jobs]
-        db.commit()
-        return ids
-    finally:
-        db.close()
-
-
-def _execute_semantic_context_job(job_id: str) -> None:
-    db = SessionLocal()
-    try:
-        job = db.query(SessionSummaryJob).filter(SessionSummaryJob.id == _as_uuid(job_id)).first()
-        if not job or job.status != "running" or job.operation_type != SEMANTIC_JOB_TYPE:
-            return
-
-        session = execute_semantic_context_job(db, job)
-        job.status = "succeeded"
-        job.locked_at = None
-        job.last_error = None
-        db.flush()
-        enqueue_semantic_context_if_due(
-            db,
-            str(job.user_id),
-            str(job.session_id),
-            force=bool(job.payload.get("force_followup")),
-        )
-        db.commit()
-        from service.session_memory_service import get_session_memory_service
-
-        get_session_memory_service().invalidate(
-            user_id=str(session.user_id),
-            session_id=str(session.id),
-        )
-        return
-
-    except Exception as exc:
-        db.rollback()
-        job = db.query(SessionSummaryJob).filter(SessionSummaryJob.id == _as_uuid(job_id)).first()
-        if job:
-            attempt_index = max(0, job.attempts - 1)
-            if attempt_index >= len(RETRY_DELAYS_SECONDS):
-                job.status = "dead"
-            else:
-                job.status = "retry"
-                job.next_attempt_at = utc_now() + timedelta(
-                    seconds=RETRY_DELAYS_SECONDS[attempt_index]
-                )
-            job.locked_at = None
-            job.last_error = str(exc)[:4000]
-            if job.operation_type == "semantic_context" and job.session_id:
-                session = db.query(ChatSession).filter(
-                    ChatSession.id == job.session_id,
-                    ChatSession.user_id == job.user_id,
-                ).first()
-                if session:
-                    session.semantic_context_status = (
-                        "failed" if job.status == "dead" else "retry"
-                    )
-                    session.semantic_context_last_error = str(exc)[:4000]
-            db.commit()
-        logger.exception("会话摘要任务 %s 执行失败", job_id)
-    finally:
-        db.close()
-
-
-def process_semantic_context_jobs(batch_size: int = 10) -> int:
-    """调度器只领取会话摘要任务；不执行其他类型的任务。"""
-    job_ids = _claim_semantic_context_jobs(batch_size)
-    for job_id in job_ids:
-        _execute_semantic_context_job(job_id)
-    return len(job_ids)

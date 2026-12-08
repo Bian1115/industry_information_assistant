@@ -29,7 +29,7 @@ from .checkpoint_events import EVENTS_CHANNEL, event_intent, requires_commit
 # 这是异常循环的兜底，不代替 Critic 管理的业务返工次数。
 RECURSION_LIMIT = 20
 RUNTIME_ONLY_KEYS = frozenset({
-    "_run_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event",
+    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event",
 })
 PHASE_AGENTS = {
     "init": "architect", "planning": "architect",
@@ -114,7 +114,7 @@ def make_node(
     phase: str,
     node_name: str,
     *,
-    run_id: str,
+    task_id: str,
     user_id: Optional[str],
     session_id: str,
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
@@ -144,7 +144,7 @@ def make_node(
         attempts = work.setdefault("node_attempts", {})
         attempts[node_name] = int(attempts.get(node_name, 0) or 0) + 1
         work.update({
-            "_run_id": run_id, "_user_id": user_id, "_session_id": session_id,
+            "_task_id": task_id, "_user_id": user_id, "_session_id": session_id,
             "_node": node_name, "_attempt": attempts[node_name],
             "_emit_event": emit,
         })
@@ -159,7 +159,7 @@ def make_node(
                 "progress": progress_counts(state),
             })
             scope = HistoryScope(
-                store=history_store, run_id=run_id, session_id=session_id,
+                store=history_store, task_id=task_id, session_id=session_id,
                 user_id=user_id, node=node_name,
                 contract=state.get("research_contract") or {},
                 fencing_token=history_fencing_token,
@@ -261,7 +261,7 @@ def build_graph(
     agents: Dict[str, Any],
     checkpointer: Any,
     *,
-    run_id: str,
+    task_id: str,
     user_id: Optional[str],
     session_id: str,
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
@@ -282,7 +282,7 @@ def build_graph(
 
     def wrap(action, phase, name):
         return make_node(
-            action, phase, name, run_id=run_id, user_id=user_id,
+            action, phase, name, task_id=task_id, user_id=user_id,
             session_id=session_id, execute_stage=execute_stage,
             history_store=history_store,
             history_fencing_token=history_fencing_token,
@@ -325,6 +325,6 @@ def build_graph(
     return builder.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
 
 
-def graph_config(run_id: str) -> Dict[str, Any]:
+def graph_config(task_id: str) -> Dict[str, Any]:
     """同一次运行复用 thread_id；与业务返工次数独立的执行步数上限。"""
-    return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
+    return {"configurable": {"thread_id": str(task_id)}, "recursion_limit": RECURSION_LIMIT}

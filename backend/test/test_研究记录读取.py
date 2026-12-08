@@ -24,7 +24,7 @@ class ResearchResultTests(unittest.TestCase):
         self.app.dependency_overrides[routes.get_db] = lambda: self.db
         self.app.dependency_overrides[routes.get_current_user_required] = lambda: self.user
         self.client = TestClient(self.app)
-        self.run_id = uuid4()
+        self.task_id = uuid4()
         self.state = {'exists': True, 'pending_nodes': ['scout'], 'saved_result_nodes': [], 'resumable': True,
             'graph_version': 'single-main-v1', 'status': 'running', 'research': {
             'query': '研究主题', 'raw_sources': [{'id': 's1', 'content': '来源正文'}],
@@ -34,18 +34,18 @@ class ResearchResultTests(unittest.TestCase):
 
     def fetch(self, status='failed', graph_version='single-main-v1'):
         service = SimpleNamespace(read_state=AsyncMock(return_value=copy.deepcopy(self.state)))
-        with patch.object(routes, '_owned_run', return_value=SimpleNamespace(status=status, graph_version=graph_version)), patch.object(routes, 'get_research_service', return_value=service):
-            return self.client.get(f'/research/runs/{self.run_id}/state')
+        with patch.object(routes, '_owned_run', return_value=SimpleNamespace(status=status, graph_version=graph_version, lease_until=None)), patch.object(routes, 'get_research_service', return_value=service):
+            return self.client.get(f'/research/runs/{self.task_id}/state')
 
     def test_failed_run_returns_saved_sources_and_authoritative_status(self):
         response = self.fetch()
         self.assertEqual(response.status_code, 200)
         state = response.json()['state']
-        self.assertEqual(state['run_status'], 'failed')
+        self.assertEqual(state['task_status'], 'failed')
         self.assertEqual(state['error'], '已记录的执行错误')
         self.assertEqual(state['draft']['raw_sources'][0]['content'], '来源正文')
         self.assertEqual(state['draft']['final_report'], '已保存报告')
-        self.assertTrue(state['resumable'])
+        self.assertFalse(state['resumable'])
         self.assertNotIn('research', state)
 
     def test_missing_checkpoint_is_readable_but_not_resumable(self):
@@ -57,12 +57,12 @@ class ResearchResultTests(unittest.TestCase):
 
     def test_unowned_run_never_reads_checkpoint(self):
         with patch.object(routes, '_owned_run', side_effect=HTTPException(404, '未找到本人的研究运行')), patch.object(routes, 'get_research_service') as service:
-            self.assertEqual(self.client.get(f'/research/runs/{self.run_id}/state').status_code, 404)
+            self.assertEqual(self.client.get(f'/research/runs/{self.task_id}/state').status_code, 404)
             service.assert_not_called()
 
     def test_missing_authentication_is_rejected(self):
         self.app.dependency_overrides.pop(routes.get_current_user_required)
-        self.assertIn(self.client.get(f'/research/runs/{self.run_id}/state').status_code, (401, 403))
+        self.assertIn(self.client.get(f'/research/runs/{self.task_id}/state').status_code, (401, 403))
 
 
 if __name__ == '__main__':

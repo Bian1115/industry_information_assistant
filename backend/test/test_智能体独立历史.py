@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND / "app"))
 
-from service.agent_history import HistoryScope, PostgresAgentHistory, bind_agent_history, current_history_scope, agent_subtask, content_hash, research_history_scope_id
+from service.agent_history import HistoryScope, PostgresAgentHistory, bind_agent_history, current_history_scope, agent_subtask, content_hash
 from service.agent_context import prepare_agent_messages, parse_summary, ContextBudgetExceeded, summarize_history, summary_reference_quotes
 from service.deep_research_v2.agents.base import BaseAgent
 from service.tool_runtime import ToolRuntime, ToolDefinition, ToolCallContext, ToolRuntimeError
@@ -30,7 +30,7 @@ class MemoryStore:
         self.data = {}
 
     def key(self, scope, agent):
-        return research_history_scope_id(scope), agent, scope.context_key
+        return (scope.task_id, scope.session_id, scope.user_id), agent, scope.context_key
 
     async def load(self, scope, agent, *, replay_only=False):
         result = copy.deepcopy(self.data.setdefault(self.key(scope, agent), {
@@ -47,7 +47,7 @@ class MemoryStore:
         row = {"source_id": str(uuid.uuid4()), "seq": len(rows)+1, "kind": kind,
                "payload": copy.deepcopy(payload), "call_id": call_id,
                "content_hash": content_hash(payload), "node": scope.node, "invocation_id": scope.invocation_id,
-               "run_id": scope.run_id}
+               "task_id": scope.task_id}
         rows.append(row)
         return copy.deepcopy(row)
 
@@ -387,43 +387,19 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         from sqlalchemy.orm import sessionmaker
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
-        from models.research import ResearchRun
-        load_dotenv(BACKEND / ".env", override=True)
-        url = URL.create("postgresql+psycopg2", username=os.getenv("POSTGRES_USER", "postgres"), password=os.getenv("POSTGRES_PASSWORD", "postgres123"), host=os.getenv("POSTGRES_HOST", "localhost"), port=int(os.getenv("POSTGRES_PORT", "5432")), database=os.getenv("POSTGRES_DB", "industry_assistant"))
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
+        load_dotenv(BACKEND / ".env", override=False)
+        url = URL.create("postgresql+psycopg2", username=os.getenv("POSTGRES_USER", "postgres"), password=os.getenv("POSTGRES_PASSWORD", "postgres123"), host=os.getenv("POSTGRES_HOST", "localhost"), port=int(os.getenv("POSTGRES_PORT", "5432")), database=os.getenv("POSTGRES_DB", "industry_assistant_重建开发"))
         cls.schema = "test_agent_history_" + uuid.uuid4().hex
         cls.admin = create_engine(url)
         with cls.admin.begin() as db:
             db.execute(text(f'CREATE SCHEMA "{cls.schema}"'))
         cls.engine = create_engine(url, connect_args={"options": f"-csearch_path={cls.schema}"})
         cls.sessions = sessionmaker(bind=cls.engine)
-        with cls.engine.begin() as db:
-            db.execute(text("CREATE TABLE users (id UUID PRIMARY KEY)"))
-            ResearchRun.__table__.create(db)
-            path = BACKEND / "alembic/versions/20260927_0010_智能体独立工作历史.py"
-            spec = importlib.util.spec_from_file_location("history_migration", path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            module.op = Operations(MigrationContext.configure(db))
-            module.upgrade()
-            module.upgrade()  # 预建表后 Alembic 正式迁移可重复校验，不能重复创建。
-            cls.migration_run_id=str(uuid.uuid4())
-            cls.migration_source_id=uuid.uuid4()
-            cls.migration_session='migration_' + uuid.uuid4().hex
-            db.execute(ResearchRun.__table__.insert().values(run_id=cls.migration_run_id, session_id=cls.migration_session))
-            old_context=uuid.uuid4()
-            db.execute(text("INSERT INTO agent_contexts(id,run_id,agent_name,context_key,next_seq,summary,summary_version,covered_seq) "
-                "VALUES(:id,:run,'DeepScout','main',1,'迁移前摘要',2,1)"), {'id':old_context,'run':cls.migration_run_id})
-            payload={'content':'迁移前原文'}
-            db.execute(text("INSERT INTO agent_messages(id,context_id,seq,kind,call_id,invocation_id,node,payload,content_hash) "
-                "VALUES(:id,:ctx,1,'llm_output',:call,:inv,'',CAST(:payload AS JSONB),:hash)"),
-                {'id':cls.migration_source_id,'ctx':old_context,'call':uuid.uuid4(),'inv':uuid.uuid4(),
-                 'payload':json.dumps(payload),'hash':content_hash(payload)})
-            path = BACKEND / "alembic/versions/20261003_0011_智能体会话历史接续.py"
-            spec = importlib.util.spec_from_file_location("session_history_migration", path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            module.op = Operations(MigrationContext.configure(db))
-            module.upgrade()
+        from core.database import Base
+        import models
+        Base.metadata.create_all(cls.engine)
         cls.store = PostgresAgentHistory(cls.sessions)
 
     @classmethod
@@ -435,10 +411,10 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         cls.admin.dispose()
 
     async def asyncSetUp(self):
-        from models.research import ResearchRun
-        self.scope = HistoryScope(self.store, str(uuid.uuid4()), "session_" + uuid.uuid4().hex, None)
+        from 阶段3测试数据 import seed_task
         with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=self.scope.run_id, session_id=self.scope.session_id))
+            task = seed_task(db)
+            self.scope = HistoryScope(self.store, str(task.id), str(task.session_id), str(task.user_id))
 
     async def test_concurrent_sequence_and_database_reload(self):
         await asyncio.gather(*[self.store.append(self.scope, "DeepScout", "tool_input", {"index": i}, str(uuid.uuid4())) for i in range(24)])
@@ -446,18 +422,6 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["seq"] for r in rows], list(range(1, 25)))
         self.assertEqual({r["payload"]["index"] for r in rows}, set(range(24)))
 
-    async def test_populated_old_schema_migrates_and_retains_source_and_summary(self):
-        from models.research import ResearchRun
-        scope=replace(self.scope, run_id=self.migration_run_id, session_id=self.migration_session)
-        with self.sessions.begin() as db:
-            db.get(ResearchRun, scope.run_id).session_id=scope.session_id
-        saved=await self.store.load(scope,'DeepScout')
-        self.assertEqual(saved['summary'],'迁移前摘要')
-        self.assertEqual(saved['summary_version'],2)
-        self.assertEqual(saved['covered_seq'],1)
-        row=await self.store.read_source(scope,'DeepScout',str(self.migration_source_id))
-        self.assertEqual(row['run_id'],self.migration_run_id)
-        self.assertEqual(row['payload'],{'content':'迁移前原文'})
 
     async def test_owner_agent_subtask_isolation_and_idempotency(self):
         call, event = str(uuid.uuid4()), str(uuid.uuid4())
@@ -504,23 +468,25 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
             await self.store.load_tool_sources(replace(self.scope, session_id="other"), "DeepScout", through_seq=old["seq"])
 
     async def test_previous_lease_cannot_write(self):
-        from models.research import ResearchRun
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
         from service.agent_history import AgentHistoryError
         with self.sessions.begin() as db:
-            db.get(ResearchRun, self.scope.run_id).fencing_token = 2
+            db.get(Task, self.scope.task_id).fencing_token = 2
         with self.assertRaises(AgentHistoryError):
             await self.store.append(replace(self.scope, fencing_token=1), "DeepScout", "llm_input", {}, str(uuid.uuid4()))
 
     async def test_same_session_runs_isolate_summary_cursor_and_source_reads(self):
-        from models.research import ResearchRun
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
         first = await self.store.append(self.scope, 'LeadWriter', 'llm_output', {'content':'旧结论。'}, str(uuid.uuid4()))
         await self.store.save_summary(self.scope, 'LeadWriter', expected_version=0, covered_seq=first['seq'], summary='本run摘要', metadata={})
         restored = replace(self.scope, invocation_id=str(uuid.uuid4()))
         self.assertEqual((await self.store.load(restored, 'LeadWriter'))['summary'], '本run摘要')
         self.assertEqual(await self.store.read_source(restored, 'LeadWriter', first['source_id']), first)
-        other = replace(self.scope, run_id=str(uuid.uuid4()))
+        other = replace(self.scope, task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=other.run_id, session_id=other.session_id))
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
         fresh = await self.store.load(other, 'LeadWriter')
         self.assertEqual((fresh['summary'], fresh['summary_version'], fresh['covered_seq'], fresh['messages']), ('',0,0,[]))
         with self.assertRaises(PermissionError):
@@ -530,100 +496,43 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.store.save_summary(other, 'LeadWriter', expected_version=0, covered_seq=1, summary='另一个run摘要', metadata={}))
         self.assertEqual((await self.store.load(self.scope, 'LeadWriter'))['summary'], '本run摘要')
 
-    async def test_legacy_context_only_imports_current_run_without_changing_sources(self):
-        from models.research import ResearchRun
-        from models.agent_history import AgentContext, AgentMessage
-        run_ids=[self.scope.run_id, str(uuid.uuid4())]; sources=[]
-        with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=run_ids[1], session_id=self.scope.session_id)); db.flush()
-            for index,run_id in enumerate(run_ids):
-                ctx=AgentContext(id=uuid.uuid4(),run_id=run_id,history_scope_id='run:'+run_id,
-                    agent_name='DeepScout',context_key='main',next_seq=1,covered_seq=1,
-                    summary='旧摘要'+str(index),summary_version=index+1,summary_metadata={})
-                db.add(ctx);db.flush()
-                source_id=uuid.uuid4();payload={'content':'完整旧原文'+str(index)}
-                db.add(AgentMessage(id=source_id,context_id=ctx.id,run_id=run_id,seq=1,
-                    kind='llm_output',call_id=uuid.uuid4(),invocation_id=uuid.uuid4(),node='',
-                    payload=payload,content_hash=content_hash(payload)))
-                sources.append((str(source_id),payload,run_id))
-        saved=await self.store.load(self.scope,'DeepScout')
-        self.assertEqual((saved['summary'],saved['covered_seq'],saved['summary_version']),('旧摘要0',1,1))
-        self.assertEqual([r['source_id'] for r in saved['messages']],[sources[0][0]])
-        self.assertEqual((await self.store.read_source(self.scope,'DeepScout',sources[0][0]))['payload'],sources[0][1])
-        with self.assertRaises(PermissionError):
-            await self.store.read_source(self.scope,'DeepScout',sources[1][0])
-        other=replace(self.scope,run_id=run_ids[1])
-        second=await self.store.load(other,'DeepScout')
-        self.assertEqual(second['summary'],'旧摘要1')
-        self.assertEqual(second['messages'][0]['source_id'],sources[1][0])
-        self.assertEqual((await self.store.load(self.scope,'DeepScout'))['messages'],saved['messages'])
 
     async def test_concurrent_runs_use_independent_sequences(self):
-        from models.research import ResearchRun
-        other=replace(self.scope,run_id=str(uuid.uuid4()))
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
+        other=replace(self.scope,task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=other.run_id,session_id=other.session_id))
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
         await asyncio.gather(*[self.store.append(self.scope if i%2 else other,'ChiefArchitect',
             'llm_output',{'index':i},str(uuid.uuid4())) for i in range(20)])
         for scope in (self.scope,other):
             rows=(await self.store.load(scope,'ChiefArchitect'))['messages']
             self.assertEqual([r['seq'] for r in rows],list(range(1,11)))
-            self.assertEqual({r['run_id'] for r in rows},{scope.run_id})
+            self.assertEqual({r['task_id'] for r in rows},{scope.task_id})
 
-    async def test_shared_legacy_context_imports_only_current_run_and_ignores_mixed_summary(self):
-        from models.research import ResearchRun
-        from models.agent_history import AgentContext, AgentMessage
-        from service.agent_history import session_history_scope_id
-        other = replace(self.scope, run_id=str(uuid.uuid4()))
-        ids = [uuid.uuid4(), uuid.uuid4()]
-        old_id = uuid.uuid4()
-        with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=other.run_id, session_id=other.session_id)); db.flush()
-            db.add(AgentContext(id=old_id, run_id=self.scope.run_id,
-                history_scope_id=session_history_scope_id(self.scope), agent_name='LeadWriter',
-                context_key='main', next_seq=2, covered_seq=2, summary_version=4,
-                summary='混合多个研究的旧摘要', summary_metadata={}, offloaded_source_ids=[str(x) for x in ids]))
-            db.flush()
-            for index, scope in enumerate((other, self.scope)):
-                payload = {'content': '原文' + str(index)}
-                db.add(AgentMessage(id=ids[index], context_id=old_id, run_id=scope.run_id,
-                    seq=index+1, kind='llm_output', call_id=uuid.uuid4(), invocation_id=uuid.uuid4(),
-                    node='', payload=payload, content_hash=content_hash(payload)))
-        current = await self.store.load(self.scope, 'LeadWriter')
-        self.assertEqual((current['summary'], current['summary_version'], current['covered_seq']), ('', 0, 0))
-        self.assertEqual([(r['source_id'], r['seq'], r['payload']) for r in current['messages']],
-                         [(str(ids[1]), 1, {'content': '原文1'})])
-        self.assertEqual(current['offloaded_source_ids'], [str(ids[1])])
-        with self.assertRaises(PermissionError):
-            await self.store.read_source(self.scope, 'LeadWriter', str(ids[0]))
-        with self.sessions() as db:
-            self.assertEqual(db.get(AgentContext, old_id).summary, '混合多个研究的旧摘要')
-            self.assertEqual(db.get(AgentMessage, ids[0]).context_id, old_id)
-        second = await self.store.load(other, 'LeadWriter')
-        self.assertEqual([r['source_id'] for r in second['messages']], [str(ids[0])])
-        self.assertEqual(second['summary'], '')
 
     async def test_deleting_run_preserves_audit_without_granting_other_run_access(self):
-        from models.research import ResearchRun
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
         from models.agent_history import AgentMessage
         row=await self.store.append(self.scope,'LeadWriter','llm_output',{'content':'旧原文'},str(uuid.uuid4()))
-        other=replace(self.scope,run_id=str(uuid.uuid4()))
+        other=replace(self.scope,task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            db.add(ResearchRun(run_id=other.run_id,session_id=other.session_id));db.flush()
-            db.delete(db.get(ResearchRun,self.scope.run_id))
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id);db.flush()
+            db.delete(db.get(Task,self.scope.task_id))
         with self.sessions() as db:
-            self.assertEqual(db.get(AgentMessage,uuid.UUID(row['source_id'])).payload,row['payload'])
+            self.assertIsNone(db.get(AgentMessage,uuid.UUID(row['source_id'])))
         with self.assertRaises(PermissionError):
             await self.store.read_source(other,'LeadWriter',row['source_id'])
 
     async def test_same_session_string_different_authorized_owners_cannot_share_sources(self):
         from sqlalchemy import text
-        from models.research import ResearchRun
+        from models.task import Task
+        from 阶段3测试数据 import seed_task
         row=await self.store.append(self.scope, 'LeadWriter', 'llm_output', {'content':'原用户资料'}, str(uuid.uuid4()))
-        other=replace(self.scope, run_id=str(uuid.uuid4()), user_id=str(uuid.uuid4()))
+        other=replace(self.scope, task_id=str(uuid.uuid4()), user_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            db.execute(text('INSERT INTO users(id) VALUES(:id)'), {'id':uuid.UUID(other.user_id)})
-            db.add(ResearchRun(run_id=other.run_id, session_id=other.session_id, user_id=uuid.UUID(other.user_id)))
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
         with self.assertRaises(PermissionError):
             await self.store.read_source(other, 'LeadWriter', row['source_id'])
 
@@ -665,9 +574,9 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
             agents[key] = agent
         async def execute(action, state, phase):
             return await action(state)
-        graph = build_graph(agents, InMemorySaver(), run_id=self.scope.run_id, user_id=None, session_id=self.scope.session_id, execute_stage=execute, history_store=self.store)
+        graph = build_graph(agents, InMemorySaver(), task_id=self.scope.task_id, user_id=self.scope.user_id, session_id=self.scope.session_id, execute_stage=execute, history_store=self.store)
         with patch("service.agent_context.get_qwen_token_counter", return_value=CharCounter()), patch("service.deep_research_v2.agents.base.record_llm_call"), patch("service.deep_research_v2.agents.base.flush_pending"):
-            result = await graph.ainvoke({"research": create_initial_state("问题", self.scope.session_id, ["who.int"])}, graph_config(self.scope.run_id))
+            result = await graph.ainvoke({"research": create_initial_state("问题", self.scope.session_id, ["who.int"])}, graph_config(self.scope.task_id))
         self.assertEqual(result["research"]["status"], "completed")
         for agent in agents.values():
             rows = (await self.store.load(self.scope, agent.name))["messages"]

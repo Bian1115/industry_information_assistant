@@ -31,9 +31,9 @@ CONTENT = "研究原始正文。" * 2000 + "正文尾部标记"
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
-def make_state(run_id="run-1"):
+def make_state(task_id="00000000-0000-0000-0000-000000000001"):
     state = create_initial_state("测试研究", "session-test", ["example.gov.cn"])
-    state.update(_run_id=run_id, phase="researching", outline=[{
+    state.update(_task_id=task_id, phase="researching", outline=[{
         "id": "sec_1", "title": "测试章节", "description": "测试范围",
         "search_queries": ["测试检索"], "status": "pending",
     }])
@@ -182,7 +182,7 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cache_hit_exports_results_without_extra_http(self):
         scout = make_scout()
-        context = ToolCallContext(session_id="s", run_id="r")
+        context = ToolCallContext(session_id="s", task_id="r")
         cached = [{"url": URL, "summary": CONTENT}]
         scout.search_cache[scout._search_cache_key(WebSearchToolArgs(query="cached"))] = cached
         result = await scout._run_web_search_tool(WebSearchToolArgs(query="cached"), context)
@@ -208,7 +208,7 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
         )]
         result = await scout._run_web_read_tool(
             WebReadBatchToolArgs(items=[{"url": URL, "summary": CONTENT}]),
-            ToolCallContext(session_id="s", run_id="r"),
+            ToolCallContext(session_id="s", task_id="r"),
         )
         self.assertEqual(self.payload("WebReader.read_many"), result)
         self.assertEqual(result[0]["failure_category"], "http_403")
@@ -235,7 +235,7 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
         @tracing.trace_scout_process
         async def work(self, state):
             await asyncio.sleep(0)
-            tracing.record_generation({"agent_name": "nested", "success": True}, "system", "input", state["_run_id"])
+            tracing.record_generation({"agent_name": "nested", "success": True}, "system", "input", state["_task_id"])
             return state
         await asyncio.gather(work(None, make_state("run-a")), work(None, make_state("run-b")))
         roots = [s for s in self.spans() if s.name == "DeepScout.process"]

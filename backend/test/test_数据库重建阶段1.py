@@ -18,8 +18,9 @@ from sqlalchemy.orm import sessionmaker
 
 import app_main
 from core.time_utils import utc_now
-from models.chat import ChatMessage, ChatSession, MemoryJob
+from models.chat import ChatMessage, ChatSession
 from models.user import User
+from models.task import Task
 from service import semantic_context_service as summaries
 from service.chat_service import ChatService
 from service.session_summarization import SessionSummaryConfig
@@ -88,7 +89,7 @@ class SummaryWorkerTests(unittest.TestCase):
         def foreign_keys(connection, _):
             connection.execute('PRAGMA foreign_keys=ON')
         metadata = MetaData()
-        for model in (User, ChatSession, ChatMessage, MemoryJob):
+        for model in (User, ChatSession, Task, ChatMessage):
             table = model.__table__.to_metadata(metadata)
             for column in table.columns:
                 if isinstance(column.type, JSONB):
@@ -104,63 +105,6 @@ class SummaryWorkerTests(unittest.TestCase):
             db.add(User(id=self.user_id, username='阶段1验收', email='stage1@example.invalid', hashed_password='test'))
             db.flush()
             db.add(ChatSession(id=self.session_id, user_id=self.user_id))
-        patcher = patch.object(summaries, 'SessionLocal', self.factory)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def job(self, operation='semantic_context', **values):
-        job_id = uuid4()
-        with self.factory.begin() as db:
-            db.add(MemoryJob(id=job_id, user_id=self.user_id, session_id=self.session_id,
-                operation_type=operation, idempotency_key=str(job_id), **values))
-        return job_id
-
-    def test_claim_and_stale_recovery_only_touch_summary_jobs(self):
-        stale = utc_now() - timedelta(minutes=11)
-        other = self.job('add', status='running', locked_at=stale)
-        summary = self.job(status='running', locked_at=stale)
-        pending_other = self.job('delete')
-        self.assertEqual(summaries._claim_semantic_context_jobs(10), [str(summary)])
-        with self.factory() as db:
-            self.assertEqual(db.get(MemoryJob, other).status, 'running')
-            self.assertEqual(db.get(MemoryJob, pending_other).status, 'pending')
-            self.assertEqual(db.get(MemoryJob, summary).attempts, 1)
-
-    def test_executor_ignores_other_job_types(self):
-        job_id = self.job('add', status='running')
-        with patch.object(summaries, 'execute_semantic_context_job') as execute:
-            summaries._execute_semantic_context_job(str(job_id))
-        execute.assert_not_called()
-        with self.factory() as db:
-            self.assertEqual(db.get(MemoryJob, job_id).status, 'running')
-
-    def test_retry_then_success_commits_and_invalidates_cache(self):
-        job_id = self.job()
-        summaries._claim_semantic_context_jobs(10)
-        with patch.object(summaries, 'execute_semantic_context_job', side_effect=RuntimeError('模拟摘要执行失败')):
-            summaries._execute_semantic_context_job(str(job_id))
-        with self.factory.begin() as db:
-            job = db.get(MemoryJob, job_id)
-            self.assertEqual(job.status, 'retry')
-            self.assertIsNone(job.locked_at)
-            self.assertIn('模拟摘要执行失败', job.last_error)
-            self.assertEqual(db.get(ChatSession, self.session_id).semantic_context_status, 'retry')
-            job.next_attempt_at = utc_now() - timedelta(seconds=1)
-        self.assertEqual(summaries._claim_semantic_context_jobs(10), [str(job_id)])
-        with patch('service.session_memory_service.get_session_memory_service') as cache:
-            summaries._execute_semantic_context_job(str(job_id))
-        with self.factory() as db:
-            self.assertEqual(db.get(MemoryJob, job_id).status, 'succeeded')
-            self.assertEqual(db.get(MemoryJob, job_id).attempts, 2)
-        cache.return_value.invalidate.assert_called_once_with(user_id=str(self.user_id), session_id=str(self.session_id))
-
-    def test_exhausted_retry_marks_summary_failed(self):
-        job_id = self.job(status='running', attempts=6)
-        with patch.object(summaries, 'execute_semantic_context_job', side_effect=RuntimeError('持续失败')):
-            summaries._execute_semantic_context_job(str(job_id))
-        with self.factory() as db:
-            self.assertEqual(db.get(MemoryJob, job_id).status, 'dead')
-            self.assertEqual(db.get(ChatSession, self.session_id).semantic_context_status, 'failed')
 
     def test_long_conversation_summary_survives_reopening_database(self):
         now = utc_now()

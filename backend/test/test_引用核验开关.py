@@ -195,7 +195,7 @@ class VerificationTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTest
             result = await verify_stage_citations(state, "report_claims")
         saved = json.loads(json.dumps(pack_state(state)))
         self.assertEqual(saved["research"]["citation_verification"], result)
-        event = build_complete_event(saved["research"], run_id="run", checkpoint_id="check")
+        event = build_complete_event(saved["research"], task_id="run", checkpoint_id="check")
         self.assertEqual(event["citation_verification"], result)
         self.assertFalse(event["citation_verification_config"]["scout_facts"])
 
@@ -227,7 +227,7 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
             with patch("router.research_router.get_research_service", return_value=service), \
                  patch("router.research_router.get_conversation_service", return_value=conversations), \
                  patch("router.research_router.get_research_context_service", return_value=SimpleNamespace(build=Mock(return_value={}))), \
-                 patch("router.research_router.acquire_research_run_lease", return_value=object()):
+                 patch("router.research_router.acquire_task_lease", return_value=SimpleNamespace(task_id="00000000-0000-0000-0000-000000000003")):
                 await stream_research(request, object(), SimpleNamespace(id="user"), object())
             kwargs = service.research.call_args.kwargs
             if supplied is None:

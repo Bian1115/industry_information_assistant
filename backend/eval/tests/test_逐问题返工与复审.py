@@ -229,7 +229,7 @@ class RealAgentGraphTests(unittest.IsolatedAsyncioTestCase):
         ])
         scout = make_scout()
         graph = build_graph(make_agents(writer=writer, critic=critic, scout=scout), InMemorySaver(),
-            run_id="补搜问题图" if search else "修订问题图", user_id="user", session_id="test-session",
+            task_id="补搜问题图" if search else "修订问题图", user_id="user", session_id="test-session",
             execute_stage=passthrough_stage)
         config = graph_config("补搜问题图" if search else "修订问题图")
         result = (await graph.ainvoke(pack_state(state), config))["research"]

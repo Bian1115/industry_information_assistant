@@ -16,7 +16,7 @@ from service.deep_research_v2 import graph as graph_module, service as service_m
 from service.deep_research_v2.agents.base import BaseAgent
 from service.deep_research_v2.delivery import build_complete_event, checkpoint_id_of
 from service.deep_research_v2.state import create_initial_state
-from service.research_events import ResearchRunLease
+from service.research_events import TaskLease
 from service import research_control
 
 
@@ -48,13 +48,13 @@ class GraphServiceIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([k for k in research if k.startswith("_")], [])
                 delivered.append(snapshot)
                 return kwargs["recorder"].record(build_complete_event(
-                    research, run_id=kwargs["run_id"], checkpoint_id=checkpoint_id_of(snapshot),
+                    research, task_id=kwargs["task_id"], checkpoint_id=checkpoint_id_of(snapshot),
                 ))
             return commit
         async def collect(resume):
             return [chunk async for chunk in service.research(
                 query="研究问题", session_id="session-integration", user_id="user-integration",
-                run_id="run-integration", resume=resume, persist_events=False,
+                task_id="run-integration", resume=resume, persist_events=False,
                 allowed_domains=["who.int"],
             )]
         with patch.object(service_module, "create_agents", return_value=agents), patch.object(
@@ -62,22 +62,22 @@ class GraphServiceIntegration(unittest.IsolatedAsyncioTestCase):
         ), patch("service.deep_research_v2.followup_context.latest_parent_run", return_value=None):
             first = await collect(False)
             failed = [json.loads(c[6:]) for c in first if c != "data: [DONE]\n\n"]
-            self.assertEqual(failed[-1]["type"], "error")
-            self.assertNotIn("research_complete", [e["type"] for e in failed])
+            self.assertEqual(failed[-1]["event_type"], "error")
+            self.assertNotIn("task_completed", [e["event_type"] for e in failed])
             state = await service.read_state("run-integration")
             self.assertEqual(state["pending_nodes"], ["write"])
             self.assertEqual(state["research"]["facts"], [])
             self.assertEqual(delivered, [])
             resumed = await collect(True)
         events = [json.loads(c[6:]) for c in resumed if c != "data: [DONE]\n\n"]
-        self.assertEqual(events[0]["type"], "research_resumed")
-        self.assertEqual([e["phase"] for e in events if e["type"] == "phase"], ["writing", "reviewing"])
-        self.assertEqual(events[-1]["type"], "research_complete")
-        self.assertEqual(events[-1]["quality_verdict"], "pass")
+        self.assertEqual(events[0]["event_type"], "research_resumed")
+        self.assertEqual([e["payload"]["phase"] for e in events if e["event_type"] == "phase"], ["writing", "reviewing"])
+        self.assertEqual(events[-1]["event_type"], "task_completed")
+        self.assertEqual(events[-1]["payload"]["quality_verdict"], "pass")
         self.assertEqual([e["seq"] for e in events], list(range(1, len(events) + 1)))
-        thought = next(e for e in failed if e["type"] == "thought")
-        self.assertEqual(thought["node"], "plan")
-        self.assertEqual(thought["content"]["content"], "实际 Agent 事件出口")
+        thought = next(e for e in failed if e["event_type"] == "thought")
+        self.assertEqual(thought["payload"]["node"], "plan")
+        self.assertEqual(thought["payload"]["content"]["content"], "实际 Agent 事件出口")
         self.assertEqual(len(delivered), 1)
         for name in ("architect", "scout", "data_analyst", "critic"):
             self.assertEqual(len(agents[name].calls), 1)
@@ -85,23 +85,25 @@ class GraphServiceIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed[-1], "data: [DONE]\n\n")
 
     async def test_agent_setup_failure_releases_lease_and_cancellation_token(self):
-        lease = ResearchRunLease(
-            run_id="run-setup-failure", session_id="session-setup-failure",
+        lease = TaskLease(
+            task_id="run-setup-failure", session_id="session-setup-failure",
             owner_id="owner", fencing_token=1,
             lease_until=datetime.utcnow() + timedelta(minutes=1),
         )
         service = DeepResearchV2Service(checkpointer=InMemorySaver())
         with patch.object(service_module, "create_agents", side_effect=RuntimeError("注入初始化失败")), patch.object(
-            service_module, "release_research_run_lease", return_value=True
+            service_module, "release_task_lease", return_value=True
         ) as release:
             chunks = [c async for c in service.research(
                 query="问题", session_id=lease.session_id, user_id="user",
-                run_id=lease.run_id, lease=lease, persist_events=False,
+                task_id=lease.task_id, lease=lease, persist_events=False,
                 allowed_domains=["who.int"],
             )]
-        self.assertEqual(json.loads(chunks[0][6:])["error_code"], "research_failed")
-        release.assert_called_once_with(lease, "failed")
-        self.assertNotIn(lease.run_id, research_control._tokens)
+        self.assertEqual(json.loads(chunks[0][6:])["payload"]["error_code"], "research_failed")
+        release.assert_called_once_with(
+            lease, "failed", error_code="research_failed", error_message="注入初始化失败",
+        )
+        self.assertNotIn(lease.task_id, research_control._tokens)
 
     async def test_main_graph_analyst_does_not_call_chart_generator(self):
         analyst = graph_module.create_agents(get_config())["data_analyst"]
@@ -137,4 +139,4 @@ class GraphContract(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "拒绝宣布完成"):
             graph_module.finish({"research": state})
         with self.assertRaisesRegex(ValueError, "检查点"):
-            graph_module.build_graph({}, None, run_id="run", user_id="user", session_id="session", execute_stage=None)
+            graph_module.build_graph({}, None, task_id="run", user_id="user", session_id="session", execute_stage=None)

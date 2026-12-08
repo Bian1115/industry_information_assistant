@@ -24,7 +24,7 @@ class SearchStageBudgetTests(unittest.IsolatedAsyncioTestCase):
              patch.object(stage_runtime, 'is_research_cancelled', return_value=False), \
              patch.dict(os.environ, {'RESEARCH_TOTAL_BUDGET_SECONDS': '2400', 'RESEARCH_MAX_LLM_TOKENS': '0'}):
             execute = stage_runtime.make_execute_stage(
-                run_id='搜索限时离线测试', session_id='搜索限时离线会话', agents_of=lambda _: agent)
+                task_id='搜索限时离线测试', session_id='搜索限时离线会话', agents_of=lambda _: agent)
             return await execute(action, work, 'researching')
 
     async def test_zero_stage_limit_allows_901_seconds_and_keeps_accounting(self):

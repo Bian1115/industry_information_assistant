@@ -2,7 +2,7 @@
 # 未经授权，禁止转售或仿制。
 
 from .user import User
-from .chat import ChatSession, ChatMessage, SessionSummaryJob
+from .chat import ChatSession, ChatMessage
 from .knowledge import KnowledgeBase, Document
 from .industry_data import IndustryStats, CompanyData, PolicyData
 from .task import Task, TaskEvent
@@ -16,7 +16,6 @@ __all__ = [
     "User",
     "ChatSession",
     "ChatMessage",
-    "SessionSummaryJob",
     "KnowledgeBase",
     "Document",
     "IndustryStats",

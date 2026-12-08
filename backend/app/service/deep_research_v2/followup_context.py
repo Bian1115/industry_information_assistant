@@ -30,11 +30,11 @@ class SessionInheritanceSettings(BaseModel):
             os.getenv("SESSION_RESEARCH_CONTEXT_TOKENS", "3000")))
 
 
-def planning_context(parent, parent_run_id, token_limit=3000):
+def planning_context(parent, parent_task_id, token_limit=3000):
     """有界成果索引；完整报告/正文留在业务快照，不当成新事实证据。"""
     from service.qwen_token_counter import get_qwen_token_counter
     counter = get_qwen_token_counter()
-    result = {"parent_run_id": parent_run_id, "report_hash": parent["report_hash"],
+    result = {"parent_task_id": parent_task_id, "report_hash": parent["report_hash"],
               "previous_query": str(parent.get("query") or "")[:1600],
               "previous_query_total_chars": len(str(parent.get("query") or "")),
               "note": "旧报告仅用于理解追问；章节正文为节选，不代表全部内容。事实须回到继承的原文证据。",
@@ -67,19 +67,22 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def latest_parent_run(user_id, session_id, current_run_id):
-    """只定位同一用户、同一会话的已交付研究；不接收模型给出的run_id。"""
+def latest_parent_run(user_id, session_id, current_task_id):
+    """只定位同一用户、同一会话的已交付研究；不接收模型给出的task_id。"""
     from core.database import SessionLocal
     from models.chat import ChatMessage, ChatSession
+    from models.task import Task
     with SessionLocal() as db:
         row = (db.query(ChatMessage).join(ChatSession, ChatSession.id == ChatMessage.session_id)
-               .filter(ChatSession.user_id == uuid.UUID(user_id),
+               .join(Task, Task.id == ChatMessage.task_id)
+               .filter(ChatSession.user_id == uuid.UUID(user_id), Task.user_id == uuid.UUID(user_id),
+                       Task.session_id == uuid.UUID(session_id),
                        ChatSession.id == uuid.UUID(session_id),
-                       ChatMessage.role == 'assistant', ChatMessage.execution_mode == 'research',
-                       ChatMessage.research_status == 'completed', ChatMessage.run_id.isnot(None),
-                       ChatMessage.run_id != current_run_id)
+                       ChatMessage.role == 'assistant', Task.task_type == 'research',
+                       Task.status == 'completed', ChatMessage.task_id.isnot(None),
+                       ChatMessage.task_id != uuid.UUID(str(current_task_id)))
                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).first())
-        return str(row.run_id) if row else None
+        return str(row.task_id) if row else None
 
 
 def parent_artifacts(snapshot, session_id):

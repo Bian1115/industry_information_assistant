@@ -194,7 +194,7 @@ class ScoutTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "本地轨迹.jsonl"
             with patch.dict(os.environ, {"EVAL_TRACE_LOCAL_FILE": str(path), "LANGFUSE_ENABLED": "false"}):
                 await scout.tool_runtime.execute(scout.tool_definitions["web_search"],
-                    {"query": "医学研究"}, ToolCallContext(run_id="run-test", session_id="session-test"))
+                    {"query": "医学研究"}, ToolCallContext(task_id="run-test", session_id="session-test"))
             content = path.read_text(encoding="utf-8")
         events = [json.loads(line) for line in content.splitlines()]
         names = {e["name"] for e in events}

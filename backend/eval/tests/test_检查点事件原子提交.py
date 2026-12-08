@@ -21,8 +21,9 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import StateGraph, START, END
 
-from models.research import ResearchRun, AgentEvent
-from service.research_events import ResearchRunLease, ResearchRunLeaseLost, ResearchEventRecorder
+from models.task import Task, TaskEvent
+from models import User, ChatSession
+from service.research_events import TaskLease, TaskLeaseLost, ResearchEventRecorder
 from service.deep_research_v2 import checkpointer as module
 from service.deep_research_v2.checkpointer import LeaseFencedPostgresSaver, build_pool, checkpoint_database_url
 from service.deep_research_v2.checkpoint_events import event_intent, read_committed, committed_stream
@@ -46,19 +47,19 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         self.pool = build_pool(make_conninfo(checkpoint_database_url(), options="-c search_path=" + self.schema))
         await self.pool.open()
         await self.pool.wait()
-        self.run_id, self.uid, self.sid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
-        self.lease = ResearchRunLease(self.run_id, self.sid, "隔离执行器", 1,
-            datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=10), self.uid)
+        self.task_id, self.uid, self.sid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        self.lease = TaskLease(self.task_id, self.sid, "隔离执行器", 1,
+            datetime.now(timezone.utc) + timedelta(minutes=10), self.uid)
         async with self.pool.connection() as conn:
-            await conn.execute("CREATE TABLE users (id uuid PRIMARY KEY)")
-            for model in (ResearchRun, AgentEvent):
+            for model in (User, ChatSession, Task, TaskEvent):
                 await conn.execute(str(CreateTable(model.__table__).compile(dialect=postgresql.dialect())))
             await AsyncPostgresSaver(conn).setup()
-            await conn.execute("INSERT INTO users VALUES (%s)", (self.uid,))
+            await conn.execute("INSERT INTO users(id,username,email,hashed_password) VALUES(%s,%s,%s,'test')", (self.uid,self.uid,self.uid+'@example.invalid'))
+            await conn.execute("INSERT INTO chat_sessions(id,user_id,expires_at) VALUES(%s,%s,clock_timestamp()+interval '24 hours')", (self.sid,self.uid))
             await conn.execute(
-                "INSERT INTO research_runs (run_id,session_id,user_id,owner_id,fencing_token,lease_until,"
-                "next_event_seq,status,created_at,updated_at) VALUES(%s,%s,%s,%s,1,%s,0,'running',now(),now())",
-                (self.run_id, self.sid, self.uid, self.lease.owner_id, self.lease.lease_until))
+                "INSERT INTO tasks (id,session_id,user_id,turn_id,task_type,status,owner_id,fencing_token,lease_until) "
+                "VALUES(%s,%s,%s,%s,'research','running',%s,1,%s)",
+                (self.task_id,self.sid,self.uid,str(uuid.uuid4()),self.lease.owner_id,self.lease.lease_until))
         self.saver = LeaseFencedPostgresSaver(self.pool, lease=self.lease)
         self.notifications = []
         self.saver.on_events_committed = lambda: self.notifications.append(True)
@@ -92,7 +93,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         return cp
 
     async def save(self, cp, config=None):
-        return await self.saver.aput(config or {"configurable": {"thread_id": self.run_id, "checkpoint_ns": ""}},
+        return await self.saver.aput(config or {"configurable": {"thread_id": self.task_id, "checkpoint_ns": ""}},
             cp, {"source": "update", "step": 1, "parents": {}}, cp["channel_versions"])
 
     async def counts(self):
@@ -101,20 +102,20 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
                 "SELECT (SELECT count(*) FROM checkpoints) AS checkpoints, "
                 "(SELECT count(*) FROM checkpoint_blobs) AS blobs, "
                 "(SELECT count(*) FROM checkpoint_writes) AS writes, "
-                "(SELECT count(*) FROM agent_events) AS events, next_event_seq "
-                "FROM research_runs WHERE run_id=%s", (self.run_id,))).fetchone()
+                "(SELECT count(*) FROM task_events) AS events, next_event_seq "
+                "FROM tasks WHERE id=%s", (self.task_id,))).fetchone()
             return row
 
     async def reject_events(self):
         async with self.pool.connection() as conn:
             await conn.execute("CREATE FUNCTION 拒绝事件() RETURNS trigger LANGUAGE plpgsql AS $$ "
                                "BEGIN RAISE EXCEPTION '注入事件写入失败'; END; $$")
-            await conn.execute("CREATE TRIGGER 拒绝事件 BEFORE INSERT ON agent_events "
+            await conn.execute("CREATE TRIGGER 拒绝事件 BEFORE INSERT ON task_events "
                                "FOR EACH ROW EXECUTE FUNCTION 拒绝事件()")
 
     async def allow_events(self):
         async with self.pool.connection() as conn:
-            await conn.execute("DROP TRIGGER 拒绝事件 ON agent_events")
+            await conn.execute("DROP TRIGGER 拒绝事件 ON task_events")
 
     async def test_checkpoint_event_failure_rolls_back_snapshot_blobs_and_seq(self):
         intent = event_intent({"type": "node_completed", "node": "research"})
@@ -127,8 +128,8 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         await self.allow_events()
         await self.save(cp)
         events = await read_committed(self.pool, self.lease, 0)
-        self.assertEqual((events[0].event_id, events[0].seq), (intent["event_id"], 1))
-        self.assertEqual(events[0].data["persistence"]["checkpoint_id"], cp["id"])
+        self.assertEqual((events[0].intent_id, events[0].seq), (intent["intent_id"], 1))
+        self.assertEqual(events[0].payload["persistence"]["checkpoint_id"], cp["id"])
         self.assertEqual(len(self.notifications), 1)
 
     async def test_retry_and_later_snapshot_reuse_original_id_and_seq(self):
@@ -138,7 +139,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         await self.save(cp)
         await self.save(self.checkpoint([intent]), config)
         events = await read_committed(self.pool, self.lease, 0)
-        self.assertEqual([(e.event_id, e.seq) for e in events], [(intent["event_id"], 1)])
+        self.assertEqual([(e.intent_id, e.seq) for e in events], [(intent["intent_id"], 1)])
         self.assertEqual((await self.counts())["next_event_seq"], 1)
         self.assertEqual(len(self.notifications), 1)
 
@@ -156,8 +157,8 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         await self.saver.aput_writes(config, [("__return__", artifact)], "章节任务")
         events = await read_committed(self.pool, self.lease, 0)
         self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].data["persistence"]["kind"], "task_result")
-        self.assertEqual(events[0].data["persistence"]["task_id"], "章节任务")
+        self.assertEqual(events[0].payload["persistence"]["kind"], "task_result")
+        self.assertEqual(events[0].payload["persistence"]["task_id"], "章节任务")
         self.assertEqual((await self.saver.aget_tuple(config)).pending_writes[0][2], artifact)
 
     async def test_node_pending_writes_do_not_announce_checkpoint_completion(self):
@@ -167,7 +168,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await read_committed(self.pool, self.lease, 0), [])
         cp = self.checkpoint([intent])
         await self.save(cp, config)
-        self.assertEqual((await read_committed(self.pool, self.lease, 0))[0].data["persistence"]["checkpoint_id"], cp["id"])
+        self.assertEqual((await read_committed(self.pool, self.lease, 0))[0].payload["persistence"]["checkpoint_id"], cp["id"])
 
     async def test_changed_task_candidate_does_not_publish_events_for_unsaved_result(self):
         config = await self.save(self.checkpoint())
@@ -194,9 +195,9 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         async def expire(cur, lease, *, lock=True):
             await original(cur, lease, lock=lock)
             if not lock:
-                raise ResearchRunLeaseLost("注入提交前租约失效")
+                raise TaskLeaseLost("注入提交前租约失效")
 
-        with patch.object(module, "require_lease", expire), self.assertRaises(ResearchRunLeaseLost):
+        with patch.object(module, "require_lease", expire), self.assertRaises(TaskLeaseLost):
             await self.save(self.checkpoint([event_intent({"type": "node_completed"})]))
         self.assertEqual((await self.counts())["checkpoints"], 0)
         self.assertEqual((await self.counts())["events"], 0)
@@ -207,13 +208,13 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         intent = event_intent({"type": "node_completed", "node": "research"})
         await self.save(self.checkpoint([intent]))
         changed = {**intent, "event": {"type": "node_completed", "node": "write"}}
-        with self.assertRaisesRegex(Exception, "ID.*冲突"):
+        with self.assertRaisesRegex(Exception, "意图.*冲突"):
             await self.save(self.checkpoint([changed]))
         self.assertEqual((await self.counts())["checkpoints"], 1)
         self.assertEqual((await self.counts())["next_event_seq"], 1)
 
     def recorder(self):
-        return ResearchEventRecorder(session_id=self.sid, run_id=self.run_id,
+        return ResearchEventRecorder(session_id=self.sid, task_id=self.task_id,
             user_id=self.uid, lease=self.lease)
 
     async def test_commit_wakes_sse_without_waiting_for_more_progress(self):
@@ -250,45 +251,45 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
         builder = StateGraph(GraphState)
         for name, action, phase in [("research", scout, "researching"), ("analyze", analyze, "analyzing")]:
-            builder.add_node(name, make_node(action, phase, name, run_id=self.run_id,
+            builder.add_node(name, make_node(action, phase, name, task_id=self.task_id,
                 user_id=self.uid, session_id=self.sid, execute_stage=passthrough_stage))
         builder.add_edge(START, "research"); builder.add_edge("research", "analyze"); builder.add_edge("analyze", END)
         graph = builder.compile(checkpointer=self.saver)
 
         async def collect(value):
             with patch("core.database.SessionLocal", self.factory):
-                return [e async for e in committed_stream(graph.astream(value, graph_config(self.run_id),
+                return [e async for e in committed_stream(graph.astream(value, graph_config(self.task_id),
                     stream_mode="custom", durability="sync"), self.recorder(), self.saver, after_seq=0)]
 
         with self.assertRaisesRegex(RuntimeError, "后继节点"):
             await collect(pack_state({"node_attempts": {}}))
-        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.type == "node_completed"]
+        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "node_completed"]
         await collect(None)
         after = [e for e in await read_committed(self.pool, self.lease, 0)
-                 if e.type == "node_completed" and e.data["node"] == "research"]
+                 if e.event_type == "node_completed" and e.payload["node"] == "research"]
         self.assertEqual(calls, {"research": 1, "analyze": 2})
-        self.assertEqual([(e.event_id, e.seq) for e in before], [(e.event_id, e.seq) for e in after])
+        self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after])
 
     async def test_writer_restores_chapter_results_without_new_chapter_events(self):
         scenario = Scenario(fail_section="sec_3")
 
         async def collect(value):
-            graph = graph_for(self.saver, scenario.writer(), self.run_id)
+            graph = graph_for(self.saver, scenario.writer(), self.task_id)
             with patch("core.database.SessionLocal", self.factory):
-                return [e async for e in committed_stream(graph.astream(value, graph_config(self.run_id),
+                return [e async for e in committed_stream(graph.astream(value, graph_config(self.task_id),
                     stream_mode="custom", durability="sync"), self.recorder(), self.saver, after_seq=0)]
 
         with self.assertRaisesRegex(RuntimeError, "sec_3"):
             await collect(pack_state(initial_state()))
-        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.type == "section_content"]
+        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "section_content"]
         self.assertEqual(len(before), 2)
         await collect(None)
         all_events = []
         while batch := await read_committed(self.pool, self.lease, all_events[-1].seq if all_events else 0):
             all_events.extend(batch)
-        after = [e for e in all_events if e.type == "section_content"]
+        after = [e for e in all_events if e.event_type == "section_content"]
         self.assertEqual(len(after), 3)
-        self.assertEqual([(e.event_id, e.seq) for e in before], [(e.event_id, e.seq) for e in after[:2]])
+        self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after[:2]])
         self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 2, "synthesis": 1})
         self.assertEqual([e.seq for e in all_events], list(range(1, len(all_events) + 1)))
 

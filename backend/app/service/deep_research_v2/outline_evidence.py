@@ -51,7 +51,7 @@ def save_snapshot(state, source):
             f.write(data); f.flush(); os.fsync(f.fileno())
         originals.append({'sha256': sha, 'file': archived.name, 'kind': raw.get('kind')})
     source['original_archives'] = originals
-    payload = json.dumps({'owner':owner,'session_id':session,'run_id':state.get('_run_id'), 'source':source},ensure_ascii=False).encode()
+    payload = json.dumps({'owner':owner,'session_id':session,'task_id':state.get('_task_id'), 'source':source},ensure_ascii=False).encode()
     target = directory/(source['document_id']+'-'+hashlib.sha256(payload).hexdigest()+'.json')
     fd, name = tempfile.mkstemp(dir=directory)
     try:
@@ -237,7 +237,7 @@ async def extract_source(agent,state,source):
                 try:
                     parsed, extracted_at = await call_extraction_batch(agent,state,source,group,model,output)
                     rejected=merge_proposals(state,source,parsed['facts'],group,{'model':model,'prompt_version':PROMPT_VERSION,
-                        'run_id':state.get('_run_id'),'batch':number,'extracted_at':extracted_at})
+                        'task_id':state.get('_task_id'),'batch':number,'extracted_at':extracted_at})
                     if parsed['facts'] and len(rejected)==len(parsed['facts']): raise ValueError('本批所有证据均未通过位置或章节校验')
                     metric.update(status='completed',rejected=rejected,proposed=len(parsed['facts']))
                     break
@@ -302,8 +302,8 @@ async def remap_inherited_evidence(agent, state):
             audit.append(row)
             if row.get('decision') not in {'applicable','background'}:continue
             fact=deepcopy(byid[ident]);fact['related_sections']=links
-            fact['provenance']={**fact.get('provenance',{}),'inherited_from_run':state.get('parent_run_id'),
+            fact['provenance']={**fact.get('provenance',{}),'inherited_from_run':state.get('parent_task_id'),
                                 'remapped_outline_hash':digest(state['outline']),'reuse_decision':row['decision']}
             selected.append(fact)
     state['facts']=list({f['id']:f for f in selected}.values())
-    state['inherited_evidence_manifest']={'parent_run_id':state.get('parent_run_id'),'selections':audit,'outline_hash':digest(state['outline'])}
+    state['inherited_evidence_manifest']={'parent_task_id':state.get('parent_task_id'),'selections':audit,'outline_hash':digest(state['outline'])}

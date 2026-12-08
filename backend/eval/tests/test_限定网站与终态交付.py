@@ -285,7 +285,7 @@ class TerminalDeliveryPayload(unittest.TestCase):
                 "references": [{"url": "https://who.int/a", "source": "WHO"}],
                 "facts": [{"source_url": "https://who.int/a", "content": "内容"}],
             },
-            run_id="run-1",
+            task_id="run-1",
             checkpoint_id="cp-1",
         )
         self.assertEqual(payload["completion_reason"], "revision_limit")

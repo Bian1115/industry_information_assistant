@@ -18,13 +18,13 @@ sys.path.insert(0, str(BACKEND / "app"))
 import models
 from core.database import Base
 from core.checkpoint_schema import prepare_checkpoint_schema
-from models import Task, TaskEvent, ChatMessage, SessionSummaryJob
+from models import Task, TaskEvent, ChatMessage
 
 APP_TABLES = {
     "users", "chat_sessions", "chat_messages", "tasks", "task_events",
     "research_budgets", "research_budget_attempts", "research_budget_calls",
     "agent_contexts", "agent_messages", "agent_runs", "session_purges",
-    "session_summary_jobs", "knowledge_bases", "documents", "industry_news",
+    "knowledge_bases", "documents", "industry_news",
     "news_collection_tasks", "policy_data", "company_data", "industry_stats", "bidding_info",
 }
 LANGGRAPH_TABLES = {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations"}
@@ -41,13 +41,12 @@ def migration_module():
 def test_model_registry_and_removed_fields():
     configure_mappers()
     assert set(Base.metadata.tables) == APP_TABLES
-    assert len(APP_TABLES | LANGGRAPH_TABLES) == 25
+    assert len(APP_TABLES | LANGGRAPH_TABLES) == 24
     assert not hasattr(models, "ResearchRun")
     assert not hasattr(models, "AgentEvent")
     assert not hasattr(models, "MemoryJob")
     assert not {"execution_mode", "run_id", "research_status"} & set(ChatMessage.__table__.c.keys())
     assert not ChatMessage.__table__.c.turn_id.nullable
-    assert not {"provider", "memory_id"} & set(SessionSummaryJob.__table__.c.keys())
     assert "history_scope_id" not in models.AgentContext.__table__.c
     assert not {"session_id", "user_id", "query"} & set(models.AgentRun.__table__.c.keys())
     assert "last_projected_checkpoint_id" not in Task.__table__.c
@@ -79,7 +78,6 @@ def test_all_datetime_columns_and_status_checks():
     ("agent_messages", "task_id", "tasks.id", "CASCADE"),
     ("agent_messages", "context_id", "agent_contexts.id", "CASCADE"),
     ("agent_runs", "task_id", "tasks.id", "CASCADE"),
-    ("session_summary_jobs", "session_id", "chat_sessions.id", "CASCADE"),
 ])
 def test_declared_delete_actions(table, column, target, action):
     fk, = Base.metadata.tables[table].c[column].foreign_keys

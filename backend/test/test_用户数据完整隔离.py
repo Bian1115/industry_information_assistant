@@ -10,7 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from fastapi.responses import JSONResponse
@@ -27,7 +27,7 @@ from core.database import Base, get_db
 from core.time_utils import utc_now
 from models.chat import ChatMessage, ChatSession
 from models.knowledge import Document, KnowledgeBase
-from models.research import AgentEvent, ResearchRun
+from models.task import TaskEvent, Task
 from models.user import User
 from service.conversation_service import ConversationService
 from service.retrieval_service import kb_collection_name
@@ -71,17 +71,17 @@ class UserIsolationTests(unittest.TestCase):
         self.da = self.new_document(self.a, self.ka, '甲私有文档.pdf')
         self.dob = self.new_document(self.b, self.kb, '乙私有文档.pdf')
         self.db.add_all([
-            ChatMessage(session_id=self.sa.id, role='user', content='甲私有消息'),
-            ChatMessage(session_id=self.sb.id, role='user', content='乙私有消息'),
+            ChatMessage(session_id=self.sa.id, turn_id=uuid4(), role='user', content='甲私有消息'),
+            ChatMessage(session_id=self.sb.id, turn_id=uuid4(), role='user', content='乙私有消息'),
         ])
         self.run_a = str(uuid4())
         self.run_b = str(uuid4())
         self.db.add_all([
-            ResearchRun(run_id=self.run_a, session_id=str(self.sa.id), user_id=self.a.id, status='failed'),
-            ResearchRun(run_id=self.run_b, session_id=str(self.sb.id), user_id=self.b.id, status='failed'),
-            AgentEvent(run_id=self.run_a, session_id=str(self.sa.id), user_id=self.a.id, seq=1,
+            Task(id=UUID(self.run_a), session_id=self.sa.id, user_id=self.a.id, task_type='research', turn_id=uuid4(), status='failed'),
+            Task(id=UUID(self.run_b), session_id=self.sb.id, user_id=self.b.id, task_type='research', turn_id=uuid4(), status='failed'),
+            TaskEvent(task_id=UUID(self.run_a), intent_id=uuid4(), seq=1,
                        event_type='test_event', payload={'private': '甲私有事件'}),
-            AgentEvent(run_id=self.run_b, session_id=str(self.sb.id), user_id=self.b.id, seq=1,
+            TaskEvent(task_id=UUID(self.run_b), intent_id=uuid4(), seq=1,
                        event_type='test_event', payload={'private': '乙私有事件'}),
         ])
         self.db.commit()
@@ -324,8 +324,7 @@ class UserIsolationTests(unittest.TestCase):
             self.assertEqual(self.request('POST', f'/research/resume/{self.run_b}').status_code, 404)
             fake.read_state.assert_not_called()
         response = self.request('GET', f'/research/runs/{self.run_b}/events')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['events'], [])
+        self.assertEqual(response.status_code, 404)
         owner_events = self.request('GET', f'/research/runs/{self.run_a}/events')
         self.assertIn('甲私有事件', owner_events.text)
         self.assertNotIn('乙私有事件', owner_events.text)

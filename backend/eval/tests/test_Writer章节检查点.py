@@ -73,13 +73,13 @@ class Scenario:
         return writer
 
 
-def graph_for(saver, writer, run_id="章节恢复测试"):
-    return build_graph(make_agents(writer=writer), saver, run_id=run_id,
+def graph_for(saver, writer, task_id="章节恢复测试"):
+    return build_graph(make_agents(writer=writer), saver, task_id=task_id,
                        user_id="测试用户", session_id="测试会话", execute_stage=passthrough_stage)
 
 
-async def collect(graph, value, run_id="章节恢复测试"):
-    return [event async for event in graph.astream(value, graph_config(run_id),
+async def collect(graph, value, task_id="章节恢复测试"):
+    return [event async for event in graph.astream(value, graph_config(task_id),
                                                   stream_mode="custom", durability="sync")]
 
 

@@ -100,10 +100,10 @@ async def passthrough_stage(action, work, phase):
     return await action(work)
 
 
-def run_graph(agents, *, execute_stage=passthrough_stage, run_id="run-1", state=None):
+def run_graph(agents, *, execute_stage=passthrough_stage, task_id="run-1", state=None):
     graph = build_graph(
         agents, InMemorySaver(),
-        run_id=run_id, user_id="user-1", session_id="sess-1",
+        task_id=task_id, user_id="user-1", session_id="sess-1",
         execute_stage=execute_stage,
     )
     initial = state or create_initial_state("研究问题", "sess-1", ["who.int"])
@@ -111,10 +111,10 @@ def run_graph(agents, *, execute_stage=passthrough_stage, run_id="run-1", state=
     async def main():
         events = []
         async for event in graph.astream(
-            pack_state(initial), config=graph_config(run_id), stream_mode="custom"
+            pack_state(initial), config=graph_config(task_id), stream_mode="custom"
         ):
             events.append(event)
-        snapshot = await graph.aget_state(graph_config(run_id))
+        snapshot = await graph.aget_state(graph_config(task_id))
         return events, snapshot
 
     return asyncio.run(main())
@@ -218,7 +218,7 @@ class StageRuntimeProtection(unittest.TestCase):
 
         agent = FakeAgent("DeepScout")
         execute_stage = make_execute_stage(
-            run_id="run-unlimited", session_id="sess-1", agents_of=lambda phase: agent,
+            task_id="run-unlimited", session_id="sess-1", agents_of=lambda phase: agent,
         )
         work = {"runtime_budget": {"phases": {
             "DeepScout": {"runs": [{"llm_tokens": 2000000}]},
@@ -240,7 +240,7 @@ class StageRuntimeProtection(unittest.TestCase):
     def test_explicit_positive_token_limit_still_stops_execution(self):
         agent = FakeAgent("DeepScout")
         execute_stage = make_execute_stage(
-            run_id="run-token-limit", session_id="sess-1", agents_of=lambda phase: agent,
+            task_id="run-token-limit", session_id="sess-1", agents_of=lambda phase: agent,
         )
 
         async def action(state):
@@ -256,7 +256,7 @@ class StageRuntimeProtection(unittest.TestCase):
 
     def test_cancel_before_stage_stops_execution(self):
         request_cancel("run-protect", "sess-1")
-        execute_stage = make_execute_stage(run_id="run-protect", session_id="sess-1")
+        execute_stage = make_execute_stage(task_id="run-protect", session_id="sess-1")
 
         async def never_runs(work):
             raise AssertionError("已取消的研究不应执行节点")
@@ -270,7 +270,7 @@ class StageRuntimeProtection(unittest.TestCase):
         try:
             agent = FakeAgent("ChiefArchitect")
             execute_stage = make_execute_stage(
-                run_id="run-budget", session_id="sess-1",
+                task_id="run-budget", session_id="sess-1",
                 agents_of=lambda phase: agent,
             )
 
@@ -288,7 +288,7 @@ class StageRuntimeProtection(unittest.TestCase):
             return False
 
         execute_stage = make_execute_stage(
-            run_id="run-lease", session_id="sess-1", check_lease=lost,
+            task_id="run-lease", session_id="sess-1", check_lease=lost,
         )
 
         async def action(work):
@@ -302,7 +302,7 @@ class StageRuntimeProtection(unittest.TestCase):
     def test_budget_accumulates_across_nodes_for_resume(self):
         agent = FakeAgent("DeepScout")
         execute_stage = make_execute_stage(
-            run_id="run-acc", session_id="sess-1", agents_of=lambda phase: agent,
+            task_id="run-acc", session_id="sess-1", agents_of=lambda phase: agent,
         )
         work = {"phase": "researching", "runtime_budget": {
             "phases": {"DeepScout": {"runs": [{"llm_tokens": 120}]}},

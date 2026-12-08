@@ -180,11 +180,10 @@ def upgrade() -> None:
     sa.Column('semantic_context_last_message_id', sa.UUID(), nullable=True),
     sa.Column('semantic_context_model', sa.String(length=64), nullable=True),
     sa.Column('semantic_context_status', sa.String(length=20), server_default='empty', nullable=False),
-    sa.Column('semantic_context_last_error', sa.Text(), nullable=True),
     sa.Column('semantic_context_updated_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('clock_timestamp()'), nullable=True),
     sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('clock_timestamp()'), nullable=True),
-    sa.CheckConstraint("semantic_context_status IN ('empty', 'ready', 'retry', 'failed')", name='ck_chat_sessions_summary_status'),
+    sa.CheckConstraint("semantic_context_status IN ('empty', 'ready')", name='ck_chat_sessions_summary_status'),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -218,29 +217,6 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
-    op.create_table('session_summary_jobs',
-    sa.Column('id', sa.UUID(), nullable=False),
-    sa.Column('operation_type', sa.String(length=20), nullable=False),
-    sa.Column('user_id', sa.UUID(), nullable=False),
-    sa.Column('session_id', sa.UUID(), nullable=False),
-    sa.Column('payload', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('idempotency_key', sa.String(length=255), nullable=False),
-    sa.Column('status', sa.String(length=20), nullable=False),
-    sa.Column('attempts', sa.Integer(), server_default='0', nullable=False),
-    sa.Column('next_attempt_at', sa.DateTime(timezone=True), server_default=sa.text('clock_timestamp()'), nullable=False),
-    sa.Column('locked_at', sa.DateTime(timezone=True), nullable=True),
-    sa.Column('last_error', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('clock_timestamp()'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('clock_timestamp()'), nullable=False),
-    sa.CheckConstraint("operation_type = 'semantic_context'", name='ck_session_summary_jobs_operation'),
-    sa.CheckConstraint("status IN ('pending', 'running', 'retry', 'succeeded', 'dead')", name='ck_session_summary_jobs_status'),
-    sa.ForeignKeyConstraint(['session_id'], ['chat_sessions.id'], ondelete='CASCADE'),
-    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('idempotency_key', name='uq_session_summary_jobs_idempotency_key')
-    )
-    op.create_index('ix_session_summary_jobs_status_next_attempt', 'session_summary_jobs', ['status', 'next_attempt_at'], unique=False)
-    op.create_index('uq_session_summary_jobs_active_semantic_context_session', 'session_summary_jobs', ['session_id'], unique=True, postgresql_where=sa.text("operation_type = 'semantic_context' AND status IN ('pending', 'running', 'retry')"))
     op.create_table('tasks',
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('session_id', sa.UUID(), nullable=False),
@@ -349,6 +325,7 @@ def upgrade() -> None:
     op.create_table('task_events',
     sa.Column('task_id', sa.UUID(), nullable=False),
     sa.Column('seq', sa.Integer(), nullable=False),
+    sa.Column('intent_id', sa.UUID(), nullable=False),
     sa.Column('event_type', sa.String(length=64), nullable=False),
     sa.Column('item_id', sa.String(length=128), nullable=True),
     sa.Column('parent_item_id', sa.String(length=128), nullable=True),
@@ -359,6 +336,7 @@ def upgrade() -> None:
     sa.CheckConstraint('attempt >= 1', name='ck_task_events_attempt'),
     sa.CheckConstraint('seq >= 1', name='ck_task_events_seq'),
     sa.ForeignKeyConstraint(['task_id'], ['tasks.id'], ondelete='CASCADE'),
+    sa.UniqueConstraint('task_id', 'intent_id', name='uq_task_events_task_intent'),
     sa.PrimaryKeyConstraint('task_id', 'seq')
     )
     op.create_table('agent_messages',
@@ -429,7 +407,6 @@ def downgrade() -> None:
     op.drop_table('agent_runs')
     op.drop_table('agent_contexts')
     op.drop_table('tasks')
-    op.drop_table('session_summary_jobs')
     op.drop_table('documents')
     op.drop_table('knowledge_bases')
     op.drop_table('chat_sessions')

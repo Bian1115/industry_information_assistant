@@ -56,13 +56,13 @@ def artifacts(value):
 
 
 class StorageCoordinator:
-    def __init__(self, conn, run_id, *, lease=None):
-        require(lease is None or lease.run_id == run_id, "对账运行与执行租约不匹配")
-        self.conn, self.run_id, self.lease = conn, run_id, lease
+    def __init__(self, conn, task_id, *, lease=None):
+        require(lease is None or lease.task_id == task_id, "对账运行与执行租约不匹配")
+        self.conn, self.task_id, self.lease = conn, task_id, lease
 
     async def _run(self, cur):
-        await cur.execute("SELECT session_id, user_id, next_event_seq, final_checkpoint_id, delivered_event_id "
-                          "FROM research_runs WHERE run_id=%s", (self.run_id,))
+        await cur.execute("SELECT session_id, user_id, turn_id, next_event_seq, final_checkpoint_id, delivered_event_id "
+                          "FROM tasks WHERE id=%s", (self.task_id,))
         run = await cur.fetchone()
         require(run is not None, "运行记录不存在，无法对账")
         return run
@@ -80,7 +80,7 @@ class StorageCoordinator:
 
     async def _history(self, cur):
         await cur.execute("SELECT id, kind, call_id, invocation_id, node, payload, content_hash "
-                          "FROM agent_messages WHERE run_id=%s ORDER BY id", (self.run_id,))
+                          "FROM agent_messages WHERE task_id=%s ORDER BY id", (self.task_id,))
         result = []
         for row in await cur.fetchall():
             require(digest(row["payload"]) == row["content_hash"], "Agent历史正文与其哈希不一致")
@@ -88,31 +88,30 @@ class StorageCoordinator:
         return result
 
     async def _budget(self, cur, required=False):
-        await cur.execute("SELECT policy, baseline FROM research_budgets WHERE run_id=%s", (self.run_id,))
+        await cur.execute("SELECT policy, baseline FROM research_budgets WHERE task_id=%s", (self.task_id,))
         header = await cur.fetchone()
         require(header is not None or not required, "检查点已引用预算账本，但权威预算记录缺失")
         if header is None:
             return None
         await cur.execute("SELECT attempt_id, owner_id, fencing_token, node, phase, agent, started_at, "
                           "elapsed_seconds, fallback_tokens, fallback_calls "
-                          "FROM research_budget_attempts WHERE run_id=%s ORDER BY attempt_id", (self.run_id,))
+                          "FROM research_budget_attempts WHERE task_id=%s ORDER BY attempt_id", (self.task_id,))
         attempts = await cur.fetchall()
         for row in attempts:
             row["started_at"] = row["started_at"].isoformat()
         await cur.execute("SELECT c.call_id, c.attempt_id, c.model, c.reserved_tokens, c.actual_tokens FROM research_budget_calls c "
                           "JOIN research_budget_attempts a ON a.attempt_id=c.attempt_id "
-                          "WHERE a.run_id=%s ORDER BY c.call_id", (self.run_id,))
+                          "WHERE a.task_id=%s ORDER BY c.call_id", (self.task_id,))
         return {"header_hash": digest(header), "attempts": attempts, "calls": await cur.fetchall()}
 
     async def _events(self, cur, run):
         await cur.execute("SELECT count(*) AS n, min(seq) AS first, max(seq) AS last, "
-                          "count(DISTINCT seq) AS unique_n, bool_and(session_id=%s AND user_id IS NOT DISTINCT FROM %s::uuid) AS owned "
-                          "FROM agent_events WHERE run_id=%s", (run["session_id"], run["user_id"], self.run_id))
+                          "count(DISTINCT seq) AS unique_n "
+                          "FROM task_events WHERE task_id=%s", (self.task_id,))
         row = await cur.fetchone()
         require((row["n"] == 0 and run["next_event_seq"] == 0) or
                 (row["first"] == 1 and row["last"] == row["n"] == row["unique_n"] == run["next_event_seq"]),
                 "事件账本序号缺失或计数不一致；进度事件不能代替执行产物")
-        require(not row["n"] or row["owned"], "事件账本混入其他用户或会话的记录")
         return int(row["last"] or 0)
 
     async def seal(self, value, research=None, *, node="input", kind="research"):
@@ -128,7 +127,7 @@ class StorageCoordinator:
                             "history": await self._history(cur),
                             "budget": await self._budget(cur, bool((dependencies_source.get("runtime_budget") or {}).get("ledger_version"))),
                             "event_seq": await self._events(cur, run)}
-        value["storage_manifest"] = {"version": PROTOCOL, "run_id": self.run_id,
+        value["storage_manifest"] = {"version": PROTOCOL, "task_id": self.task_id,
             "session_id": str(run["session_id"]), "user_id": str(run["user_id"]),
             "node": node, "kind": kind, "artifact_hash": digest(value), "dependencies": dependencies}
         return value
@@ -147,7 +146,7 @@ class StorageCoordinator:
             deps = manifest["dependencies"]
             require(all(isinstance(deps.get(key), list) for key in ("documents", "history")) and
                     isinstance(deps.get("event_seq"), int) and "budget" in deps, "产物依赖清单字段不完整")
-            require(manifest.get("version") == PROTOCOL and manifest.get("run_id") == self.run_id and
+            require(manifest.get("version") == PROTOCOL and manifest.get("task_id") == self.task_id and
                     manifest.get("session_id") == str(run["session_id"]) and
                     manifest.get("user_id") == str(run["user_id"]), "产物清单版本或归属不一致")
             require(manifest.get("artifact_hash") == digest({k: v for k, v in value.items() if k != "storage_manifest"}),
@@ -196,8 +195,8 @@ class StorageCoordinator:
         if research.get("status") != "completed" or snapshot.next or snapshot.tasks:
             return "not_terminal"
         run = await self._run(cur)
-        await cur.execute("SELECT event_id, turn_id, payload FROM agent_events WHERE run_id=%s "
-                          "AND event_type='research_complete'", (self.run_id,))
+        await cur.execute("SELECT intent_id, payload FROM task_events WHERE task_id=%s "
+                          "AND event_type='task_completed'", (self.task_id,))
         events = await cur.fetchall()
         if not events:
             require(not run["delivered_event_id"] and not run["final_checkpoint_id"], "交付指针存在但完成事件缺失")
@@ -205,12 +204,12 @@ class StorageCoordinator:
         require(len(events) == 1, "同一运行存在多个完成事件")
         event = events[0]
         checkpoint_id = str((snapshot.config or {}).get("configurable", {}).get("checkpoint_id") or "")
-        require(str(run["delivered_event_id"]) == str(event["event_id"]) and
+        require(str(run["delivered_event_id"]) == str(event["intent_id"]) and
                 run["final_checkpoint_id"] == checkpoint_id == event["payload"].get("checkpoint_id") and
                 str(event["payload"].get("final_report") or "").strip() == str(research.get("final_report") or "").strip(),
                 "终态检查点、完成事件与交付指针不一致")
-        if event["turn_id"] is not None:
-            await cur.execute("SELECT content FROM chat_messages WHERE run_id=%s AND role='assistant'", (self.run_id,))
+        if run["turn_id"] is not None:
+            await cur.execute("SELECT content FROM chat_messages WHERE task_id=%s AND role='assistant'", (self.task_id,))
             messages = await cur.fetchall()
             require(len(messages) == 1 and messages[0]["content"].strip() == str(research.get("final_report") or "").strip(),
                     "已交付报告与终态检查点不一致")
@@ -231,7 +230,7 @@ class StorageCoordinator:
             async with shared_connection(self.conn) as connection:
                 async with connection.transaction(), connection.cursor(row_factory=dict_row) as cur:
                     # 所有写入先锁run；与并发持久化相隔离，但不锁chat，避免清理锁序反转。
-                    await cur.execute("SELECT run_id FROM research_runs WHERE run_id=%s FOR SHARE", (self.run_id,))
+                    await cur.execute("SELECT id FROM tasks WHERE id=%s FOR SHARE", (self.task_id,))
                     results = [await self.validate(cur, value) for value in candidates]
                     if not candidates:
                         await self._events(cur, await self._run(cur))

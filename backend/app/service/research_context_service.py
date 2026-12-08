@@ -220,7 +220,7 @@ class ResearchContextService:
             if candidate["artifact_ref"] in seen:
                 continue
             seen.add(candidate["artifact_ref"])
-            item = {k: v for k, v in candidate.items() if k not in {"run_id", "report_hash", "section_titles"}}
+            item = {k: v for k, v in candidate.items() if k not in {"task_id", "report_hash", "section_titles"}}
             tentative = json.dumps([*visible, item], ensure_ascii=False)
             if counter.count_text(tentative) > 3500:
                 continue

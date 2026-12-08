@@ -30,8 +30,7 @@ def runnable_policy(**overrides):
 
 class NamespacedStore(MemoryStore):
     def key(self, scope, agent):
-        from service.agent_history import research_history_scope_id
-        return research_history_scope_id(scope), agent, storage_context_key(scope)
+        return (scope.task_id, scope.session_id, scope.user_id), agent, storage_context_key(scope)
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -260,7 +259,7 @@ class SwitchRuntimeTests(unittest.IsolatedAsyncioTestCase):
         data["output_limits"]["DeepScout"] = 777
         p = ContextPolicy.model_validate(data)
         scope = replace(self.scope, context_policy=p.snapshot())
-        agent = make_agent(response='{"_history_read":{"source_id":"anything"}}')
+        agent = make_agent(response='{"_history_read":{"source_id":"00000000-0000-0000-0000-000000000001"}}')
         with bind_agent_history(scope), patch.dict(os.environ, {"LLM_MAX_OUTPUT_TOKENS_DEEPSCOUT": "9999"}), self.assertRaisesRegex(ValueError, "回读次数"):
             await agent.call_llm("s", "q")
         self.assertEqual(agent.client.chat.completions.create.call_args.kwargs["max_tokens"], 777)

@@ -37,15 +37,15 @@ def session_to_response(session: ChatSession, message_count: int = 0) -> Session
     )
 
 
-def message_to_response(message: ChatMessage) -> MessageResponse:
+def message_to_response(message: ChatMessage, task=None) -> MessageResponse:
     """将消息模型转换为响应"""
     return MessageResponse(
         id=str(message.id),
         session_id=str(message.session_id),
-        turn_id=str(message.turn_id) if message.turn_id else None,
-        execution_mode=message.execution_mode or "chat",
-        run_id=message.run_id,
-        research_status=message.research_status,
+        turn_id=str(message.turn_id),
+        task_id=str(message.task_id) if message.task_id else None,
+        task_type=task.task_type if task else None,
+        task_status=task.status if task else None,
         role=message.role,
         content=message.content,
         thinking=message.thinking,
@@ -53,6 +53,13 @@ def message_to_response(message: ChatMessage) -> MessageResponse:
         image_results=message.image_results,
         created_at=message.created_at,
     )
+
+
+def messages_to_response(db, messages):
+    from models.task import Task
+    ids = {m.task_id for m in messages if m.task_id}
+    tasks = {t.id: t for t in db.query(Task).filter(Task.id.in_(ids)).all()} if ids else {}
+    return [message_to_response(m, tasks.get(m.task_id)) for m in messages]
 
 
 @router.get("", response_model=List[SessionResponse])
@@ -143,7 +150,7 @@ async def get_session(
         created_at=session.created_at,
         updated_at=session.updated_at,
         message_count=len(messages),
-        messages=[message_to_response(m) for m in messages],
+        messages=messages_to_response(db, messages),
     )
 
 
@@ -262,4 +269,4 @@ async def get_messages(
         ChatMessage.session_id == session_uuid
     ).order_by(ChatMessage.created_at.asc()).offset(offset).limit(limit).all()
 
-    return [message_to_response(m) for m in messages]
+    return messages_to_response(db, messages)

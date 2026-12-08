@@ -34,7 +34,7 @@ def parent():
 
 def candidate(snap=None, ref="report:one", run="parent"):
     state = (snap or parent()).values["research"]
-    return {"artifact_ref": ref, "run_id": run, "query": state["query"], "report_hash": report_hash(state["final_report"]),
+    return {"artifact_ref": ref, "task_id": run, "query": state["query"], "report_hash": report_hash(state["final_report"]),
             "sections": [{"id": s["id"], "title": s["title"]} for s in state["outline"]]}
 
 
@@ -74,7 +74,7 @@ class DecisionTests(unittest.TestCase):
         old, recent = candidate(ref="old", run="old-run"), candidate(ref="latest", run="new-run")
         value = validate_decision(decision("回到最初报告", relation="return_to_previous", ref="old"),
                                   "回到最初报告", [old, recent])
-        self.assertEqual(value["selected_artifact"]["run_id"], "old-run")
+        self.assertEqual(value["selected_artifact"]["task_id"], "old-run")
 
     def test_ambiguous_reference_and_missing_report_require_clarification(self):
         for kwargs in ({"relation": "uncertain"}, {"ref": None}, {"unresolved_references": ["第二个"]}):
@@ -181,7 +181,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
             "service.qwen_token_counter.get_qwen_token_counter", return_value=CharCounter()
         ), patch.dict(os.environ, {"CONTEXT_ABLATION_CONFIG": "", "AGENT_COMPRESSION_CONFIG": ""}):
             output = await service()._graph_input(graph, {}, resume=False, query=value["operations"][0]["quote"],
-                session_id="session", user_id="user", run_id="child", allowed_domains=domains,
+                session_id="session", user_id="user", task_id="child", allowed_domains=domains,
                 research_context={"session_task": value, "conversation_context": [{"role": "user", "content": "旧主题"}]})
         return output["research"], graph, authorize
 
@@ -244,7 +244,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
             graph = SimpleNamespace(aget_state=AsyncMock())
             with self.assertRaises(PermissionError):
                 await service()._graph_input(graph, {}, resume=False, query="压缩到1500字", session_id="session",
-                    user_id="user", run_id="child", allowed_domains=None, research_context={"session_task": task()})
+                    user_id="user", task_id="child", allowed_domains=None, research_context={"session_task": task()})
             graph.aget_state.assert_not_awaited()
 
     async def test_resume_verifies_task_hash(self):
@@ -265,7 +265,7 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
             phases.append(phase)
             return await action(state)
         saver = InMemorySaver()
-        graph = build_graph(agents, saver, run_id="route-" + plan, user_id=None, session_id="session", execute_stage=execute)
+        graph = build_graph(agents, saver, task_id="route-" + plan, user_id=None, session_id="session", execute_stage=execute)
         state = create_initial_state("任务", "session", [])
         state["execution_plan"] = plan
         await graph.ainvoke(pack_state(state), graph_config("route-" + plan))
@@ -298,7 +298,7 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
             writes_report(state)
         agents = make_agents(writer=FakeAgent("LeadWriter", write))
         async def execute(action, state, phase): return await action(state)
-        graph = build_graph(agents, InMemorySaver(), run_id="edit-resume", user_id=None,
+        graph = build_graph(agents, InMemorySaver(), task_id="edit-resume", user_id=None,
                             session_id="session", execute_stage=execute)
         config = graph_config("edit-resume")
         state = create_initial_state("缩短", "session", []); state["execution_plan"] = "edit"
@@ -328,7 +328,7 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
                     "router.research_router.get_research_service", return_value=runtime), patch(
                     "router.research_router.get_conversation_service", return_value=conversations), patch(
                     "router.research_router.get_research_context_service", return_value=builder), patch(
-                    "router.research_router.acquire_research_run_lease") as lease:
+                    "router.research_router.acquire_task_lease") as lease:
                     with self.assertRaises(HTTPException) as raised:
                         await stream_research(request, Mock(), SimpleNamespace(id=uuid.uuid4()), Mock())
                 self.assertEqual(raised.exception.status_code, 503)
@@ -343,7 +343,7 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         conversations = Mock()
         conversations.save_user_message.return_value = SimpleNamespace(content=request.query)
         conversations.get_turn_message.return_value = None
-        conversations.save_assistant_message.return_value = SimpleNamespace(research_status="clarification", content="请明确报告。", turn_id="turn")
+        conversations.save_assistant_message.return_value = SimpleNamespace(task_id=None, references_data={"session_task":{"status":"clarify"}}, content="请明确报告。", turn_id="turn")
         trace_metrics = {"task_trace": {"raw_response": '{"wrong":true}', "validation_error": "任务结构无效"}}
         builder = Mock(); builder.build.return_value = {"session_task": task(request.query, relation="uncertain"),
                                                        "task_metrics": trace_metrics}
@@ -351,18 +351,18 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         with patch("router.research_router.get_research_service", return_value=runtime), patch(
             "router.research_router.get_conversation_service", return_value=conversations), patch(
             "router.research_router.get_research_context_service", return_value=builder), patch(
-            "router.research_router.acquire_research_run_lease") as lease:
+            "router.research_router.acquire_task_lease") as lease:
             response = await stream_research(request, Mock(), user, Mock())
         events = [x async for x in response.body_iterator]
         self.assertEqual(json.loads(events[0][6:])["type"], "session_clarification")
         lease.assert_not_called(); runtime.research.assert_not_called()
-        self.assertEqual(conversations.save_assistant_message.call_args.kwargs["research_status"], "clarification")
+        self.assertEqual(conversations.save_assistant_message.call_args.kwargs["references_data"]["session_task"]["status"], "clarify")
         self.assertEqual(conversations.save_assistant_message.call_args.kwargs["references_data"]["session_task_metrics"],
                          trace_metrics)
 
     async def test_replay_clarification_never_reports_research_complete(self):
         from router.research_router import _replay_research_message
-        message = SimpleNamespace(research_status="clarification", content="请明确报告。", turn_id="turn")
+        message = SimpleNamespace(task_id=None, references_data={"session_task":{"status":"clarify"}}, content="请明确报告。", turn_id="turn")
         chunks = [x async for x in _replay_research_message(message)]
         event = json.loads(chunks[0][6:])
         self.assertEqual(event["type"], "session_clarification")
@@ -432,20 +432,21 @@ class ArtifactPostgresTests(unittest.TestCase):
         from models.chat import ChatSession, ChatMessage
         from test_智能体独立历史 import PostgresHistoryTests
         PostgresHistoryTests.setUpClass.__func__(cls)
-        ChatSession.__table__.create(cls.engine)
-        ChatMessage.__table__.create(cls.engine)
+        from 阶段3测试数据 import seed_task
         cls.owner = uuid.uuid4(); cls.other = uuid.uuid4(); cls.session_id = uuid.uuid4()
+        cls.artifacts = [str(uuid.uuid4()) for _ in range(32)]
+        cls.failed = str(uuid.uuid4())
         with cls.sessions.begin() as db:
-            db.execute(text("INSERT INTO users(id) VALUES(:a),(:b)"), {"a": cls.owner, "b": cls.other})
-            db.add(ChatSession(id=cls.session_id, user_id=cls.owner)); db.flush()
             for i in range(32):
-                turn = uuid.uuid4(); when = datetime(2026, 10, 1, tzinfo=timezone.utc) + timedelta(minutes=i)
-                db.add(ChatMessage(session_id=cls.session_id, turn_id=turn, role="user", content=f"课题{i}", created_at=when))
-                db.add(ChatMessage(session_id=cls.session_id, turn_id=turn, role="assistant", content=f"## 报告{i}\n材料",
-                    execution_mode="research", research_status="completed", run_id=f"artifact{i}", created_at=when,
+                when = datetime(2026, 10, 1, tzinfo=timezone.utc) + timedelta(minutes=i)
+                task = seed_task(db, task_id=cls.artifacts[i], session_id=cls.session_id, user_id=cls.owner, status="completed")
+                user = db.query(ChatMessage).filter_by(task_id=task.id, role="user").one()
+                user.content = f"课题{i}"; user.created_at = when
+                db.add(ChatMessage(session_id=cls.session_id, turn_id=task.turn_id, role="assistant", content=f"## 报告{i}\n材料",
+                    task_id=task.id, created_at=when,
                     references_data={"outline_sections": [{"id": "sec_0", "title": f"报告{i}"}]}))
-            db.add(ChatMessage(session_id=cls.session_id, role="assistant", content="未交付",
-                execution_mode="research", research_status="failed", run_id="failed-artifact"))
+            task = seed_task(db, task_id=cls.failed, session_id=cls.session_id, user_id=cls.owner, status="failed")
+            db.add(ChatMessage(session_id=cls.session_id, turn_id=task.turn_id, role="assistant", content="未交付", task_id=task.id))
 
     @classmethod
     def tearDownClass(cls):
@@ -455,31 +456,31 @@ class ArtifactPostgresTests(unittest.TestCase):
     def test_candidates_keep_earliest_recent_and_exclude_current_failed(self):
         from service.session_task_service import load_artifact_candidates
         with patch("core.database.SessionLocal", self.sessions):
-            rows = load_artifact_candidates(str(self.owner), str(self.session_id), "artifact31")
-        runs = {x["run_id"] for x in rows}
-        self.assertIn("artifact0", runs); self.assertIn("artifact30", runs)
-        self.assertNotIn("artifact31", runs); self.assertNotIn("failed-artifact", runs)
+            rows = load_artifact_candidates(str(self.owner), str(self.session_id), self.artifacts[31])
+        runs = {x["task_id"] for x in rows}
+        self.assertIn(self.artifacts[0], runs); self.assertIn(self.artifacts[30], runs)
+        self.assertNotIn(self.artifacts[31], runs); self.assertNotIn(self.failed, runs)
         self.assertEqual(rows[0]["query"], "课题0")
         self.assertLessEqual(len(rows), 28)
 
     def test_authorized_report_and_hash_are_checked_in_database(self):
         from service.session_task_service import authorize_artifact
         with patch("core.database.SessionLocal", self.sessions):
-            authorize_artifact(str(self.owner), str(self.session_id), "artifact0", report_hash("## 报告0\n材料"))
-            with self.assertRaises(PermissionError): authorize_artifact(str(self.owner), str(self.session_id), "artifact0", "wrong")
+            authorize_artifact(str(self.owner), str(self.session_id), self.artifacts[0], report_hash("## 报告0\n材料"))
+            with self.assertRaises(PermissionError): authorize_artifact(str(self.owner), str(self.session_id), self.artifacts[0], "wrong")
 
     def test_wrong_owner_or_session_cannot_select_report(self):
         import uuid
         from service.session_task_service import authorize_artifact, load_artifact_candidates
         with patch("core.database.SessionLocal", self.sessions):
-            self.assertEqual(load_artifact_candidates(str(self.other), str(self.session_id), "new"), [])
+            self.assertEqual(load_artifact_candidates(str(self.other), str(self.session_id), str(__import__("uuid").uuid4())), [])
             for owner, session in ((self.other, self.session_id), (self.owner, uuid.uuid4())):
-                with self.assertRaises(PermissionError): authorize_artifact(str(owner), str(session), "artifact0", report_hash("## 报告0\n材料"))
+                with self.assertRaises(PermissionError): authorize_artifact(str(owner), str(session), self.artifacts[0], report_hash("## 报告0\n材料"))
 
     def test_unfinished_report_is_not_authorized(self):
         from service.session_task_service import authorize_artifact
         with patch("core.database.SessionLocal", self.sessions), self.assertRaises(PermissionError):
-            authorize_artifact(str(self.owner), str(self.session_id), "failed-artifact", report_hash("未交付"))
+            authorize_artifact(str(self.owner), str(self.session_id), self.failed, report_hash("未交付"))
 
 
 if __name__ == "__main__":

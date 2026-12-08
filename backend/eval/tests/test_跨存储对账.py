@@ -26,12 +26,12 @@ from service.deep_research_v2.storage_reconciliation import StorageCoordinator, 
 from service.deep_research_v2.budget_ledger import PostgresRuntimeBudget
 from service.deep_research_v2.graph import build_graph, graph_config, pack_state
 from service.deep_research_v2.service import DeepResearchV2Service
-from service.research_events import ResearchRunLease
+from service.research_events import TaskLease
 from models.chat import ChatSession, ChatMessage
-from models.research import ResearchRun, AgentEvent
+from models.task import Task, TaskEvent
 from models.agent_history import AgentContext, AgentMessage
 from models.research_budget import ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall
-from test_单主链路图 import make_agents, passthrough_stage
+from test_单主链路图 import FakeAgent, make_agents, passthrough_stage
 from test_Writer章节检查点 import Scenario, initial_state
 
 
@@ -58,8 +58,8 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         self.pool = build_pool(make_conninfo(checkpoint_database_url(), options="-c search_path=" + self.schema, connect_timeout=5))
         await self.pool.open(); await self.pool.wait()
         async with self.pool.connection() as conn:
-            await conn.execute("CREATE TABLE users (id uuid PRIMARY KEY)")
-            for model in (ChatSession, ChatMessage, ResearchRun, AgentEvent, AgentContext, AgentMessage,
+            from models import User
+            for model in (User, ChatSession, Task, ChatMessage, TaskEvent, AgentContext, AgentMessage,
                           ResearchBudget, ResearchBudgetAttempt, ResearchBudgetCall):
                 await conn.execute(str(CreateTable(model.__table__).compile(dialect=postgresql.dialect())))
             await AsyncPostgresSaver(conn).setup()
@@ -71,19 +71,17 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
             connect_args={"options": "-c search_path=" + self.schema, "connect_timeout": 5})
         self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.uid, self.sid = uuid.uuid4(), uuid.uuid4()
-        self.run_id, self.message_id = str(uuid.uuid4()), uuid.uuid4()
+        self.task_id, self.message_id = str(uuid.uuid4()), uuid.uuid4()
         now = datetime.now(timezone.utc)
-        self.lease = ResearchRunLease(self.run_id, str(self.sid), "隔离测试执行器", 1, (now + timedelta(minutes=10)).replace(tzinfo=None), str(self.uid))
-        async with self.pool.connection() as conn:
-            await conn.execute("INSERT INTO users VALUES(%s)", (self.uid,))
+        self.lease = TaskLease(self.task_id, str(self.sid), "隔离测试执行器", 1, (now + timedelta(minutes=10)), str(self.uid))
+        from 阶段3测试数据 import seed_task
         with self.factory() as db:
-            db.add(ChatSession(id=self.sid, user_id=self.uid, expires_at=now+timedelta(hours=24)))
-            db.add(ResearchRun(run_id=self.run_id, session_id=str(self.sid), user_id=self.uid,
-                owner_id=self.lease.owner_id, fencing_token=1, lease_until=self.lease.lease_until))
-            db.commit()
-            context = AgentContext(run_id=self.run_id, history_scope_id=self.run_id, agent_name="LeadWriter", context_key="main")
+            task = seed_task(db, task_id=self.task_id, session_id=self.sid, user_id=self.uid,
+                owner_id=self.lease.owner_id, fencing_token=1, lease_until=self.lease.lease_until)
+            self.turn_id = task.turn_id
+            context = AgentContext(task_id=self.task_id, agent_name="LeadWriter", context_key="main")
             db.add(context); db.flush()
-            db.add(AgentMessage(id=self.message_id, context_id=context.id, run_id=self.run_id, seq=1,
+            db.add(AgentMessage(id=self.message_id, context_id=context.id, task_id=self.task_id, seq=1,
                 kind="output", call_id=uuid.uuid4(), invocation_id=uuid.uuid4(), node="research", payload={"observed":1}, content_hash=digest({"observed":1})))
             db.commit()
         from test_大纲证据状态 import material, add
@@ -92,7 +90,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         add(self.state, source)
         source.pop('content');source.pop('sentence_index')
         self.state.update(storage_protocol=PROTOCOL,graph_version=GRAPH_VERSION,status='running')
-        self.storage = StorageCoordinator(self.pool, self.run_id, lease=self.lease)
+        self.storage = StorageCoordinator(self.pool, self.task_id, lease=self.lease)
         self.saver = LeaseFencedPostgresSaver(self.pool, lease=self.lease)
         self.saver.storage_coordinator = self.storage
         self.budget = PostgresRuntimeBudget(self.pool, self.lease)
@@ -121,7 +119,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         cp = empty_checkpoint()
         cp["channel_values"] = {"research": value if value is not None else self.sealed}
         cp["channel_versions"] = {"research":"1"}
-        config={"configurable":{"thread_id":self.run_id,"checkpoint_ns":""}}
+        config={"configurable":{"thread_id":self.task_id,"checkpoint_ns":""}}
         return await self.saver.aput(config, cp, {"source":"input", "step":0, "parents":{}}, {"research":"1"})
 
     async def inspect(self, value=None, **kwargs):
@@ -139,7 +137,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DELETE FROM agent_messages WHERE id=%s", (self.message_id,))
         with self.assertRaisesRegex(StorageConsistencyError, "Agent历史"):
             await self.put()
-        self.assertIsNone(await self.saver.aget_tuple(graph_config(self.run_id)))
+        self.assertIsNone(await self.saver.aget_tuple(graph_config(self.task_id)))
 
     async def test_deleted_budget_call_blocks_pending_write(self):
         config = await self.put()
@@ -157,7 +155,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
     async def test_orphan_history_is_observation_not_node_completion(self):
         with self.factory() as db:
             old = db.get(AgentMessage, self.message_id)
-            db.add(AgentMessage(context_id=old.context_id, run_id=self.run_id, seq=2, kind="output", call_id=uuid.uuid4(),
+            db.add(AgentMessage(context_id=old.context_id, task_id=self.task_id, seq=2, kind="output", call_id=uuid.uuid4(),
                 invocation_id=uuid.uuid4(), node="write", payload={"report":"尚未提交"}, content_hash=digest({"report":"尚未提交"})))
             db.commit()
         result = await self.inspect()
@@ -167,8 +165,8 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
 
     async def test_event_gap_is_blocked_without_fabricating_events(self):
         with self.factory() as db:
-            run = db.get(ResearchRun,self.run_id); run.next_event_seq=2
-            db.add(AgentEvent(session_id=str(self.sid), run_id=self.run_id, user_id=self.uid, seq=2,
+            run = db.get(Task,self.task_id); run.next_event_seq=2
+            db.add(TaskEvent(task_id=uuid.UUID(self.task_id), intent_id=uuid.uuid4(), seq=2,
                 event_type="observation", payload={"content":"进度"})); db.commit()
         self.assertTrue((await self.inspect())["blocked"])
 
@@ -205,12 +203,12 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
 
     async def seed_graph(self, *, stop=False):
         from service.deep_research_v2.state import create_initial_state
-        graph=build_graph(make_agents(),self.saver,run_id=self.run_id,user_id=str(self.uid),session_id=str(self.sid),
+        graph=build_graph(make_agents(),self.saver,task_id=self.task_id,user_id=str(self.uid),session_id=str(self.sid),
             execute_stage=passthrough_stage,storage_coordinator=self.storage,
             interrupt_before=["write"] if stop else None)
         state=create_initial_state("恢复依赖核对",str(self.sid),[])
         state=await self.storage.seal(state)
-        await graph.ainvoke(pack_state(state),graph_config(self.run_id),durability="sync")
+        await graph.ainvoke(pack_state(state),graph_config(self.task_id),durability="sync")
         return graph,None
 
     async def test_inline_checkpoint_mutation_blocks_resume(self):
@@ -218,7 +216,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         _,rag=await self.seed_graph(stop=True)
         # 篡改检查点内证据的产物哈希会阻止恢复；无外部正文表依赖。
         graph,_=await self.seed_graph(stop=True)
-        snapshot_=await graph.aget_state(graph_config(self.run_id))
+        snapshot_=await graph.aget_state(graph_config(self.task_id))
         damaged=deepcopy(snapshot_.values['research']);damaged['query']='篡改问题'
         self.assertTrue((await self.storage.inspect(snapshot(damaged)))["blocked"])
     async def test_service_terminal_compensation_reconciles_then_delivers_without_agents(self):
@@ -228,12 +226,34 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
         with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory):
             chunks=[c async for c in service.research(query="补交付",session_id=str(self.sid),user_id=str(self.uid),
-                          run_id=self.run_id,resume=True,lease=self.lease)]
-            state=await service.read_state(self.run_id)
+                          task_id=self.task_id,turn_id=str(self.turn_id),resume=True,lease=self.lease)]
+            state=await service.read_state(self.task_id)
         events=[json.loads(c.removeprefix("data: ").strip()) for c in chunks if "[DONE]" not in c]
-        self.assertEqual([e["type"] for e in events],["storage_reconciled","research_complete"])
+        # 恢复入口与生产 /resume 一致，传入任务自身的 turn_id；事件使用阶段 3 新 envelope。
+        self.assertEqual([e["event_type"] for e in events],["storage_reconciled","task_completed"])
         self.assertEqual(state["storage_reconciliation"]["delivery"],"delivered")
         self.assertFalse(any(agent.calls for agent in agents.values()))
+
+    async def test_service_failure_records_error_on_task(self):
+        """研究失败时，错误代码和原因写入任务行，而不只是 error 事件（Claude 阶段3验收补充）。"""
+        from service.deep_research_v2 import service as module
+        await self.seed_graph(stop=True)
+        def broken_writer(state):
+            raise ValueError("模拟写作失败")
+        agents=make_agents(writer=FakeAgent("LeadWriter", broken_writer))
+        service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
+        with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory):
+            chunks=[c async for c in service.research(query="继续",session_id=str(self.sid),user_id=str(self.uid),
+                          task_id=self.task_id,turn_id=str(self.turn_id),resume=True,lease=self.lease)]
+        events=[json.loads(c.removeprefix("data: ").strip()) for c in chunks if "[DONE]" not in c]
+        self.assertEqual(events[-1]["event_type"],"error")
+        with self.factory() as db:
+            task=db.get(Task,uuid.UUID(self.task_id))
+            self.assertEqual(task.status,"failed")
+            self.assertEqual(task.error_code,"research_failed")
+            self.assertIn("模拟写作失败",task.error_message)
+            self.assertIsNone(task.owner_id)
+            self.assertIsNotNone(task.finished_at)
 
     async def test_pending_node_result_is_checked_and_resumed_without_rewriting(self):
         from service.deep_research_v2.state import create_initial_state
@@ -246,13 +266,13 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
                 return await super().aput(config, checkpoint, metadata, new_versions)
         saver=StopSaver(self.pool,lease=self.lease); saver.storage_coordinator=self.storage
         def graph_for(agents):
-            return build_graph(agents,saver,run_id=self.run_id,user_id=str(self.uid),session_id=str(self.sid),
+            return build_graph(agents,saver,task_id=self.task_id,user_id=str(self.uid),session_id=str(self.sid),
                 execute_stage=passthrough_stage,storage_coordinator=self.storage)
         first=graph_for(make_agents())
         state=create_initial_state("待合并节点",str(self.sid),[])
         with self.assertRaisesRegex(RuntimeError,"后继checkpoint"):
-            await first.ainvoke(pack_state(await self.storage.seal(state)),graph_config(self.run_id),durability="sync")
-        snap=await first.aget_state(graph_config(self.run_id)); raw=await saver.aget_tuple(snap.config)
+            await first.ainvoke(pack_state(await self.storage.seal(state)),graph_config(self.task_id),durability="sync")
+        snap=await first.aget_state(graph_config(self.task_id)); raw=await saver.aget_tuple(snap.config)
         self.assertTrue(any(ch=="research" for _,ch,_ in raw.pending_writes))
         self.assertFalse((await self.storage.inspect(snap,raw))["blocked"])
         damaged=deepcopy(raw)
@@ -260,14 +280,14 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
             if channel=="research": value["final_report"]="篡改待合并正文"; break
         self.assertTrue((await self.storage.inspect(snap,damaged))["blocked"])
         agents=make_agents(); resumed=graph_for(agents)
-        result=await resumed.ainvoke(None,graph_config(self.run_id),durability="sync")
+        result=await resumed.ainvoke(None,graph_config(self.task_id),durability="sync")
         self.assertEqual(result["research"]["status"],"completed")
         self.assertEqual(agents["writer"].calls,[])
 
     async def test_saved_section_is_checked_and_reused_with_new_graph(self):
         scenario=Scenario(fail_section="sec_3")
         async def graph_for():
-            return build_graph(make_agents(writer=scenario.writer()), self.saver, run_id=self.run_id,
+            return build_graph(make_agents(writer=scenario.writer()), self.saver, task_id=self.task_id,
                 user_id=str(self.uid), session_id=str(self.sid), execute_stage=passthrough_stage,
                 storage_coordinator=self.storage)
         first=await graph_for()
@@ -276,8 +296,8 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         state["allowed_domains"] = ["official.example.cn"]
         state=await self.storage.seal(state)
         with self.assertRaisesRegex(RuntimeError,"sec_3"):
-            await first.ainvoke(pack_state(state), graph_config(self.run_id), durability="sync")
-        snap=await first.aget_state(graph_config(self.run_id))
+            await first.ainvoke(pack_state(state), graph_config(self.task_id), durability="sync")
+        snap=await first.aget_state(graph_config(self.task_id))
         raw=await self.saver.aget_tuple(snap.config)
         chapters=[v for _,ch,v in raw.pending_writes if ch=="__return__" and isinstance(v,dict) and v.get("version")==1]
         self.assertEqual(len(chapters),2)
@@ -289,7 +309,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
                 value["content"]="篡改章节"; break
         self.assertTrue((await self.storage.inspect(snap,damaged))["blocked"])
         resumed=await graph_for()
-        result=await resumed.ainvoke(None, graph_config(self.run_id), durability="sync")
+        result=await resumed.ainvoke(None, graph_config(self.task_id), durability="sync")
         self.assertEqual(result["research"]["status"],"completed")
         self.assertEqual(scenario.calls["sec_1"],1); self.assertEqual(scenario.calls["sec_2"],1)
 
@@ -299,10 +319,10 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         snap=snapshot(sealed, {"configurable":{"checkpoint_id":"终态编号"}}, ())
         self.assertEqual((await self.storage.inspect(snap))["delivery"],"pending")
         with self.factory() as db:
-            event=AgentEvent(session_id=str(self.sid),run_id=self.run_id,user_id=self.uid,seq=1,
-                event_type="research_complete",payload={"checkpoint_id":"终态编号","final_report":"另一份报告"})
+            event=TaskEvent(task_id=uuid.UUID(self.task_id), intent_id=uuid.uuid4(),seq=1,
+                event_type="task_completed",payload={"checkpoint_id":"终态编号","final_report":"另一份报告"})
             db.add(event); db.flush()
-            run=db.get(ResearchRun,self.run_id); run.delivered_event_id=event.event_id
+            run=db.get(Task,self.task_id); run.delivered_event_id=event.intent_id
             run.final_checkpoint_id="终态编号"; run.next_event_seq=1; db.commit()
         self.assertTrue((await self.storage.inspect(snap))["blocked"])
 

@@ -37,13 +37,12 @@ class ChatSession(Base):
     semantic_context_last_message_id = Column(UUID(as_uuid=True), nullable=True)
     semantic_context_model = Column(String(64), nullable=True)
     semantic_context_status = Column(String(20), nullable=False, server_default="empty")
-    semantic_context_last_error = Column(Text, nullable=True)
     semantic_context_updated_at = Column(UTCDateTime(), nullable=True)
     created_at = Column(UTCDateTime(), server_default=db_now())
     updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     __table_args__ = (
-        CheckConstraint("semantic_context_status IN ('empty', 'ready', 'retry', 'failed')", name="ck_chat_sessions_summary_status"),
+        CheckConstraint("semantic_context_status IN ('empty', 'ready')", name="ck_chat_sessions_summary_status"),
     )
 
     # 关系
@@ -79,44 +78,4 @@ class ChatMessage(Base):
         ),
         Index("ix_chat_messages_session_created", "session_id", "created_at"),
         Index("ix_chat_messages_task_id", "task_id"),
-    )
-
-
-class SessionSummaryJob(Base):
-    """会话摘要后台任务；同一会话至多一个进行中的任务。"""
-
-    __tablename__ = "session_summary_jobs"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    operation_type = Column(String(20), nullable=False)  # semantic_context
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    session_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    payload = Column(JSONB, nullable=False)
-    idempotency_key = Column(String(255), nullable=False)
-    status = Column(String(20), nullable=False)
-    attempts = Column(Integer, nullable=False, server_default="0")
-    next_attempt_at = Column(UTCDateTime(), nullable=False, server_default=db_now())
-    locked_at = Column(UTCDateTime())
-    last_error = Column(Text)
-    created_at = Column(UTCDateTime(), nullable=False, server_default=db_now())
-    updated_at = Column(UTCDateTime(), nullable=False, server_default=db_now(), onupdate=utc_now)
-
-    __table_args__ = (
-        CheckConstraint("operation_type = 'semantic_context'", name="ck_session_summary_jobs_operation"),
-        CheckConstraint("status IN ('pending', 'running', 'retry', 'succeeded', 'dead')", name="ck_session_summary_jobs_status"),
-        UniqueConstraint("idempotency_key", name="uq_session_summary_jobs_idempotency_key"),
-        Index("ix_session_summary_jobs_status_next_attempt", "status", "next_attempt_at"),
-        Index(
-            "uq_session_summary_jobs_active_semantic_context_session",
-            "session_id",
-            unique=True,
-            postgresql_where=text(
-                "operation_type = 'semantic_context' "
-                "AND status IN ('pending', 'running', 'retry')"
-            ),
-        ),
     )

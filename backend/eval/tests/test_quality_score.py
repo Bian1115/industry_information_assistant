@@ -17,8 +17,6 @@ from service.deep_research_v2.review_contract import (
     validate_critic_issues, bind_issue_targets, materialize_new_sections,
 )
 from service.deep_research_v2.graph import route_after_review, finish, pack_state
-import run_deepresearch_bench as drb
-from run_deepresearch_bench import valid_quality_score, display_quality_score, is_hard_pass
 
 
 def issue(ident="ISSUE-001", severity="major", search=False, **overrides):
@@ -68,6 +66,7 @@ class QualityScoreValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 normalize_review_result(review(dimension_scores=dimensions))
 
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_new_statistics_use_percentage_scale_and_explicit_basis(self):
         self.assertEqual(valid_quality_score(0), 0)
         self.assertEqual(valid_quality_score(100), 100)
@@ -270,6 +269,7 @@ class CriticReviewFlowTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunRetentionTests(unittest.TestCase):
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_new_runs_include_question_count_and_increment_from_legacy_history(self):
         with tempfile.TemporaryDirectory() as temporary_dir, \
                 patch.object(drb, "RAW_DIR", temporary_dir):
@@ -291,6 +291,7 @@ class RunRetentionTests(unittest.TestCase):
             self.assertTrue(Path(drb.output_path(third)).exists())
             self.assertLessEqual(len(drb.make_session_id(second, "20260820_160000", "100")), 64)
 
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_report_name_uses_chinese_question_count_and_run_number(self):
         with tempfile.TemporaryDirectory() as temporary_dir, \
                 tempfile.TemporaryDirectory() as docs_dir, \

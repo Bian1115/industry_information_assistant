@@ -24,12 +24,10 @@ class MessageResponse(BaseModel):
 
     id: str = Field(..., description="消息ID")
     session_id: str = Field(..., description="会话ID")
-    turn_id: Optional[str] = Field(None, description="问答轮次ID")
-    execution_mode: str = Field("chat", description="执行模式: chat, research")
-    run_id: Optional[str] = Field(None, description="DeepResearch 运行ID")
-    research_status: Optional[str] = Field(
-        None, description="研究状态: running, completed, failed, cancelled"
-    )
+    turn_id: str = Field(..., description="问答轮次ID")
+    task_id: Optional[str] = None
+    task_type: Optional[str] = None
+    task_status: Optional[str] = None
     role: str = Field(..., description="角色")
     content: str = Field(..., description="内容")
     thinking: Optional[str] = Field(None, description="思考过程")

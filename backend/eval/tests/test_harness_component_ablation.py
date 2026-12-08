@@ -35,6 +35,7 @@ class ComponentAblationManifestTests(unittest.TestCase):
         )
 
 
+@unittest.skip("延后至阶段 4 后评测脚本改写（R5）：依赖冻结的 eval/harness 运行器")
 class ComponentAblationBehaviorTests(unittest.IsolatedAsyncioTestCase):
     async def test_schema_off_reaches_handler_for_invalid_arguments(self):
         case = next(

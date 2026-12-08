@@ -18,9 +18,6 @@ from pydantic import BaseModel
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP_DIR))
-service_package = types.ModuleType("service")
-service_package.__path__ = [str(APP_DIR / "service")]
-sys.modules.setdefault("service", service_package)
 
 from service.context_compaction import compact_messages
 from service.research_control import (
@@ -33,12 +30,12 @@ from service.deep_research_v2.state import GRAPH_VERSION
 from service.research_events import (
     ResearchEventPersistenceError,
     ResearchEventRecorder,
-    ResearchRunLease,
-    ResearchRunLeaseConflict,
-    ResearchRunLeaseLost,
-    acquire_research_run_lease,
+    TaskLease,
+    TaskLeaseConflict,
+    TaskLeaseLost,
+    acquire_task_lease,
     make_research_event,
-    release_research_run_lease,
+    release_task_lease,
     replay_events,
 )
 from service.tool_runtime import (
@@ -109,7 +106,7 @@ class ToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approval.exception.code, ToolErrorCode.APPROVAL_REQUIRED.value)
 
     async def test_local_cancellation_stops_before_execution(self):
-        token = ResearchCancellationToken(run_id="run-1", session_id="session-1")
+        token = ResearchCancellationToken(task_id="run-1", session_id="session-1")
         token.cancel()
         called = False
 
@@ -341,7 +338,7 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
     async def test_sse_recording_has_monotonic_sequence_and_replay_shape(self):
         recorder = ResearchEventRecorder(
             session_id="session-1",
-            run_id="run-1",
+            task_id="run-1",
             turn_id=None,
             persist=False,
         )
@@ -349,23 +346,14 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
         second = recorder.record({"type": "phase", "phase": "researching"})
 
         self.assertEqual([first.seq, second.seq], [1, 2])
-        self.assertEqual(first.to_wire()["data"], {"query": "市场"})
-        self.assertEqual(first.to_wire()["query"], "市场")
-
-        stored = types.SimpleNamespace(
-            event_id=first.event_id,
-            event_type=first.type,
-            session_id=first.session_id,
-            run_id=first.run_id,
-            turn_id=None,
-            seq=first.seq,
-            occurred_at=datetime.fromisoformat(first.timestamp.replace("Z", "+00:00")).replace(tzinfo=None),
-            payload=first.data,
-        )
+        self.assertEqual(first.to_wire()["payload"], {"query": "市场"})
+        self.assertNotIn("query", first.to_wire())
+        stored = types.SimpleNamespace(**{**first.model_dump(),
+            "created_at": datetime.fromisoformat(first.created_at)})
         replayed = list(replay_events([stored]))
-        self.assertEqual(replayed[0]["type"], "research_start")
+        self.assertEqual(replayed[0]["event_type"], "research_start")
         self.assertEqual(replayed[0]["seq"], 1)
-        self.assertEqual(replayed[0]["data"], {"query": "市场"})
+        self.assertEqual(replayed[0]["payload"], {"query": "市场"})
 
     async def test_service_transcript_snapshot_without_real_llm(self):
         """服务层把图的 custom 事件逐条落账再发 SSE，最后才发完成事件。"""
@@ -395,8 +383,8 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
 
         def fake_commit(snapshot):
             return make_research_event(
-                {"type": "research_complete", "final_report": "报告"},
-                session_id="session-1", run_id="run-1", turn_id=None, seq=4,
+                {"type": "task_completed", "final_report": "报告"},
+                task_id="run-1", intent_id=str(uuid.uuid4()), seq=4,
             )
 
         with (
@@ -411,7 +399,7 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
                 query="行业问题",
                 session_id="session-1",
                 user_id="user-1",
-                run_id="run-1",
+                task_id="run-1",
                 persist_events=False,
                 allowed_domains=["example.gov.cn"],
             ):
@@ -422,10 +410,10 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
             for chunk in chunks[:-1]
         ]
         self.assertEqual(
-            [(item["seq"], item["type"]) for item in payloads],
-            [(1, "research_start"), (2, "phase"), (3, "phase"), (4, "research_complete")],
+            [(item["seq"], item["event_type"]) for item in payloads],
+            [(1, "research_start"), (2, "phase"), (3, "phase"), (4, "task_completed")],
         )
-        self.assertEqual(payloads[0]["data"]["graph_version"], GRAPH_VERSION)
+        self.assertEqual(payloads[0]["payload"]["graph_version"], GRAPH_VERSION)
         self.assertEqual(chunks[-1], "data: [DONE]\n\n")
 
     async def test_persistence_failure_closes_stream_without_sending_event(self):
@@ -445,8 +433,9 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
             async def aget_state(self, config):
                 return types.SimpleNamespace(next=("write",), config={}, values={})
 
-        lease = ResearchRunLease(
-            run_id="run-fail-closed",
+        lease = TaskLease(
+            task_id="run-fail-closed",
+            user_id="user-1",
             session_id="session-fail-closed",
             owner_id="owner-1",
             fencing_token=1,
@@ -468,7 +457,7 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=ResearchEventPersistenceError("injected db failure"),
             ),
             patch.object(
-                service_module, "release_research_run_lease", return_value=True
+                service_module, "release_task_lease", return_value=True
             ),
         ):
             chunks = []
@@ -477,7 +466,7 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
                     query="行业问题",
                     session_id=lease.session_id,
                     user_id="user-1",
-                    run_id=lease.run_id,
+                    task_id=lease.task_id,
                     lease=lease,
                     allowed_domains=["example.gov.cn"],
                 ):
@@ -492,39 +481,33 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
 )
 class ResearchEventPostgreSQLTests(unittest.TestCase):
     def setUp(self):
-        self.run_id = f"event-reliability-{uuid.uuid4()}"
-        self.session_id = f"session-{uuid.uuid4()}"
+        from core.database import SessionLocal
+        from 阶段3测试数据 import seed_task
+        with SessionLocal.begin() as db:
+            task = seed_task(db)
+            self.task_id, self.session_id, self.user_id = map(str, (task.id, task.session_id, task.user_id))
 
     def tearDown(self):
         from core.database import SessionLocal
-        from models.research import AgentEvent, ResearchRun
-
-        db = SessionLocal()
-        try:
-            db.query(AgentEvent).filter(
-                AgentEvent.run_id == self.run_id
-            ).delete(synchronize_session=False)
-            db.query(ResearchRun).filter(
-                ResearchRun.run_id == self.run_id
-            ).delete(synchronize_session=False)
-            db.commit()
-        finally:
-            db.close()
+        from models import User
+        with SessionLocal.begin() as db:
+            db.delete(db.get(User, uuid.UUID(self.user_id)))
 
     def test_concurrent_recording_allocates_unique_monotonic_sequences(self):
         from core.database import SessionLocal
-        from models.research import AgentEvent
+        from models.task import TaskEvent
 
-        lease = acquire_research_run_lease(
-            run_id=self.run_id,
+        lease = acquire_task_lease(
+            task_id=self.task_id,
             session_id=self.session_id,
-            user_id=None,
+            user_id=self.user_id,
             owner_id="owner-a",
         )
         recorder = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease,
         )
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -536,55 +519,57 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
         self.assertEqual(sorted(event.seq for event in envelopes), list(range(1, 21)))
         db = SessionLocal()
         try:
-            rows = db.query(AgentEvent).filter(
-                AgentEvent.run_id == self.run_id
-            ).order_by(AgentEvent.seq).all()
+            rows = db.query(TaskEvent).filter(
+                TaskEvent.task_id == self.task_id
+            ).order_by(TaskEvent.seq).all()
             self.assertEqual([row.seq for row in rows], list(range(1, 21)))
         finally:
             db.close()
-        self.assertTrue(release_research_run_lease(lease, "paused"))
+        self.assertTrue(release_task_lease(lease, "running"))
 
     def test_lease_conflict_and_fencing_reject_stale_writer(self):
-        lease_a = acquire_research_run_lease(
-            run_id=self.run_id,
+        lease_a = acquire_task_lease(
+            task_id=self.task_id,
             session_id=self.session_id,
-            user_id=None,
+            user_id=self.user_id,
             owner_id="owner-a",
         )
-        with self.assertRaises(ResearchRunLeaseConflict):
-            acquire_research_run_lease(
-                run_id=self.run_id,
+        with self.assertRaises(TaskLeaseConflict):
+            acquire_task_lease(
+                task_id=self.task_id,
                 session_id=self.session_id,
-                user_id=None,
+                user_id=self.user_id,
                 owner_id="owner-b",
             )
 
-        self.assertTrue(release_research_run_lease(lease_a, "paused"))
-        lease_b = acquire_research_run_lease(
-            run_id=self.run_id,
+        self.assertTrue(release_task_lease(lease_a, "running"))
+        lease_b = acquire_task_lease(
+            task_id=self.task_id,
             session_id=self.session_id,
-            user_id=None,
+            user_id=self.user_id,
             owner_id="owner-b",
         )
         self.assertGreater(lease_b.fencing_token, lease_a.fencing_token)
 
         stale = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease_a,
         )
-        with self.assertRaises(ResearchRunLeaseLost):
+        with self.assertRaises(TaskLeaseLost):
             stale.record({"type": "phase", "phase": "stale"})
 
         current = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease_b,
         )
         self.assertEqual(current.record({"type": "phase"}).seq, 1)
-        self.assertTrue(release_research_run_lease(lease_b, "paused"))
+        self.assertTrue(release_task_lease(lease_b, "running"))
 
 
 # 阶段游标与旧工作流的精确续跑用例已删除：执行位置改由 LangGraph 检查点

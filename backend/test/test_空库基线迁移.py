@@ -77,7 +77,7 @@ def test_exact_table_inventory(migrated_database):
     with engine.connect() as connection:
         actual = set(sa.inspect(connection).get_table_names())
     assert actual == APP_TABLES | LANGGRAPH_TABLES | {"alembic_version"}
-    assert len(actual) == 26  # 25 张业务表，加迁移登记表。
+    assert len(actual) == 25  # 24 张业务表，加迁移登记表。
 
 
 @pytest.fixture
@@ -115,7 +115,7 @@ def test_session_delete_cascades_in_postgresql(connection):
     # 另一个用户的会话作为对照，必须保持不变。
     control_user, control_session, control_task, _ = seed_task(connection)
     context_id, attempt_id = uuid4(), str(uuid4())
-    insert(connection, models.TaskEvent, task_id=task_id, seq=1, event_type="task_completed", payload={})
+    insert(connection, models.TaskEvent, task_id=task_id, intent_id=uuid4(), seq=1, event_type="task_completed", payload={})
     insert(connection, models.ResearchBudget, task_id=task_id, policy={}, baseline={})
     insert(connection, models.ResearchBudgetAttempt, attempt_id=attempt_id, task_id=task_id,
            owner_id="阶段2验收", fencing_token=1, node="test", phase="test", agent="test",
@@ -127,8 +127,6 @@ def test_session_delete_cascades_in_postgresql(connection):
            kind="assistant", call_id=uuid4(), invocation_id=uuid4(), node="test",
            payload={}, content_hash="test")
     insert(connection, models.AgentRun, task_id=task_id, agent_name="test")
-    insert(connection, models.SessionSummaryJob, session_id=session_id, user_id=user_id,
-           operation_type="semantic_context", idempotency_key=str(uuid4()), status="pending", payload={})
     insert(connection, models.SessionPurge, session_id=session_id, user_id=user_id, task_ids=[task_id],
            status="pending")
     knowledge_id = uuid4()
@@ -145,7 +143,6 @@ def test_session_delete_cascades_in_postgresql(connection):
         "agent_contexts": models.AgentContext.task_id == task_id,
         "agent_messages": models.AgentMessage.task_id == task_id,
         "agent_runs": models.AgentRun.task_id == task_id,
-        "session_summary_jobs": models.SessionSummaryJob.session_id == session_id,
     }
     def count(name, condition):
         return connection.scalar(sa.select(sa.func.count()).select_from(Base.metadata.tables[name]).where(condition))
@@ -184,17 +181,10 @@ def test_task_and_summary_constraints(connection):
     ]:
         with pytest.raises(IntegrityError), connection.begin_nested():
             insert(connection, models.Task, session_id=session_id, user_id=user_id, **values)
-    insert(connection, models.SessionSummaryJob, session_id=session_id, user_id=user_id,
-           operation_type="semantic_context", idempotency_key=str(uuid4()), status="pending", payload={})
-    with pytest.raises(IntegrityError), connection.begin_nested():
-        insert(connection, models.SessionSummaryJob, session_id=session_id, user_id=user_id,
-               operation_type="semantic_context", idempotency_key=str(uuid4()), status="running", payload={})
-    # 结束的摘要任务不占用进行中的唯一名额。
-    insert(connection, models.SessionSummaryJob, session_id=session_id, user_id=user_id,
-           operation_type="semantic_context", idempotency_key=str(uuid4()), status="succeeded", payload={})
-    with pytest.raises(IntegrityError), connection.begin_nested():
-        insert(connection, models.SessionSummaryJob, session_id=session_id, user_id=user_id,
-               operation_type="add", idempotency_key=str(uuid4()), status="succeeded", payload={})
+    for status in ("retry", "failed"):
+        with pytest.raises(IntegrityError), connection.begin_nested():
+            connection.execute(sa.update(models.ChatSession).where(models.ChatSession.id == session_id)
+                               .values(semantic_context_status=status))
 
 
 def test_database_defaults_for_raw_sql(connection):
@@ -207,11 +197,11 @@ def test_database_defaults_for_raw_sql(connection):
     assert task.created_at is not None and task.updated_at is not None
 
     connection.execute(sa.text(
-        "INSERT INTO task_events (task_id, seq, event_type, payload) VALUES (:task_id, 1, 'item_started', '{}')"
-    ), {"task_id": task_id})
+        "INSERT INTO task_events (task_id, seq, intent_id, event_type, payload) VALUES (:task_id, 1, :intent_id, 'item_started', '{}')"
+    ), {"task_id": task_id, "intent_id": uuid4()})
     event = connection.execute(sa.text(
         "SELECT attempt, created_at FROM task_events WHERE task_id = :task_id AND seq = 1"
-    ), {"task_id": task_id}).one()
+    ), {"task_id": task_id, "intent_id": uuid4()}).one()
     assert event.attempt == 1 and event.created_at is not None
 
     # 状态没有默认值：漏写时数据库拒绝，而不是悄悄变成某个状态。
@@ -223,8 +213,8 @@ def test_database_defaults_for_raw_sql(connection):
     # 事件内容没有默认值。
     with pytest.raises(IntegrityError), connection.begin_nested():
         connection.execute(sa.text(
-            "INSERT INTO task_events (task_id, seq, event_type) VALUES (:task_id, 2, 'item_started')"
-        ), {"task_id": task_id})
+            "INSERT INTO task_events (task_id, seq, intent_id, event_type) VALUES (:task_id, 2, :intent_id, 'item_started')"
+        ), {"task_id": task_id, "intent_id": uuid4()})
 
 
 def test_same_transaction_messages_get_distinct_times(connection):
@@ -242,3 +232,17 @@ def test_same_transaction_messages_get_distinct_times(connection):
     ), {"session_id": session_id}).all()
     assert [row.role for row in rows] == ["user", "assistant"]
     assert rows[0].created_at < rows[1].created_at
+
+
+def test_intent_id_is_required_and_unique_within_task(connection):
+    _, _, first, _ = seed_task(connection)
+    _, _, second, _ = seed_task(connection)
+    intent = uuid4()
+    for task in (first, second):
+        insert(connection, models.TaskEvent, task_id=task, seq=1, intent_id=intent,
+               event_type="thought", payload={"content": "同一意图"})
+    with pytest.raises(IntegrityError), connection.begin_nested():
+        insert(connection, models.TaskEvent, task_id=first, seq=2, intent_id=intent,
+               event_type="thought", payload={})
+    with pytest.raises(IntegrityError), connection.begin_nested():
+        insert(connection, models.TaskEvent, task_id=first, seq=2, event_type="thought", payload={})

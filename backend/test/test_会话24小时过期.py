@@ -18,14 +18,14 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import sessionmaker
 
 from core.time_utils import session_expiry_time, utc_now
-from models.chat import ChatMessage, ChatSession, MemoryJob
+from models.chat import ChatMessage, ChatSession
 from models.user import User
-from models.research import ResearchRun
+from models.task import Task
 from service.conversation_service import ConversationNotFoundError, ConversationService
 from service.session_memory_service import RedisSessionMemoryService
 from service.session_retention_service import cleanup_expired_sessions
 
-MODELS = (User, ChatSession, ChatMessage, MemoryJob, ResearchRun)
+MODELS = (User, ChatSession, ChatMessage, Task)
 
 
 class SessionExpiryTests(unittest.TestCase):
@@ -59,7 +59,6 @@ class SessionExpiryTests(unittest.TestCase):
         for mocker in (
             patch("service.session_retention_service.SessionLocal", self.factory),
             patch("service.session_memory_service.get_session_memory_service", return_value=self.memory),
-            patch("service.semantic_context_service.enqueue_semantic_context_if_due"),
         ):
             mocker.start()
             self.addCleanup(mocker.stop)
@@ -160,15 +159,13 @@ class SessionExpiryTests(unittest.TestCase):
 
     def test_cleanup_at_exact_boundary_cascades_and_invalidates(self):
         self.expire()
-        message = ChatMessage(id=uuid.uuid4(), session_id=self.session.id, role="user", content="过期原文")
+        message = ChatMessage(id=uuid.uuid4(), session_id=self.session.id, turn_id=uuid.uuid4(), role="user", content="过期原文")
         self.db.add(message)
         self.db.flush()
-        self.db.add(MemoryJob(user_id=self.user.id, session_id=self.session.id, operation_type="semantic_context",
-                              idempotency_key=str(uuid.uuid4())))
         self.db.commit()
         session_id, user_id = str(self.session.id), str(self.user.id)
         self.assertEqual(self.cleanup(), 1)
-        for model in (ChatSession, ChatMessage, MemoryJob):
+        for model in (ChatSession, ChatMessage):
             self.assertEqual(self.db.query(model).count(), 0)
         self.memory.invalidate.assert_called_once_with(user_id=user_id, session_id=session_id)
     def test_fresh_session_and_renewed_old_session_survive(self):
@@ -220,51 +217,6 @@ class PostgreSQLSessionExpiryTests(SessionExpiryTests):
         self.assertEqual(self.cleanup(), 1)
 
 
-@unittest.skipUnless(os.getenv("RUN_SESSION_TTL_POSTGRES") == "1", "显式启用隔离 PostgreSQL 迁移回归")
-class PostgreSQLMigrationTests(unittest.TestCase):
-    def test_backfill_timezone_default_and_idempotence(self):
-        from alembic.migration import MigrationContext
-        from alembic.operations import Operations
-        from core.database import engine
-        path = Path(__file__).resolve().parents[1] / "alembic/versions/20261006_0012_会话24小时过期.py"
-        spec = importlib.util.spec_from_file_location("session_ttl_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        schema = "会话过期迁移验证_" + uuid.uuid4().hex
-        now = utc_now()
-        with engine.begin() as connection:
-            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-            for timezone in (False, True):
-                with self.subTest(timezone=timezone):
-                    kind = "TIMESTAMP WITH TIME ZONE" if timezone else "TIMESTAMP WITHOUT TIME ZONE"
-                    connection.execute(text(f'CREATE TABLE chat_sessions (id UUID PRIMARY KEY, created_at {kind}, updated_at {kind})'))
-                    connection.execute(text(f'CREATE TABLE chat_messages (session_id UUID, created_at {kind})'))
-                    session_id, empty_id = uuid.uuid4(), uuid.uuid4()
-                    created = now - timedelta(days=3)
-                    latest = now - timedelta(hours=1)
-                    connection.execute(text('INSERT INTO chat_sessions VALUES (:id, :created, :updated)'),
-                                       [{'id': session_id, 'created': created if timezone else created.replace(tzinfo=None),
-                                         'updated': now if timezone else now.replace(tzinfo=None)},
-                                        {'id': empty_id, 'created': created if timezone else created.replace(tzinfo=None),
-                                         'updated': now if timezone else now.replace(tzinfo=None)}])
-                    connection.execute(text('INSERT INTO chat_messages VALUES (:id, :time)'),
-                                       {'id': session_id, 'time': latest if timezone else latest.replace(tzinfo=None)})
-                    connection.execute(text("SET LOCAL TIME ZONE 'Asia/Singapore'"))
-                    migration.op = Operations(MigrationContext.configure(connection))
-                    migration.upgrade()
-                    rows = dict(connection.execute(text('SELECT id, expires_at FROM chat_sessions')).all())
-                    self.assertEqual(rows[session_id], session_expiry_time(latest))
-                    self.assertEqual(rows[empty_id], session_expiry_time(created))
-                    renewed = now + timedelta(days=2)
-                    connection.execute(text('UPDATE chat_sessions SET expires_at=:time WHERE id=:id'), {'id': session_id, 'time': renewed})
-                    migration.upgrade()
-                    self.assertEqual(connection.execute(text('SELECT expires_at FROM chat_sessions WHERE id=:id'), {'id': session_id}).scalar_one(), renewed)
-                    connection.execute(text('INSERT INTO chat_sessions(id) VALUES (:id)'), {'id': uuid.uuid4()})
-                    self.assertEqual(connection.execute(text('SELECT count(*) FROM chat_sessions WHERE expires_at IS NULL')).scalar(), 0)
-                    migration.downgrade()
-                    connection.execute(text('DROP TABLE chat_messages, chat_sessions'))
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
 
 
 class SessionExpirySchedulerTests(unittest.IsolatedAsyncioTestCase):

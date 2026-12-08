@@ -95,7 +95,7 @@ def default_max_output_tokens(agent_name: Optional[str] = None) -> int:
         "DeepScout": 6000,
         "DataAnalyst": 3000,
         "LeadWriter": 60000,
-        "CriticMaster": 6000,
+        "CriticMaster": 16000,
         "CodeWizard": 3000,
     }
     default = per_agent_defaults.get(agent_name or "", 3000)

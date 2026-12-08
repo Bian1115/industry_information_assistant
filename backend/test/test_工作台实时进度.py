@@ -72,7 +72,7 @@ class LiveGraphTests(unittest.IsolatedAsyncioTestCase):
                 return state
 
         graph = build_graph(make_agents(scout=Scout()), InMemorySaver(),
-                            run_id='progress-test', user_id='u', session_id='s',
+                            task_id='progress-test', user_id='u', session_id='s',
                             execute_stage=passthrough_stage)
         config = graph_config('progress-test')
 

@@ -46,7 +46,7 @@ class LocalObservation:
         parent = _active.get() or {}
         self.identity = {"observation_id": str(uuid.uuid4()),
                          "parent_id": parent.get("observation_id"), "name": name,
-                         "run_id": fields.get("run_id") or parent.get("run_id"),
+                         "task_id": fields.get("task_id") or parent.get("task_id"),
                          "session_id": fields.get("session_id") or parent.get("session_id")}
         self.token = _active.set(self.identity)
         write({**fields, **self.identity, "event": "start"})

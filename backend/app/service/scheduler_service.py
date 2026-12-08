@@ -1,7 +1,7 @@
 # Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
 # 未经授权，禁止转售或仿制。
 
-"""会话过期、语义上下文与网页缓存后台维护调度。"""
+"""会话过期与网页缓存后台维护调度。"""
 import asyncio
 import logging
 from typing import Optional
@@ -39,15 +39,6 @@ class SchedulerService:
                 coalesce=True,
             )
             self._scheduler.add_job(
-                self._process_semantic_context_jobs,
-                IntervalTrigger(seconds=5),
-                id="semantic_context_worker",
-                name="会话摘要任务处理器",
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-            )
-            self._scheduler.add_job(
                 self._cleanup_web_reader_cache,
                 IntervalTrigger(minutes=10),
                 id="web_reader_cache_cleanup",
@@ -59,22 +50,12 @@ class SchedulerService:
 
             self._scheduler.start()
             logger.info("定时任务调度器已启动")
-            logger.info("已添加每5秒执行的会话摘要任务处理器")
 
     def stop(self):
         """停止调度器"""
         if self._scheduler and self._scheduler.running:
             self._scheduler.shutdown()
             logger.info("定时任务调度器已停止")
-
-    async def _process_semantic_context_jobs(self):
-        """在工作线程处理会话摘要任务。"""
-        from service.semantic_context_service import process_semantic_context_jobs
-
-        processed = await asyncio.to_thread(process_semantic_context_jobs, 10)
-        if processed:
-            logger.info("本轮处理会话摘要任务 %s 个", processed)
-
 
     async def _cleanup_web_reader_cache(self):
         from service.web_reader_service import WebReaderService

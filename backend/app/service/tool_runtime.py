@@ -50,7 +50,7 @@ class ToolRuntimeError(RuntimeError):
 @dataclass
 class ToolCallContext:
     session_id: Optional[str] = None
-    run_id: Optional[str] = None
+    task_id: Optional[str] = None
     user_id: Optional[str] = None
     approved: bool = False
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -80,16 +80,16 @@ class ToolMiddleware(Protocol):
 
 class LoggingToolMiddleware:
     async def before(self, definition: ToolDefinition, args: BaseModel, context: ToolCallContext) -> None:
-        logger.info("[Tool] start name=%s run_id=%s", definition.name, context.run_id)
+        logger.info("[Tool] start name=%s task_id=%s", definition.name, context.task_id)
 
     async def after(self, definition: ToolDefinition, result: Any, context: ToolCallContext) -> None:
-        logger.info("[Tool] complete name=%s run_id=%s", definition.name, context.run_id)
+        logger.info("[Tool] complete name=%s task_id=%s", definition.name, context.task_id)
 
     async def on_error(self, definition: ToolDefinition, error: BaseException, context: ToolCallContext) -> None:
         logger.warning(
-            "[Tool] failed name=%s run_id=%s error=%s",
+            "[Tool] failed name=%s task_id=%s error=%s",
             definition.name,
-            context.run_id,
+            context.task_id,
             type(error).__name__,
         )
 

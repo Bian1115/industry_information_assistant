@@ -77,7 +77,7 @@ def ensure_runtime_budget(state: Dict[str, Any]) -> Dict[str, Any]:
 
 def make_execute_stage(
     *,
-    run_id: str,
+    task_id: str,
     session_id: str,
     check_lease: Optional[Callable[[], Awaitable[bool]]] = None,
     agents_of: Optional[Callable[[str], Any]] = None,
@@ -86,16 +86,16 @@ def make_execute_stage(
     """构造本次运行专用的 ``execute_stage``。
 
     Args:
-        run_id / session_id: 取消标志与租约都按 run 维度判断。
+        task_id / session_id: 取消标志与租约都按 run 维度判断。
         check_lease: 返回 False 表示本执行器已失去租约，必须停止推进。
         agents_of: 按阶段返回执行该阶段的 Agent，用于统计其 token 消耗。
     """
 
     async def cancelled() -> bool:
-        if is_research_cancelled(run_id, session_id):
+        if is_research_cancelled(task_id, session_id):
             return True
         if check_lease is not None and not await check_lease():
-            raise LeaseLostDuringStage(f"run {run_id} 的执行租约已失效")
+            raise LeaseLostDuringStage(f"run {task_id} 的执行租约已失效")
         return False
 
     async def execute_stage(

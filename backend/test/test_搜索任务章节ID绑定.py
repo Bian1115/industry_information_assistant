@@ -76,7 +76,7 @@ class SectionValidationTests(unittest.TestCase):
                 validate_decision(decision(target), QUERY, [candidate()])
 
     def test_id_must_belong_to_selected_report(self):
-        other = deepcopy(candidate()); other.update(artifact_ref='report:other', run_id='other')
+        other = deepcopy(candidate()); other.update(artifact_ref='report:other', task_id='other')
         other['sections'] = [{'id': 'sec_other', 'title': '其他报告章节'}]
         with self.assertRaises(SearchSectionReferenceError):
             validate_decision(decision('sec_other'), QUERY, [candidate(), other])
@@ -133,7 +133,7 @@ class SectionValidationTests(unittest.TestCase):
 class SectionRepairTests(unittest.TestCase):
     def test_candidate_budget_keeps_latest_report_catalog(self):
         old = deepcopy(candidate()); old.update(artifact_ref='report:old', excerpt='')
-        visible = lambda item: {k: v for k, v in item.items() if k not in {'run_id', 'report_hash', 'section_titles'}}
+        visible = lambda item: {k: v for k, v in item.items() if k not in {'task_id', 'report_hash', 'section_titles'}}
         # CharCounter按四个字符估算一个token；旧候选单独可放入，合并后才超过预算。
         old['excerpt'] = '旧' * (3500 * 4 - 1 - len(json.dumps([visible(old)], ensure_ascii=False)))
         counter = routing.CharCounter()
@@ -228,14 +228,19 @@ class CatalogTests(unittest.TestCase):
 
     def test_delivery_persists_real_outline_separately_from_markdown(self):
         snapshot = parent(); snapshot.values['research']['final_report'] = '## 错误旧标题\n正文\n## 错误旧标题\n正文'
-        run = SimpleNamespace(status='running'); db = Mock()
-        db.query.return_value.filter.return_value.with_for_update.return_value.one_or_none.return_value = run
-        db.query.return_value.filter.return_value.order_by.return_value.first.return_value = None
-        recorder = Mock(); recorder.record_in_session.return_value = SimpleNamespace(event_id=str(uuid.uuid4()))
+        tid, sid, uid, turn = map(str, [uuid.uuid4() for _ in range(4)])
+        run = SimpleNamespace(id=uuid.UUID(tid), session_id=uuid.UUID(sid), user_id=uuid.UUID(uid), turn_id=uuid.UUID(turn), status='running')
+        db = Mock(); db.__enter__ = Mock(return_value=db); db.__exit__ = Mock(return_value=False)
+        db.query.return_value.filter.return_value.one_or_none.return_value = None
+        recorder = Mock(); recorder.record_in_session.return_value = SimpleNamespace(intent_id=str(uuid.uuid4()))
         conversations = Mock()
-        with patch('service.conversation_service.get_conversation_service', return_value=conversations):
-            commit = make_commit_result(recorder=recorder, lease=None, run_id='child', session_id='session',
-                user_id='user', turn_id='turn', session_factory=lambda: db)
+        conversations.stage_assistant_message.return_value = SimpleNamespace(task_id=tid, content=snapshot.values['research']['final_report'])
+        with patch('service.conversation_service.get_conversation_service', return_value=conversations), \
+             patch('service.research_events.lock_task', return_value=run), \
+             patch('service.research_events.validate_task_lease'), \
+             patch('core.ownership.require_owned_task', return_value=run):
+            commit = make_commit_result(recorder=recorder, lease=object(), task_id=tid, session_id=sid,
+                user_id=uid, turn_id=turn, session_factory=lambda: db)
             commit(snapshot)
         meta = conversations.stage_assistant_message.call_args.kwargs['references_data']
         self.assertEqual(meta['outline_sections'], candidate()['sections'])
@@ -250,8 +255,9 @@ class CandidateIndexTests(unittest.TestCase):
 
     def add_report(self, meta=None):
         f = self.fixture
-        row = ChatMessage(session_id=f.session.id, turn_id=uuid.uuid4(), role='assistant',
-            execution_mode='research', research_status='completed', run_id='old',
+        from 阶段3测试数据 import seed_task
+        task = seed_task(f.db, session_id=f.session.id, user_id=f.user.id, status='completed')
+        row = ChatMessage(session_id=f.session.id, turn_id=task.turn_id, role='assistant', task_id=task.id,
             content='## 协议与定位\n历史标题\n## 协议与定位\n重复正文', references_data=meta)
         f.db.add(row); f.db.commit()
         return row
@@ -259,7 +265,7 @@ class CandidateIndexTests(unittest.TestCase):
     def index(self, owner=None):
         f = self.fixture
         with patch('core.database.SessionLocal', f.factory):
-            return load_artifact_candidates(owner or str(f.user.id), str(f.session.id), 'current')
+            return load_artifact_candidates(owner or str(f.user.id), str(f.session.id), str(uuid.uuid4()))
 
     def test_new_delivery_metadata_needs_no_checkpoint_read(self):
         self.add_report({'outline_sections': candidate()['sections']})

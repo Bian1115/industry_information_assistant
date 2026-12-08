@@ -31,7 +31,7 @@ class FourStageBudgetTests(unittest.IsolatedAsyncioTestCase):
              patch.object(stage_runtime, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
              patch.object(stage_runtime, 'is_research_cancelled', return_value=False):
             execute = stage_runtime.make_execute_stage(
-                run_id='四阶段不限时机制验证', session_id='离线会话', agents_of=lambda _: agent)
+                task_id='四阶段不限时机制验证', session_id='离线会话', agents_of=lambda _: agent)
             return await execute(action, work, STAGES[name][0])
 
     async def test_each_default_stage_exceeds_old_limit_and_records_usage(self):

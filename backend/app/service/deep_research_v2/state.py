@@ -148,7 +148,7 @@ class ResearchState(TypedDict):
     conversation_context: List[Dict[str, Any]]  # 当前会话近期上下文
     context_resolution: Dict[str, Any]       # 指代消解与上下文审计信息
     context_policy: Dict[str, Any]           # 创建运行时冻结的压缩配置及哈希；续跑沿用
-    parent_run_id: Optional[str]
+    parent_task_id: Optional[str]
     parent_checkpoint_id: Optional[str]
     parent_report_hash: str
     session_parent: Dict[str, Any]

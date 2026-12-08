@@ -2,7 +2,7 @@
 import sys
 from datetime import timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'backend/app'), str(ROOT / 'backend')]
@@ -22,7 +22,7 @@ from core.database import Base, get_db
 from core.ownership import require_owned_task
 from core.time_utils import utc_now
 from models.chat import ChatSession
-from models.research import ResearchRun
+from models.task import Task
 from models.user import User
 from router.auth_router import get_current_user_required, router as auth_router
 from router.session_router import router as session_router
@@ -62,9 +62,10 @@ def create_acceptance_app(*, serve_frontend=False):
             ChatSession(id=SESSION_A2, user_id=USER_A, title='甲的另一会话'),
             ChatSession(id=SESSION_B, user_id=USER_B, title='乙的验收会话'),
         ])
+        db.flush()
         db.add_all([
-            ResearchRun(run_id=TASK_A, session_id=str(SESSION_A), user_id=USER_A),
-            ResearchRun(run_id=TASK_B, session_id=str(SESSION_B), user_id=USER_B),
+            Task(id=UUID(TASK_A), session_id=SESSION_A, user_id=USER_A, turn_id=uuid4(), task_type="research", status="running"),
+            Task(id=UUID(TASK_B), session_id=SESSION_B, user_id=USER_B, turn_id=uuid4(), task_type="research", status="running"),
         ])
         db.commit()
 
@@ -80,7 +81,10 @@ def create_acceptance_app(*, serve_frontend=False):
     @api.get('/sessions/{session_id}/tasks/{task_id}/stream')
     def subscription_probe(session_id: str, task_id: str,
                            user=Depends(get_current_user_required), db=Depends(get_db)):
-        task = db.get(ResearchRun, task_id)
+        try:
+            task = db.get(Task, UUID(task_id))
+        except ValueError:
+            task = None
         require_owned_task(db, session_id=session_id, user_id=user.id, task=task)
         return StreamingResponse(iter(['event: authorized\ndata: {"authorized":true}\n\n']),
                                  media_type='text/event-stream')

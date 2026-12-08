@@ -57,7 +57,7 @@ def business_database_url() -> str:
 def checkpoint_database_url() -> str:
     """检查点使用的 PostgreSQL 连接串；密钥不会被写进日志。
 
-    检查点与 research_runs 必须同库，才能在同一事务内校验 fencing。
+    检查点与 tasks 必须同库，才能在同一事务内校验 fencing。
     显式连接串可使用不同数据库账号，但不能指向独立实例或不同 search_path。
     """
     explicit = os.getenv("RESEARCH_CHECKPOINT_DATABASE_URL", "").strip()
@@ -74,22 +74,22 @@ def checkpoint_database_url() -> str:
 
 async def require_lease(cur, lease, *, lock=True):
     """锁住权威运行行后校验；锁等待结束再用数据库时钟判断到期。"""
-    from service.research_events import ResearchRunLeaseLost
+    from service.research_events import TaskLeaseLost
     await cur.execute(
-        "SELECT session_id, user_id, owner_id, fencing_token FROM research_runs WHERE run_id = %s"
-        + (" FOR UPDATE" if lock else ""), (lease.run_id,),
+        "SELECT session_id, user_id, owner_id, fencing_token FROM tasks WHERE id = %s"
+        + (" FOR UPDATE" if lock else ""), (lease.task_id,),
     )
     row = await cur.fetchone()
-    if (row is None or row["session_id"] != lease.session_id
+    if (row is None or str(row["session_id"]) != str(lease.session_id)
             or (str(row["user_id"]) if row["user_id"] else None) != lease.user_id
             or row["owner_id"] != lease.owner_id or row["fencing_token"] != lease.fencing_token):
-        raise ResearchRunLeaseLost("执行租约已被接管，拒绝持久化研究结果")
+        raise TaskLeaseLost("执行租约已被接管，拒绝持久化研究结果")
     await cur.execute(
-        "SELECT (lease_until AT TIME ZONE 'UTC') > clock_timestamp() AS valid "
-        "FROM research_runs WHERE run_id = %s", (lease.run_id,),
+        "SELECT lease_until > clock_timestamp() AND status='running' AS valid "
+        "FROM tasks WHERE id = %s", (lease.task_id,),
     )
     if not (await cur.fetchone())["valid"]:
-        raise ResearchRunLeaseLost("执行租约已到期，拒绝持久化研究结果")
+        raise TaskLeaseLost("执行租约已到期，拒绝持久化研究结果")
 
 
 @asynccontextmanager
@@ -117,7 +117,7 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
         return type(self)(self.conn, lease=lease, serde=self.serde)
 
     def _require_thread(self, config):
-        if self.lease is None or config["configurable"]["thread_id"] != self.lease.run_id:
+        if self.lease is None or config["configurable"]["thread_id"] != self.lease.task_id:
             raise ValueError("检查点写入必须绑定当前 run 的执行租约")
 
     async def aput(self, config, checkpoint, metadata, new_versions):
@@ -164,7 +164,7 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
                 for value in _write_artifacts.get():
                     for artifact in artifacts(value):
                         if self.storage_coordinator is not None or artifact.get("storage_manifest") or artifact.get("storage_protocol"):
-                            coordinator = self.storage_coordinator or StorageCoordinator(self.conn, self.lease.run_id, lease=self.lease)
+                            coordinator = self.storage_coordinator or StorageCoordinator(self.conn, self.lease.task_id, lease=self.lease)
                             await coordinator.validate(cur, artifact)
                 yield cur
                 pending = _write_events.get()
@@ -177,7 +177,7 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
                         await cur.execute(
                             "SELECT type,blob FROM checkpoint_writes WHERE thread_id=%s "
                             "AND checkpoint_ns=%s AND checkpoint_id=%s AND task_id=%s AND channel='__return__'",
-                            (self.lease.run_id, reference["checkpoint_ns"],
+                            (self.lease.task_id, reference["checkpoint_ns"],
                              reference["checkpoint_id"], reference["task_id"]),
                         )
                         stored = await cur.fetchone()
@@ -227,12 +227,7 @@ async def checkpointer_lifespan(app: Any, database_url: Optional[str] = None):
     await pool.open()
     try:
         await pool.wait()
-        from .budget_schema import require_budget_schema
-        readiness = await asyncio.to_thread(require_budget_schema, database_url or checkpoint_database_url())
-        app.state.research_schema_readiness = readiness
-        if readiness["migration_review_required"]:
-            logger.warning("研究预算结构已核对，但迁移登记仍需审查：%s；未自动修改版本", readiness["revisions"])
-        logger.info("研究预算三表及字段、约束、索引、账号权限检查通过")
+
         app.state.research_checkpointer = LeaseFencedPostgresSaver(pool)
         app.state.research_checkpointer_pool = pool
         logger.info("LangGraph PostgreSQL 检查点连接池已就绪")

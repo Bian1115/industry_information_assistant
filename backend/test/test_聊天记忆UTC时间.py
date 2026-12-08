@@ -11,13 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 from core.time_utils import UTCDateTime, as_utc, utc_now
-from models.chat import ChatSession, ChatMessage, MemoryJob
-
-MIGRATION = Path(__file__).resolve().parents[1] / 'alembic/versions/20260924_0009_聊天记忆时间统一UTC.py'
-spec = importlib.util.spec_from_file_location('utc_migration', MIGRATION)
-migration = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(migration)
-
+from models.chat import ChatSession, ChatMessage
 
 class UTCTimeTests(unittest.TestCase):
     def test_clock_and_naive_legacy_are_utc(self):
@@ -44,50 +38,13 @@ class UTCTimeTests(unittest.TestCase):
         self.assertIsNone(column.process_result_value(None, postgresql.dialect()))
 
     def test_model_time_columns_declare_timestamptz(self):
-        for model in (ChatSession, ChatMessage, MemoryJob):
+        for model in (ChatSession, ChatMessage):
             for column in model.__table__.columns:
                 if isinstance(column.type, UTCDateTime):
                     with self.subTest(table=model.__tablename__, column=column.name):
                         self.assertEqual(column.type.compile(dialect=postgresql.dialect()), 'TIMESTAMP WITH TIME ZONE')
                         if column.default is not None:
                             self.assertEqual(column.default.arg(None).utcoffset(), timedelta(0))
-
-
-class UTCMigrationTests(unittest.TestCase):
-    def setUp(self):
-        self.bind = SimpleNamespace(dialect=postgresql.dialect())
-        self.inspector = Mock()
-        self.inspector.has_table.side_effect = lambda table: table == 'chat_messages'
-        self.inspector.get_columns.return_value = [{'name': 'created_at', 'type': sa.DateTime(timezone=False)}]
-
-    def test_requires_explicit_legacy_timezone_before_altering(self):
-        with patch.object(migration.op, 'get_bind', return_value=self.bind), patch.object(
-            migration.sa, 'inspect', return_value=self.inspector
-        ), patch.object(migration.context, 'get_x_argument', return_value={}), patch.object(
-            migration.op, 'alter_column'
-        ) as alter:
-            with self.assertRaisesRegex(RuntimeError, '核实旧时间原时区'):
-                migration.upgrade()
-            alter.assert_not_called()
-
-    def test_utc_conversion_uses_explicit_zone_not_database_session_setting(self):
-        with patch.object(migration.op, 'get_bind', return_value=self.bind), patch.object(
-            migration.sa, 'inspect', return_value=self.inspector
-        ), patch.object(migration.context, 'get_x_argument', return_value={'legacy_timezone': 'UTC'}), patch.object(
-            migration.op, 'alter_column'
-        ) as alter:
-            migration.upgrade()
-            self.assertEqual(alter.call_count, 1)
-            self.assertEqual(alter.call_args.kwargs['postgresql_using'], "created_at AT TIME ZONE 'UTC'")
-            self.assertTrue(alter.call_args.kwargs['type_'].timezone)
-
-    def test_existing_aware_columns_are_not_reinterpreted(self):
-        self.inspector.get_columns.return_value = [{'name': 'created_at', 'type': sa.DateTime(timezone=True)}]
-        with patch.object(migration.op, 'get_bind', return_value=self.bind), patch.object(
-            migration.sa, 'inspect', return_value=self.inspector
-        ), patch.object(migration.op, 'alter_column') as alter:
-            migration.upgrade()
-            alter.assert_not_called()
 
 
 if __name__ == '__main__':

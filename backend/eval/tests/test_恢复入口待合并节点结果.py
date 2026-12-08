@@ -25,7 +25,7 @@ from service.deep_research_v2.delivery import build_complete_event, checkpoint_i
 from service.deep_research_v2.graph import graph_config
 from service.deep_research_v2.service import DeepResearchV2Service
 from service.deep_research_v2.state import GRAPH_VERSION, create_initial_state
-from service.research_events import ResearchRunLease, ResearchRunLeaseConflict
+from service.research_events import TaskLease, TaskLeaseConflict
 from test_单主链路图 import make_agents
 from test_待合并节点结果恢复 import StopBeforeNextCheckpoint
 
@@ -34,9 +34,9 @@ routes = importlib.import_module('router.research_router')
 
 class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.run_id, self.session_id, self.turn_id = map(str, (uuid4(), uuid4(), uuid4()))
+        self.task_id, self.session_id, self.turn_id = map(str, (uuid4(), uuid4(), uuid4()))
         self.user = SimpleNamespace(id=uuid4())
-        self.run = SimpleNamespace(session_id=self.session_id, status='failed', graph_version=GRAPH_VERSION)
+        self.run = SimpleNamespace(session_id=self.session_id, turn_id=self.turn_id, status='running', lease_until=None, graph_version=GRAPH_VERSION)
         self.db = Mock()
         self.db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
             content='原始研究问题', turn_id=self.turn_id)
@@ -47,8 +47,8 @@ class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.app.dependency_overrides[routes.get_current_user_required] = lambda: self.user
         self.service = DeepResearchV2Service(checkpointer=InMemorySaver())
         self.executions = []
-        self.lease = ResearchRunLease(
-            run_id=self.run_id, session_id=self.session_id, owner_id='测试执行器', fencing_token=1,
+        self.lease = TaskLease(
+            task_id=self.task_id, session_id=self.session_id, owner_id='测试执行器', fencing_token=1,
             lease_until=datetime.utcnow() + timedelta(minutes=1), user_id=str(self.user.id))
 
     def snapshot(self, *, next_nodes=(), result=True, error=None, interrupts=(), status='running', exists=True):
@@ -74,12 +74,12 @@ class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch.object(routes, 'get_research_service', return_value=proxy))
             stack.enter_context(patch.object(routes, '_owned_run', return_value=self.run,
                 side_effect=None if owned else HTTPException(404, '未找到本人的研究运行')))
-            self.acquire = stack.enter_context(patch.object(routes, 'acquire_research_run_lease',
-                return_value=self.lease, side_effect=ResearchRunLeaseConflict('已有执行器') if lease_conflict else None))
-            stack.enter_context(patch.object(routes, 'release_research_run_lease', return_value=True))
+            self.acquire = stack.enter_context(patch.object(routes, 'acquire_task_lease',
+                return_value=self.lease, side_effect=TaskLeaseConflict('已有执行器') if lease_conflict else None))
+            stack.enter_context(patch.object(routes, 'release_task_lease', return_value=True))
             stack.enter_context(patch.object(routes, '_pending_events', return_value=replay_payloads or []))
             async with AsyncClient(transport=ASGITransport(app=self.app), base_url='http://test') as client:
-                path = f'/research/resume/{self.run_id}' if method == 'POST' else f'/research/runs/{self.run_id}/state'
+                path = f'/research/resume/{self.task_id}' if method == 'POST' else f'/research/runs/{self.task_id}/state'
                 return await client.request(method, path)
 
     async def test_saved_write_with_empty_next_is_admitted_and_exposed_as_resumable(self):
@@ -104,7 +104,7 @@ class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(state)).status_code, 200)
 
     async def test_storage_inconsistency_blocks_resume_and_exposes_reason(self):
-        state = await self.service.read_state(self.run_id)
+        state = await self.service.read_state(self.task_id)
         state.update(exists=True, resumable=False, delivery_ready=False, status="running")
         state["storage_reconciliation"] = {"status":"blocked", "blocked":True,
             "error_code":"research_storage_inconsistent", "reason":"检查点引用的临时正文不存在"}
@@ -171,18 +171,18 @@ class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(snapshot.values['research']['status'], 'completed')
                 delivered.append(snapshot)
                 return kwargs['recorder'].record(build_complete_event(
-                    snapshot.values['research'], run_id=self.run_id, checkpoint_id=checkpoint_id_of(snapshot)))
+                    snapshot.values['research'], task_id=self.task_id, checkpoint_id=checkpoint_id_of(snapshot)))
             return commit
 
         with patch.dict(os.environ, {'CONTEXT_ABLATION_CONFIG': '', 'AGENT_COMPRESSION_CONFIG': '',
                                      'AGENT_SUMMARY_STRATEGY': 'incremental-v3'}), patch.object(
             service_module, 'make_commit_result', side_effect=commit_factory
         ), patch.object(research_control, 'cache', Mock(get=Mock(return_value=None))), patch.object(
-            service_module, 'release_research_run_lease', return_value=True
+            service_module, 'release_task_lease', return_value=True
         ):
             with patch.object(service_module, 'create_agents', return_value=first_agents):
                 first = [chunk async for chunk in service.research(
-                    query='原始研究问题', session_id=self.session_id, user_id=str(self.user.id), run_id=self.run_id,
+                    query='原始研究问题', session_id=self.session_id, user_id=str(self.user.id), task_id=self.task_id,
                     persist_events=False, allowed_domains=[])]
             self.assertTrue(saver.failed)
             self.assertIn('注入下一检查点写入中断', first[-2])
@@ -199,16 +199,16 @@ class ResumeEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             events = [json.loads(line[6:]) for line in response.text.splitlines()
                       if line.startswith('data: ') and line != 'data: [DONE]']
-            self.assertEqual([event['phase'] for event in events if event['type'] == 'phase'], ['reviewing'])
-            self.assertEqual(events[-1]['type'], 'research_complete')
+            self.assertEqual([event['payload']['phase'] for event in events if event['event_type'] == 'phase'], ['reviewing'])
+            self.assertEqual(events[-1]['event_type'], 'task_completed')
             self.assertEqual(len(delivered), 1)
             self.assertEqual(len(first_agents['writer'].calls), 1)
             self.assertEqual(resumed_agents['writer'].calls, [])
             self.assertEqual(len(resumed_agents['critic'].calls), 1)
             final = await service_module.build_graph(
-                resumed_agents, saver, run_id=self.run_id, user_id=None, session_id=self.session_id,
-                execute_stage=service_module.make_execute_stage(run_id=self.run_id, session_id=self.session_id)
-            ).aget_state(graph_config(self.run_id))
+                resumed_agents, saver, task_id=self.task_id, user_id=None, session_id=self.session_id,
+                execute_stage=service_module.make_execute_stage(task_id=self.task_id, session_id=self.session_id)
+            ).aget_state(graph_config(self.task_id))
             self.assertEqual(final.next, ())
             self.assertEqual(final.values['research']['status'], 'completed')
 

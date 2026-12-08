@@ -73,21 +73,18 @@ class ConversationService:
         turn_id: str,
         content: str,
         *,
-        execution_mode: str = "chat",
-        run_id: Optional[str] = None,
-        research_status: Optional[str] = None,
+        task_id: Optional[str] = None,
     ) -> ChatMessage:
         session = self.require_session(db, str(session.id), str(session.user_id), for_update=True)
         existing = self.get_turn_message(db, str(session.id), turn_id, "user")
         if existing:
+            db.commit()  # 同轮重试也释放会话行锁，再由租约事务锁任务。
             return existing
 
         message = ChatMessage(
             session_id=session.id,
             turn_id=UUID(str(turn_id)),
-            execution_mode=execution_mode,
-            run_id=run_id,
-            research_status=research_status,
+            task_id=UUID(str(task_id)) if task_id else None,
             role="user",
             content=content,
         )
@@ -121,9 +118,7 @@ class ConversationService:
         thinking: Optional[str] = None,
         references_data: Optional[dict] = None,
         image_results: Optional[list] = None,
-        execution_mode: str = "chat",
-        run_id: Optional[str] = None,
-        research_status: Optional[str] = None,
+        task_id: Optional[str] = None,
         replace_clarification: bool = False,
     ) -> ChatMessage:
         """把助手消息写进调用方的事务，但**不提交**。
@@ -134,32 +129,28 @@ class ConversationService:
         """
         session = self.require_session(db, session_id, user_id, for_update=True)
         existing = self.get_turn_message(db, session_id, turn_id, "assistant")
-        replacing = bool(existing and replace_clarification and execution_mode == "research"
-                         and research_status == "completed" and run_id
-                         and existing.execution_mode == "chat"
-                         and existing.research_status == "clarification" and existing.run_id is None)
+        replacing = bool(existing and replace_clarification and task_id
+                         and existing.task_id is None
+                         and ((existing.references_data or {}).get("session_task") or {}).get("status") == "clarify")
         if existing and not replacing:
             return existing
         if replacing:
             user_message = self.get_turn_message(db, session_id, turn_id, "user")
-            if not user_message or user_message.run_id != run_id or user_message.execution_mode != "research":
+            if not user_message or str(user_message.task_id) != str(task_id):
                 raise ValueError("澄清消息没有关联本轮研究用户消息，拒绝替换交付")
             previous = {"id": str(existing.id), "content": existing.content,
                         "thinking": existing.thinking, "references_data": deepcopy(existing.references_data),
-                        "execution_mode": existing.execution_mode, "run_id": existing.run_id,
-                        "research_status": existing.research_status, "created_at": str(existing.created_at)}
+                        "task_id": None, "created_at": str(existing.created_at)}
             message = existing
             message.content, message.thinking = content, thinking
             message.references_data = {**(references_data or {}), "previous_clarification": previous}
             message.image_results = image_results
-            message.execution_mode, message.run_id, message.research_status = execution_mode, run_id, research_status
+            message.task_id = UUID(str(task_id))
         else:
             message = ChatMessage(
                 session_id=session.id,
                 turn_id=UUID(str(turn_id)),
-                execution_mode=execution_mode,
-                run_id=run_id,
-                research_status=research_status,
+                task_id=UUID(str(task_id)) if task_id else None,
                 role="assistant",
                 content=content,
                 thinking=thinking,
@@ -171,14 +162,6 @@ class ConversationService:
         session.expires_at = session_expiry_time(session.updated_at)
         db.flush()
 
-        # 保留会话摘要调用点；当前策略在下次模型调用前生成滚动摘要。
-        from service.semantic_context_service import enqueue_semantic_context_if_due
-
-        enqueue_semantic_context_if_due(
-            db,
-            user_id=str(user_id),
-            session_id=str(session_id),
-        )
         return message
 
     def save_assistant_message(
@@ -192,9 +175,7 @@ class ConversationService:
         thinking: Optional[str] = None,
         references_data: Optional[dict] = None,
         image_results: Optional[list] = None,
-        execution_mode: str = "chat",
-        run_id: Optional[str] = None,
-        research_status: Optional[str] = None,
+        task_id: Optional[str] = None,
     ) -> ChatMessage:
         try:
             message = self.stage_assistant_message(
@@ -206,9 +187,7 @@ class ConversationService:
                 thinking=thinking,
                 references_data=references_data,
                 image_results=image_results,
-                execution_mode=execution_mode,
-                run_id=run_id,
-                research_status=research_status,
+                task_id=task_id,
             )
             db.commit()
         except IntegrityError:

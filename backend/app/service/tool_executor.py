@@ -197,7 +197,7 @@ class ToolExecutor:
             params,
             ToolCallContext(
                 session_id=metadata.get("session_id"),
-                run_id=metadata.get("run_id"),
+                task_id=metadata.get("task_id"),
                 user_id=metadata.get("user_id"),
                 approved=tool_name in set(metadata.get("approved_tools") or []),
                 metadata={"react_context": context},

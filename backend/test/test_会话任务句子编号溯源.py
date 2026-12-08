@@ -185,7 +185,7 @@ class NumberedGraphInputTests(unittest.IsolatedAsyncioTestCase):
             "service.qwen_token_counter.get_qwen_token_counter", return_value=CharCounter()
         ), patch.dict(os.environ, {"SESSION_RESEARCH_INHERITANCE_ENABLED": "1", "CONTEXT_ABLATION_CONFIG": "", "AGENT_COMPRESSION_CONFIG": ""}):
             result = await service()._graph_input(graph, {}, resume=False, query=QUERY,
-                session_id="session", user_id="user", run_id="child", allowed_domains=None,
+                session_id="session", user_id="user", task_id="child", allowed_domains=None,
                 research_context=context.to_dict())
         state = result["research"]
         self.assertEqual(state["execution_plan"], "edit")

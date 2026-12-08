@@ -27,6 +27,7 @@ class Task(Base):
     error_message = Column(Text)
     graph_version = Column(String(32))
     final_checkpoint_id = Column(String(64))
+    # 指向同任务 task_completed 事件的 intent_id。
     delivered_event_id = Column(UUID(as_uuid=True))
     created_at = Column(UTCDateTime(), nullable=False, server_default=db_now())
     started_at = Column(UTCDateTime())
@@ -49,6 +50,7 @@ class TaskEvent(Base):
 
     task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
     seq = Column(Integer, primary_key=True)
+    intent_id = Column(UUID(as_uuid=True), nullable=False)
     event_type = Column(String(64), nullable=False)
     item_id = Column(String(128))
     parent_item_id = Column(String(128))
@@ -58,6 +60,7 @@ class TaskEvent(Base):
     created_at = Column(UTCDateTime(), nullable=False, server_default=db_now())
 
     __table_args__ = (
+        UniqueConstraint("task_id", "intent_id", name="uq_task_events_task_intent"),
         CheckConstraint("seq >= 1", name="ck_task_events_seq"),
         CheckConstraint("attempt >= 1", name="ck_task_events_attempt"),
     )

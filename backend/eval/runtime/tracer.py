@@ -32,7 +32,7 @@ import atexit
 import logging
 import threading
 import contextvars
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -103,12 +103,14 @@ class trace_context:
         user_id: Optional[str] = None,
         query: Optional[str] = None,
         state: Optional[Dict[str, Any]] = None,
+        task_id: Optional[str] = None,
     ):
         self._payload = {
             "session_id": session_id,
             "user_id": user_id,
             "query": query,
             "state": state,
+            "task_id": task_id,
         }
         self._token = None
 
@@ -142,7 +144,7 @@ def _current_context() -> Dict[str, Any]:
 
         return {
             "session_id": ctx.get("session_id"),
-            "run_id": state.get("_run_id") if isinstance(state, dict) else None,
+            "task_id": ctx.get("task_id") or (state.get("_task_id") if isinstance(state, dict) else None),
             "user_id": ctx.get("user_id"),
             "query": ctx.get("query") or (state.get("query") if isinstance(state, dict) else None),
             "phase": phase,
@@ -165,7 +167,7 @@ _dropped = 0
 def _write_one(record: Dict[str, Any]) -> None:
     """把一条记录写进 agent_runs 表。"""
     from core.database import SessionLocal
-    from eval.models import AgentRun
+    from models.agent_run import AgentRun
 
     db = SessionLocal()
     try:
@@ -246,7 +248,7 @@ from .langfuse_tracing import (  # noqa: E402
 def _export_langfuse(record, system_prompt, user_prompt, output):
     record_generation(
         record, system_prompt, user_prompt, output,
-        run_id=_current_context().get("run_id"),
+        task_id=str(record["task_id"]),
     )
 
 
@@ -301,20 +303,14 @@ def record_llm_call(
             completion_tokens = getattr(usage, "completion_tokens", None)
             total_tokens = getattr(usage, "total_tokens", None)
 
-        user_id = ctx.get("user_id")
-        # user_id 存的是字符串，写库前交给 SQLAlchemy 转 UUID；
-        # 格式非法时直接置空，不能让脏数据把整条追踪记录搞挂
-        if user_id is not None:
-            try:
-                import uuid as _uuid
-                user_id = _uuid.UUID(str(user_id))
-            except (ValueError, AttributeError, TypeError):
-                user_id = None
-
+        import uuid as _uuid
+        # 在发起模型调用的线程捕获任务身份，队列线程不能再读取 ContextVar。
+        task_id = ctx.get("task_id")
+        if task_id is None:
+            return  # 澄清/预处理与工具实验没有业务任务，不伪造外键。
+        task_id = _uuid.UUID(str(task_id))
         record = {
-            "session_id": ctx.get("session_id") or "unknown",
-            "user_id": user_id,
-            "query": ctx.get("query"),
+            "task_id": task_id,
             "agent_name": agent_name,
             "model": model,
             "phase": ctx.get("phase"),
@@ -332,7 +328,7 @@ def record_llm_call(
             "parse_strategy": parse_strategy,
             "input_preview": _truncate(f"[system]\n{system_prompt}\n\n[user]\n{user_prompt}"),
             "output_preview": _truncate(output),
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
 
         if defer_parse:

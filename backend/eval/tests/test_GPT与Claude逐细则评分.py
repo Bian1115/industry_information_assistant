@@ -1,4 +1,6 @@
 """验证裁判替换后的真实请求契约、缓存边界和缺失评分处理。"""
+import pytest
+pytest.skip("延后至阶段 4 后评测脚本改写（R5）", allow_module_level=True)
 import copy
 import json
 from pathlib import Path

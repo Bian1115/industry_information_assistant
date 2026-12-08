@@ -18,7 +18,7 @@ from service.deep_research_v2 import service as service_module
 from service.deep_research_v2.delivery import build_complete_event, checkpoint_id_of
 from service.deep_research_v2.graph import graph_config
 from service.deep_research_v2.service import (
-    DeepResearchV2Service, LegacyRunNotResumableError, ResearchStatePausedError,
+    DeepResearchV2Service, LegacyRunNotResumableError, ResearchStateInterruptedError,
 )
 from service.deep_research_v2.state import create_initial_state
 from service import research_control
@@ -44,7 +44,7 @@ async def resume_input(state):
     graph = SimpleNamespace(aget_state=AsyncMock(return_value=state))
     return await DeepResearchV2Service()._graph_input(
         graph, graph_config(RUN), resume=True, query='不应重新提交的输入',
-        session_id=SESSION, user_id='测试用户', run_id=RUN,
+        session_id=SESSION, user_id='测试用户', task_id=RUN,
         research_context=None, allowed_domains=None,
     )
 
@@ -71,14 +71,14 @@ class ResumeAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 await resume_input(snapshot(research=research, tasks=tasks))
 
     async def test_empty_unfinished_checkpoint_is_paused_instead_of_reported_finished(self):
-        with self.assertRaisesRegex(ResearchStatePausedError, '研究尚未完成'):
+        with self.assertRaisesRegex(ResearchStateInterruptedError, '研究尚未完成'):
             await resume_input(snapshot())
 
     async def test_missing_result_error_and_interrupt_are_not_saved_success(self):
         cases = [saved_task(), saved_task(result={'research': {}}, error=RuntimeError('节点失败')),
                  saved_task(result={'research': {}}, interrupts=(Interrupt('等待输入', id='测试中断'),))]
         for task in cases:
-            with self.subTest(task=task), self.assertRaises(ResearchStatePausedError):
+            with self.subTest(task=task), self.assertRaises(ResearchStateInterruptedError):
                 await resume_input(snapshot(tasks=(task,)))
 
     async def test_missing_graph_state_remains_non_resumable(self):
@@ -125,12 +125,12 @@ class SavedResultGraphIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state.next, ())
                 delivered.append(state)
                 return kwargs['recorder'].record(build_complete_event(
-                    state.values['research'], run_id=RUN, checkpoint_id=checkpoint_id_of(state)))
+                    state.values['research'], task_id=RUN, checkpoint_id=checkpoint_id_of(state)))
             return commit
 
         async def collect(service, *, resume):
             return [chunk async for chunk in service.research(
-                query='原始研究问题', session_id=SESSION, user_id='测试用户', run_id=RUN,
+                query='原始研究问题', session_id=SESSION, user_id='测试用户', task_id=RUN,
                 resume=resume, persist_events=False, allowed_domains=[],
             )]
 
@@ -143,14 +143,14 @@ class SavedResultGraphIntegration(unittest.IsolatedAsyncioTestCase):
             first = await collect(DeepResearchV2Service(checkpointer=saver), resume=False)
             first_events = [json.loads(chunk[6:]) for chunk in first if chunk != 'data: [DONE]\n\n']
             self.assertTrue(saver.failed)
-            self.assertEqual(first_events[-1]['type'], 'error')
-            self.assertIn('下一检查点写入中断', first_events[-1]['content'])
+            self.assertEqual(first_events[-1]['event_type'], 'error')
+            self.assertIn('下一检查点写入中断', first_events[-1]['payload']['content'])
             self.assertEqual(delivered, [])
 
             graph = service_module.build_graph(
-                resumed_agents, saver, run_id=RUN, user_id='测试用户', session_id=SESSION,
+                resumed_agents, saver, task_id=RUN, user_id='测试用户', session_id=SESSION,
                 execute_stage=service_module.make_execute_stage(
-                    run_id=RUN, session_id=SESSION,
+                    task_id=RUN, session_id=SESSION,
                     agents_of=service_module.agents_by_phase(resumed_agents)),
             )
             state = await graph.aget_state(graph_config(RUN))
@@ -164,10 +164,10 @@ class SavedResultGraphIntegration(unittest.IsolatedAsyncioTestCase):
             # 新服务、新Agent实例复用序列化检查点；不能依赖旧Agent中的计算缓存。
             resumed = await collect(DeepResearchV2Service(checkpointer=saver), resume=True)
             events = [json.loads(chunk[6:]) for chunk in resumed if chunk != 'data: [DONE]\n\n']
-            self.assertEqual(events[0]['type'], 'research_resumed')
-            self.assertEqual([e['phase'] for e in events if e['type'] == 'phase'], resumed_phases)
-            self.assertEqual(events[-1]['type'], 'research_complete')
-            self.assertEqual(events[-1]['completion_reason'], 'passed')
+            self.assertEqual(events[0]['event_type'], 'research_resumed')
+            self.assertEqual([e['payload']['phase'] for e in events if e['event_type'] == 'phase'], resumed_phases)
+            self.assertEqual(events[-1]['event_type'], 'task_completed')
+            self.assertEqual(events[-1]['payload']['completion_reason'], 'passed')
             self.assertEqual(len(delivered), 1)
             self.assertEqual(len(first_agents[completed_agent].calls), 1)
             self.assertEqual(resumed_agents[completed_agent].calls, [])

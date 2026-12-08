@@ -1,7 +1,7 @@
 # Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
 # 未经授权，禁止转售或仿制。
 
-"""研究任务的 run_id 级取消控制。
+"""研究任务的 task_id 级取消控制。
 
 Redis 负责跨进程传递取消信号，本地 ``asyncio.Event`` 负责让当前进程中
 正在等待 LLM/工具的协程立即醒来。旧的 session_id 取消键仍保留兼容。
@@ -34,7 +34,7 @@ class ResearchCancelledError(asyncio.CancelledError):
 
 @dataclass
 class ResearchCancellationToken:
-    run_id: str
+    task_id: str
     session_id: str
     _event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -44,7 +44,7 @@ class ResearchCancellationToken:
     def is_cancelled(self) -> bool:
         if self._event.is_set():
             return True
-        result = cache.get(f"{CANCEL_KEY_PREFIX}{self.run_id}")
+        result = cache.get(f"{CANCEL_KEY_PREFIX}{self.task_id}")
         if result and result.get("cancelled", False):
             self._event.set()
             return True
@@ -67,23 +67,23 @@ class ResearchCancellationToken:
             raise ResearchCancelledError("研究已被用户取消")
 
 
-def create_cancellation_token(run_id: str, session_id: str) -> ResearchCancellationToken:
-    token = ResearchCancellationToken(run_id=run_id, session_id=session_id)
-    _tokens[run_id] = token
+def create_cancellation_token(task_id: str, session_id: str) -> ResearchCancellationToken:
+    token = ResearchCancellationToken(task_id=task_id, session_id=session_id)
+    _tokens[task_id] = token
     return token
 
 
-def release_cancellation_token(run_id: str) -> None:
-    _tokens.pop(run_id, None)
+def release_cancellation_token(task_id: str) -> None:
+    _tokens.pop(task_id, None)
 
 
-def request_cancel(run_id: str, session_id: Optional[str] = None) -> None:
+def request_cancel(task_id: str, session_id: Optional[str] = None) -> None:
     cache.set(
-        f"{CANCEL_KEY_PREFIX}{run_id}",
-        {"cancelled": True, "run_id": run_id, "session_id": session_id},
+        f"{CANCEL_KEY_PREFIX}{task_id}",
+        {"cancelled": True, "task_id": task_id, "session_id": session_id},
         expire=300,
     )
-    token = _tokens.get(run_id)
+    token = _tokens.get(task_id)
     if token is not None:
         token.cancel()
 
@@ -99,17 +99,17 @@ def request_legacy_session_cancel(session_id: str) -> None:
             token.cancel()
 
 
-def clear_cancel_flag(run_id: str, session_id: Optional[str] = None) -> None:
-    cache.delete(f"{CANCEL_KEY_PREFIX}{run_id}")
+def clear_cancel_flag(task_id: str, session_id: Optional[str] = None) -> None:
+    cache.delete(f"{CANCEL_KEY_PREFIX}{task_id}")
     if session_id:
         cache.delete(f"{LEGACY_CANCEL_KEY_PREFIX}{session_id}")
 
 
-def is_research_cancelled(run_id: str, session_id: Optional[str] = None) -> bool:
-    token = _tokens.get(run_id)
+def is_research_cancelled(task_id: str, session_id: Optional[str] = None) -> bool:
+    token = _tokens.get(task_id)
     if token is not None:
         return token.is_cancelled()
-    result = cache.get(f"{CANCEL_KEY_PREFIX}{run_id}")
+    result = cache.get(f"{CANCEL_KEY_PREFIX}{task_id}")
     if result and result.get("cancelled", False):
         return True
     if session_id:

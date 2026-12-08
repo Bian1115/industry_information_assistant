@@ -23,7 +23,7 @@ class TerminalDeliveryTests(unittest.IsolatedAsyncioTestCase):
     def terminal_snapshot(self):
         state = self.entry.snapshot(status='completed', result=False)
         state.tasks = ()
-        state.config = {'configurable': {'thread_id': self.entry.run_id, 'checkpoint_id': '已提交终态检查点'}}
+        state.config = {'configurable': {'thread_id': self.entry.task_id, 'checkpoint_id': '已提交终态检查点'}}
         return state
 
     async def test_terminal_report_is_delivered_without_graph_execution(self):
@@ -35,13 +35,13 @@ class TerminalDeliveryTests(unittest.IsolatedAsyncioTestCase):
             def commit(snapshot):
                 commits.append(snapshot)
                 return kwargs['recorder'].record(build_complete_event(
-                    snapshot.values['research'], run_id=entry.run_id, checkpoint_id=checkpoint_id_of(snapshot)))
+                    snapshot.values['research'], task_id=entry.task_id, checkpoint_id=checkpoint_id_of(snapshot)))
             return commit
 
         proxy = SimpleNamespace(read_state=entry.service.read_state,
             research=lambda **kwargs: entry.service.research(**kwargs, persist_events=False))
         with patch.object(service_module, 'make_commit_result', side_effect=factory), patch.object(
-            service_module, 'release_research_run_lease', return_value=True
+            service_module, 'release_task_lease', return_value=True
         ), patch.object(research_control, 'cache', Mock(get=Mock(return_value=None))), patch.object(
             entry.service, '_graph_input', AsyncMock(side_effect=AssertionError('终态不得重建图输入'))
         ) as graph_input:
@@ -53,8 +53,8 @@ class TerminalDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             events = [json.loads(line[6:]) for line in response.text.splitlines()
                       if line.startswith('data: ') and line != 'data: [DONE]']
-            self.assertEqual([event['type'] for event in events], ['research_complete'])
-            self.assertEqual(events[0]['data']['final_report'], '已保存的写作结果')
+            self.assertEqual([event['event_type'] for event in events], ['task_completed'])
+            self.assertEqual(events[0]['payload']['final_report'], '已保存的写作结果')
             self.assertEqual(len(commits), 1)
             self.assertEqual(commits[0].config['configurable']['checkpoint_id'], '已提交终态检查点')
             self.assertTrue(response.text.endswith('data: [DONE]\n\n'))
@@ -66,11 +66,11 @@ class TerminalDeliveryTests(unittest.IsolatedAsyncioTestCase):
             research=lambda **kwargs: entry.service.research(**kwargs, persist_events=False))
         with patch.object(service_module, 'make_commit_result', return_value=Mock(
             side_effect=ResearchDeliveryError('注入交付事务失败'))), patch.object(
-            service_module, 'release_research_run_lease', return_value=True
+            service_module, 'release_task_lease', return_value=True
         ), patch.object(research_control, 'cache', Mock(get=Mock(return_value=None))):
             response = await entry.request(self.terminal_snapshot(), proxy=proxy)
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn('research_complete', response.text)
+        self.assertNotIn('task_completed', response.text)
         self.assertIn('research_delivery_failed', response.text)
 
     async def test_delivered_report_replays_existing_event_without_lease_or_execution(self):
@@ -81,7 +81,7 @@ class TerminalDeliveryTests(unittest.IsolatedAsyncioTestCase):
         view = (await entry.request(state, 'GET')).json()['state']
         self.assertFalse(view['delivery_pending'])
         self.assertFalse(view['resumable'])
-        event = {'type': 'research_complete', 'seq': 42, 'run_id': entry.run_id, 'data': {'final_report': '已有报告'}}
+        event = {'event_type': 'task_completed', 'seq': 42, 'task_id': entry.task_id, 'payload': {'final_report': '已有报告'}}
         response = await entry.request(state, replay_payloads=[event])
         self.assertEqual(response.status_code, 200)
         self.assertIn('"seq": 42', response.text)

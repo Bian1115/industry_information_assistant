@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PRESET_DIR = BACKEND_DIR / "eval" / "configs" / "上下文压缩消融"
 AGENTS = ("ChiefArchitect", "DeepScout", "DataAnalyst", "LeadWriter", "CriticMaster")
-OUTPUT_LIMITS = dict(zip(AGENTS, (3000, 6000, 3000, 60000, 6000)))
+OUTPUT_LIMITS = dict(zip(AGENTS, (3000, 6000, 3000, 60000, 16000)))
 # 新运行的部署默认预算；250k 按 250,000 token 计，已有冻结配置不变。
 DEFAULT_CONTEXT_WINDOW = 250000
 DEFAULT_MAX_INPUT = 65536

@@ -27,7 +27,7 @@ from starlette.status import (
 
 from core.database import SessionLocal, get_db
 from models.chat import ChatMessage
-from models.research import AgentEvent, ResearchRun
+from models.task import TaskEvent, Task
 from models.user import User
 from router.auth_router import get_current_user_required
 from service.conversation_service import ConversationNotFoundError, get_conversation_service
@@ -45,12 +45,14 @@ from service.research_control import (
     is_research_cancelled as is_run_cancelled,
     request_cancel,
 )
+from core.time_utils import as_utc, utc_now
+from core.ownership import require_owned_task, resource_uuid
 from service.research_events import (
     ResearchEventPersistenceError,
-    ResearchRunLeaseConflict,
-    ResearchRunLeaseLost,
-    acquire_research_run_lease,
-    release_research_run_lease,
+    TaskLeaseConflict,
+    TaskLeaseLost,
+    acquire_task_lease,
+    release_task_lease,
     replay_events,
 )
 
@@ -102,25 +104,22 @@ def get_research_service(request: Request) -> DeepResearchV2Service:
     return DeepResearchV2Service(checkpointer=checkpointer)
 
 
-def _replay_research_message(message: ChatMessage) -> AsyncGenerator[str, None]:
-    """同一 turn 已有交付结果时直接回放，不重复执行研究。"""
-
+def _replay_research_message(message: ChatMessage, db=None, user_id=None) -> AsyncGenerator[str, None]:
+    clarification = ((message.references_data or {}).get("session_task") or {}).get("status") == "clarify"
+    payloads = [] if clarification else _pending_events(db, str(message.task_id), user_id, 0)
     async def generator():
-        if message.research_status == "clarification":
-            yield f"data: {json.dumps({'type': 'session_clarification', 'content': message.content, 'question': message.content, 'run_id': str(message.turn_id or '')}, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-        event = {
-            "type": "research_complete",
-            "final_report": message.content,
-            "references": (message.references_data or {}).get("references", []),
-            "replayed": True,
-            "run_id": str(message.run_id or message.turn_id),
-        }
-        yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        if clarification:
+            yield "data: " + json.dumps({"type": "session_clarification", "content": message.content,
+                "question": message.content, "turn_id": str(message.turn_id)}, ensure_ascii=False) + "\n\n"
+        else:
+            for payload in payloads:
+                yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
         yield "data: [DONE]\n\n"
-
     return generator()
+
+
+def _lease_expired(task):
+    return task.status == "running" and (task.lease_until is None or as_utc(task.lease_until) <= utc_now())
 
 
 async def _stream_with_lease(
@@ -133,7 +132,7 @@ async def _stream_with_lease(
     try:
         async for chunk in stream:
             yield chunk
-    except (ResearchEventPersistenceError, ResearchRunLeaseLost):
+    except (ResearchEventPersistenceError, TaskLeaseLost):
         logger.exception("研究事件未可靠提交，终止流")
         await asyncio.to_thread(on_failure)
         raise
@@ -144,7 +143,7 @@ async def _stream_with_lease(
         finally:
             # service 正常收尾时已按真实终态释放；这里只兜底消费者侧异常，
             # 旧 token 下的重复释放不会覆盖已写入的终态。
-            await asyncio.to_thread(release_research_run_lease, run_lease, "paused")
+            await asyncio.to_thread(release_task_lease, run_lease, "running")
 
 
 @router.post("/stream", status_code=HTTP_200_OK)
@@ -173,7 +172,6 @@ async def stream_research(
 
     user_message = conversations.save_user_message(
         db, session, turn_id, request.query,
-        execution_mode="research", run_id=turn_id, research_status="running",
     )
     if user_message.content != request.query:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail="turn_id 已用于另一条用户消息")
@@ -181,7 +179,7 @@ async def stream_research(
     completed = conversations.get_turn_message(db, session_id, turn_id, "assistant")
     if completed:
         return StreamingResponse(
-            _replay_research_message(completed), media_type="text/event-stream"
+            _replay_research_message(completed, db, user_id), media_type="text/event-stream"
         )
 
     try:
@@ -208,25 +206,22 @@ async def stream_research(
     task = research_context.get("session_task") or {}
     if task.get("status") == "clarify":
         question = task["clarification_question"]
-        user_message.research_status = "clarification"
-        user_message.execution_mode = "chat"
-        user_message.run_id = None
+        user_message.task_id = None
         assistant = conversations.save_assistant_message(db, session_id, user_id, turn_id, question,
-            execution_mode="chat", research_status="clarification",
             references_data={"session_task": task, "session_task_metrics": research_context.get("task_metrics", {})})
         return StreamingResponse(_replay_research_message(assistant), media_type="text/event-stream")
 
     try:
         run_lease = await asyncio.to_thread(
-            acquire_research_run_lease,
-            run_id=turn_id, session_id=session_id, user_id=user_id,
+            acquire_task_lease,
+            turn_id=turn_id, session_id=session_id, user_id=user_id,
         )
-    except ResearchRunLeaseConflict as exc:
+    except TaskLeaseConflict as exc:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     stream = service.research(
         query=request.query, session_id=session_id, user_id=user_id,
-        run_id=turn_id, turn_id=turn_id,
+        task_id=run_lease.task_id, turn_id=turn_id,
         research_context=research_context,
         allowed_domains=request.allowed_domains,
         lease=run_lease,
@@ -239,27 +234,27 @@ async def stream_research(
     return StreamingResponse(
         _stream_with_lease(
             stream, run_lease,
-            on_failure=lambda: _mark_turn_status(session_id, turn_id, "failed"),
+            on_failure=lambda: release_task_lease(run_lease, "running"),
         ),
         media_type="text/event-stream",
     )
 
 
-@router.post("/resume/{run_id}", status_code=HTTP_200_OK)
+@router.post("/resume/{task_id}", status_code=HTTP_200_OK)
 async def resume_research(
-    run_id: UUID,
+    task_id: UUID,
     http_request: Request,
     after_seq: int = Query(0, ge=0, description="客户端已应用的最后事件序号"),
     current_user: User = Depends(get_current_user_required),
     db: Session = Depends(get_db),
 ):
     """从图检查点继续一次技术中断的研究（仅限本人的运行）。"""
-    run_id = str(run_id)
+    task_id = str(task_id)
     user_id = str(current_user.id)
     service = get_research_service(http_request)
-    run = _owned_run(db, run_id, user_id)
+    run = _owned_run(db, task_id, user_id)
 
-    state = await service.read_state(run_id)
+    state = await service.read_state(task_id)
     if (state.get("storage_reconciliation") or {}).get("blocked"):
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=state["storage_reconciliation"])
     if not state["exists"]:
@@ -277,7 +272,7 @@ async def resume_research(
 
     if state["delivery_ready"] and getattr(run, "delivered_event_id", None):
         # 已交付只重放账本，不获取新租约或重复进入图执行/交付事务。
-        replay_payloads = _pending_events(db, run_id, current_user.id, after_seq)
+        replay_payloads = _pending_events(db, task_id, current_user.id, after_seq)
 
         async def replay_completed() -> AsyncGenerator[str, None]:
             for payload in replay_payloads:
@@ -286,37 +281,40 @@ async def resume_research(
 
         return StreamingResponse(replay_completed(), media_type="text/event-stream")
 
+    if not _lease_expired(run):
+        raise HTTPException(status_code=409, detail="任务未中断或仍有有效租约")
+
     original = (
         db.query(ChatMessage)
-        .filter(ChatMessage.run_id == run_id, ChatMessage.role == "user")
+        .filter(ChatMessage.task_id == UUID(str(task_id)), ChatMessage.role == "user")
         .first()
     )
     try:
         run_lease = await asyncio.to_thread(
-            acquire_research_run_lease,
-            run_id=run_id, session_id=run.session_id, user_id=user_id,
+            acquire_task_lease,
+            task_id=task_id, session_id=str(run.session_id), user_id=user_id,
         )
-    except ResearchRunLeaseConflict as exc:
+    except TaskLeaseConflict as exc:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    replay_payloads = _pending_events(db, run_id, current_user.id, after_seq)
+    replay_payloads = _pending_events(db, task_id, current_user.id, after_seq)
 
     async def generate() -> AsyncGenerator[str, None]:
         # 先补发客户端游标之后已落账的事件，再继续执行。
-        # 前端仍按 (run_id, seq) 去重，因此重复拉取是安全的。
+        # 前端仍按 (task_id, seq) 去重，因此重复拉取是安全的。
         for payload in replay_payloads:
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
         try:
             async for chunk in service.research(
                 query=original.content if original else "",
-                session_id=run.session_id, user_id=user_id, run_id=run_id,
-                turn_id=str(original.turn_id) if original and original.turn_id else None,
+                session_id=str(run.session_id), user_id=user_id, task_id=task_id,
+                turn_id=str(run.turn_id),
                 resume=True, lease=run_lease,
             ):
                 yield chunk
         except LegacyRunNotResumableError as exc:
             yield "data: " + json.dumps({
-                "type": "error", "run_id": run_id, "content": str(exc),
+                "type": "error", "task_id": task_id, "content": str(exc),
                 "error_code": "legacy_run_not_resumable",
             }, ensure_ascii=False) + "\n\n"
             yield "data: [DONE]\n\n"
@@ -333,7 +331,7 @@ async def resume_research(
 @router.post("/cancel/{session_id}", status_code=HTTP_200_OK)
 async def cancel_research(
     session_id: str,
-    run_id: str = Query(..., description="本次研究运行 ID"),
+    task_id: str = Query(..., description="本次研究运行 ID"),
     current_user: User = Depends(get_current_user_required),
     db: Session = Depends(get_db),
 ):
@@ -342,34 +340,35 @@ async def cancel_research(
         get_conversation_service().require_session(db, session_id, str(current_user.id))
     except ConversationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    request_cancel(run_id, session_id)
-    logger.info("Research cancellation requested: session=%s run=%s", session_id, run_id)
-    return {"success": True, "message": "Research cancellation requested", "run_id": run_id}
+    require_owned_task(db, session_id=session_id, user_id=current_user.id,
+                       task=_owned_run(db, task_id, str(current_user.id)))
+    request_cancel(task_id, session_id)
+    logger.info("Research cancellation requested: session=%s run=%s", session_id, task_id)
+    return {"success": True, "message": "Research cancellation requested", "task_id": task_id}
 
 
-@router.get("/runs/{run_id}/state", status_code=HTTP_200_OK)
+@router.get("/runs/{task_id}/state", status_code=HTTP_200_OK)
 async def get_run_state(
-    run_id: UUID,
+    task_id: UUID,
     http_request: Request,
     current_user: User = Depends(get_current_user_required),
     db: Session = Depends(get_db),
 ):
     """读取本人某次研究的图状态（业务底稿与执行位置）。"""
-    run_id = str(run_id)
-    run = _owned_run(db, run_id, str(current_user.id))
+    task_id = str(task_id)
+    run = _owned_run(db, task_id, str(current_user.id))
     service = get_research_service(http_request)
-    state = await service.read_state(run_id)
+    state = await service.read_state(task_id)
     research = state.pop("research")
     state["pipeline"] = "graph"
     # 检查点可能停在失败节点之前；执行状态以运行表为准。
-    state["run_status"] = run.status
+    state["task_status"] = run.status
     state["error"] = (state.get("storage_reconciliation") or {}).get("reason", "")
     if run.status == "failed" and not state["error"]:
-        failure = db.query(AgentEvent).filter(
-            AgentEvent.run_id == run_id,
-            AgentEvent.user_id == current_user.id,
-            AgentEvent.event_type == "error",
-        ).order_by(AgentEvent.seq.desc()).first()
+        failure = db.query(TaskEvent).filter(
+            TaskEvent.task_id == UUID(str(task_id)),
+            TaskEvent.event_type == "error",
+        ).order_by(TaskEvent.seq.desc()).first()
         if failure:
             state["error"] = (failure.payload or {}).get("content", "研究执行失败")
     state["graph_version"] = state.get("graph_version") or run.graph_version or ""
@@ -378,7 +377,8 @@ async def get_run_state(
     state["resolved_query"] = research.get("resolved_query") or research.get("query", "")
     # 已完成但尚未交付也可通过同一入口补偿；已交付则只有事件重放。
     state["delivery_pending"] = bool(state.get("delivery_ready") and not getattr(run, "delivered_event_id", None))
-    state["resumable"] = bool(state.get("resumable") or state["delivery_pending"])
+    state["resumable"] = bool(state["exists"] and _lease_expired(run)
+                              and (state.get("resumable") or state["delivery_pending"]))
     # 页面恢复以检查点里的资料和报告为业务底稿；进度事件另按 seq 重放。
     state["draft"] = {
         "outline": research.get("outline", []),
@@ -399,40 +399,39 @@ async def get_run_state(
     # 进度账本可在节点内部更新；仅用于展示，绝不覆盖 draft 或恢复位置。
     state["progress"] = None
     if state.get("pending_nodes") and run.status != "completed":
-        latest = db.query(AgentEvent).filter(
-            AgentEvent.run_id == run_id,
-            AgentEvent.user_id == current_user.id,
-            AgentEvent.payload.has_key("progress"),
-        ).order_by(AgentEvent.seq.desc()).first()
+        latest = db.query(TaskEvent).filter(
+            TaskEvent.task_id == UUID(str(task_id)),
+            TaskEvent.payload.has_key("progress"),
+        ).order_by(TaskEvent.seq.desc()).first()
         if latest:
             state["progress"] = pending_progress(state, latest.payload or {})
     return {"success": True, "state": state}
 
 
-@router.get("/runs/{run_id}/events", status_code=HTTP_200_OK)
+@router.get("/runs/{task_id}/events", status_code=HTTP_200_OK)
 async def get_research_events(
-    run_id: str,
+    task_id: str,
     after_seq: int = Query(0, ge=0),
     limit: int = Query(500, ge=1, le=2000),
     current_user: User = Depends(get_current_user_required),
     db: Session = Depends(get_db),
 ):
     """读取本人某次研究的事件，可用于刷新后重放和故障排查。"""
+    _owned_run(db, task_id, str(current_user.id))
     rows = (
-        db.query(AgentEvent)
+        db.query(TaskEvent)
         .filter(
-            AgentEvent.run_id == run_id,
-            AgentEvent.user_id == current_user.id,
-            AgentEvent.seq > after_seq,
+            TaskEvent.task_id == UUID(str(task_id)),
+            TaskEvent.seq > after_seq,
         )
-        .order_by(AgentEvent.seq.asc())
+        .order_by(TaskEvent.seq.asc())
         .limit(limit + 1)
         .all()
     )
     has_more = len(rows) > limit
     events = rows[:limit]
     return {
-        "run_id": run_id,
+        "task_id": task_id,
         "events": list(replay_events(events)),
         "last_seq": events[-1].seq if events else after_seq,
         "has_more": has_more,
@@ -444,46 +443,29 @@ async def get_research_events(
 
 # ============ 内部工具 ============
 
-def _owned_run(db: Session, run_id: str, user_id: str) -> ResearchRun:
-    """thread_id 只负责定位；访问权限一律按 research_runs 的归属校验。"""
+def _owned_run(db: Session, task_id: str, user_id: str) -> Task:
+    """thread_id 只负责定位；访问权限一律按 tasks 的归属校验。"""
     run = (
-        db.query(ResearchRun)
-        .filter(ResearchRun.run_id == run_id, ResearchRun.user_id == UUID(user_id))
+        db.query(Task)
+        .filter(Task.id == resource_uuid(task_id, "任务"), Task.user_id == resource_uuid(user_id, "用户"), Task.task_type == "research")
         .one_or_none()
     )
     if run is None:
         raise HTTPException(status_code=404, detail="未找到本人的研究运行")
-    return run
+    return require_owned_task(db, session_id=run.session_id, user_id=user_id, task=run)
 
 
 def _pending_events(
-    db: Session, run_id: str, user_id: Any, after_seq: int
+    db: Session, task_id: str, user_id: Any, after_seq: int
 ) -> List[Dict[str, Any]]:
+    _owned_run(db, task_id, str(user_id))
     rows = (
-        db.query(AgentEvent)
+        db.query(TaskEvent)
         .filter(
-            AgentEvent.run_id == run_id,
-            AgentEvent.user_id == user_id,
-            AgentEvent.seq > after_seq,
+            TaskEvent.task_id == UUID(str(task_id)),
+            TaskEvent.seq > after_seq,
         )
-        .order_by(AgentEvent.seq.asc())
+        .order_by(TaskEvent.seq.asc())
         .all()
     )
     return list(replay_events(rows))
-
-
-def _mark_turn_status(session_id: str, turn_id: str, status: str) -> None:
-    db = SessionLocal()
-    try:
-        db.query(ChatMessage).filter(
-            ChatMessage.session_id == UUID(session_id),
-            ChatMessage.turn_id == UUID(turn_id),
-        ).update({ChatMessage.research_status: status})
-        db.commit()
-    finally:
-        db.close()
-
-
-def is_research_cancelled(session_id: str) -> bool:
-    """兼容旧调用方的会话级取消查询。"""
-    return is_run_cancelled(session_id, session_id)

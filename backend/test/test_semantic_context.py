@@ -67,61 +67,6 @@ class SemanticContextServiceTests(unittest.TestCase):
         self.assertNotIn("旧概览", prompts[0])
 
 
-class SemanticContextWorkerTests(unittest.TestCase):
-    def test_memory_worker_processes_semantic_job_without_memory_provider(self):
-        from unittest.mock import Mock, patch
-        from service import semantic_context_service
-
-        job = SimpleNamespace(
-            id=uuid.uuid4(),
-            status="running",
-            operation_type="semantic_context",
-            provider="native",
-            user_id=uuid.uuid4(),
-            session_id=uuid.uuid4(),
-            payload={"force_followup": False},
-            locked_at=datetime.now(timezone.utc),
-            last_error="old",
-        )
-
-        class Query:
-            def filter(self, *_):
-                return self
-
-            def first(self):
-                return job
-
-        db = Mock()
-        db.query.return_value = Query()
-        session = SimpleNamespace(id=job.session_id, user_id=job.user_id)
-        cache = Mock()
-
-        with (
-            patch.object(semantic_context_service, "SessionLocal", return_value=db),
-            patch(
-                "service.semantic_context_service.execute_semantic_context_job",
-                return_value=session,
-            ) as execute,
-            patch(
-                "service.semantic_context_service.enqueue_semantic_context_if_due"
-            ) as enqueue,
-            patch(
-                "service.session_memory_service.get_session_memory_service",
-                return_value=cache,
-            ),
-        ):
-            semantic_context_service._execute_semantic_context_job(str(job.id))
-
-        execute.assert_called_once_with(db, job)
-        enqueue.assert_called_once()
-        self.assertEqual(job.status, "succeeded")
-        self.assertIsNone(job.locked_at)
-        self.assertIsNone(job.last_error)
-        db.commit.assert_called_once_with()
-        cache.invalidate.assert_called_once_with(
-            user_id=str(job.user_id),
-            session_id=str(job.session_id),
-        )
 
 
 if __name__ == "__main__":
