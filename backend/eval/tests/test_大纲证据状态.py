@@ -130,8 +130,9 @@ def test_extraction_full_page_and_token_batches(monkeypatch):
 
 def test_snapshot_same_document_different_run_is_immutable(tmp_path,monkeypatch):
     monkeypatch.setenv('RESEARCH_SNAPSHOT_DIR',str(tmp_path))
-    state,source=material();state['_task_id']='first';first=save_snapshot(state,source)
-    state['_task_id']='second';second=save_snapshot(state,source)
+    from service.deep_research_v2.outline_evidence import _save_snapshot
+    state,source=material();state['_task_id']='first';first=_save_snapshot(state,source)
+    state['_task_id']='second';second=_save_snapshot(state,source)
     assert first['sha256']!=second['sha256']
     assert load_snapshot(state,first)==source==load_snapshot(state,second)
 

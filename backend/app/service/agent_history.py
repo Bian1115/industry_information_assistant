@@ -8,6 +8,7 @@ ContextVar 只传递本次执行身份，不把数据库连接放进 LangGraph �
 from __future__ import annotations
 
 import asyncio
+from service.任务执行上下文 import database_work
 import hashlib
 import json
 import logging
@@ -108,25 +109,29 @@ def agent_subtask(context_key: str):
 
 
 class PostgresAgentHistory:
-    def __init__(self, session_factory=SessionLocal):
-        self.session_factory = session_factory
+    def __init__(self, session_factory=None):
+        from core.database import SessionLocal as current_factory
+        self.session_factory = session_factory or current_factory
 
     @contextmanager
     def _transaction(self, scope):
         with self.session_factory.begin() as db:
             yield db
-            self._authorize(db, scope)  # 提交前复检期限，过期则回滚历史/摘要。
+            self._authorize(db, scope)  # 提交前复检当前令牌及本地停止标记，失权则回滚历史/摘要。
 
     @staticmethod
     def _authorize(db, scope):
+        from service.任务执行上下文 import check_execution, register_transaction
+        execution = check_execution(scope.task_id, scope.fencing_token)
+        if execution is not None:
+            register_transaction(db, execution)
         # 与租约接管共用 run 行锁，防止验证后旧执行器仍然提交摘要。
-        run = db.execute(select(Task).where(Task.id == uuid.UUID(str(scope.task_id))).with_for_update()).scalar_one_or_none()
+        from service.research_events import lock_task
+        run = lock_task(db, scope.task_id)
         owner = str(run.user_id) if run and run.user_id else None
         if not run or str(run.session_id) != str(scope.session_id) or owner != (str(scope.user_id) if scope.user_id else None):
             raise PermissionError("智能体历史不属于当前研究运行/用户")
-        if scope.fencing_token is not None and (run.fencing_token != scope.fencing_token
-                or run.status != "running" or not run.lease_until
-                or as_utc(run.lease_until) <= as_utc(db.scalar(select(db_now())))):
+        if scope.fencing_token is None or run.fencing_token != scope.fencing_token or run.status != "running":
             raise AgentHistoryError("智能体执行租约已被新执行器接管")
 
     def _context(self, db, scope, agent):
@@ -186,7 +191,7 @@ class PostgresAgentHistory:
 
     async def append(self, scope, agent, kind, payload, call_id, *, event_id=None):
         try:
-            return await asyncio.to_thread(self._append, scope, agent, kind, payload, str(call_id), event_id or str(uuid.uuid4()))
+            return await database_work(self._append, scope, agent, kind, payload, str(call_id), event_id or str(uuid.uuid4()))
         except (PermissionError, ValueError):
             raise
         except Exception as exc:
@@ -221,7 +226,7 @@ class PostgresAgentHistory:
             }
 
     async def load(self, scope, agent, *, replay_only=False):
-        return await asyncio.to_thread(self._load, scope, agent, replay_only)
+        return await database_work(self._load, scope, agent, replay_only)
 
     async def load_tool_sources(self, scope, agent, *, through_seq):
         """仅供本地引用匹配回查已覆盖的工具结果，不把旧正文重新加入模型上下文。"""
@@ -235,7 +240,7 @@ class PostgresAgentHistory:
                     AgentMessage.seq <= through_seq,
                 ).order_by(AgentMessage.seq)).scalars().all()
                 return [self._message(row) for row in rows]
-        return await asyncio.to_thread(read)
+        return await database_work(read)
 
     async def read_source(self, scope, agent, source_id):
         """内部受控回读：仅当前run、当前agent/subtask的原文。"""
@@ -250,7 +255,7 @@ class PostgresAgentHistory:
                 if row is None:
                     raise PermissionError("无法读取其他上下文的原文")
                 return self._message(row)
-        return await asyncio.to_thread(read)
+        return await database_work(read)
 
     async def save_summary(self, scope, agent, *, expected_version, covered_seq, summary, metadata):
         def save():
@@ -265,7 +270,7 @@ class PostgresAgentHistory:
                          summary_version=expected_version + 1,
                          summary_metadata=metadata, updated_at=db_now()))
                 return result.rowcount == 1
-        return await asyncio.to_thread(save)
+        return await database_work(save)
 
     async def mark_offloaded(self, scope, agent, source_ids):
         def save():
@@ -274,7 +279,7 @@ class PostgresAgentHistory:
                 db.refresh(ctx, with_for_update=True)
                 ctx.updated_at = utc_now()
                 ctx.offloaded_source_ids = sorted(set(ctx.offloaded_source_ids) | set(source_ids))
-        await asyncio.to_thread(save)
+        await database_work(save)
 
     async def update_summary_metadata(self, scope, agent, *, expected_version, expected_summary_hash, metadata):
         """核验只注释已经保存的同一版本正文，不覆盖并发产生的新摘要。"""
@@ -287,7 +292,7 @@ class PostgresAgentHistory:
                 ctx.updated_at = utc_now()
                 ctx.summary_metadata = json.loads(canonical_json(metadata))
                 return True
-        return await asyncio.to_thread(save)
+        return await database_work(save)
 
 
 async def record_agent_message(agent, kind, payload, call_id, *, scope=None):

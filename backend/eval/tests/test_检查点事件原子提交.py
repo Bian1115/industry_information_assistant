@@ -57,8 +57,8 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
             await conn.execute("INSERT INTO users(id,username,email,hashed_password) VALUES(%s,%s,%s,'test')", (self.uid,self.uid,self.uid+'@example.invalid'))
             await conn.execute("INSERT INTO chat_sessions(id,user_id,expires_at) VALUES(%s,%s,clock_timestamp()+interval '24 hours')", (self.sid,self.uid))
             await conn.execute(
-                "INSERT INTO tasks (id,session_id,user_id,turn_id,task_type,status,owner_id,fencing_token,lease_until) "
-                "VALUES(%s,%s,%s,%s,'research','running',%s,1,%s)",
+                "INSERT INTO tasks (id,session_id,user_id,turn_id,task_type,status,owner_id,fencing_token,lease_until,input_payload,attempt) "
+                "VALUES(%s,%s,%s,%s,'research','running',%s,1,%s,'{}',1)",
                 (self.task_id,self.sid,self.uid,str(uuid.uuid4()),self.lease.owner_id,self.lease.lease_until))
         self.saver = LeaseFencedPostgresSaver(self.pool, lease=self.lease)
         self.notifications = []

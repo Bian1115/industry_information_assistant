@@ -1,9 +1,9 @@
 # Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
 # 未经授权，禁止转售或仿制。
 
-"""DeepResearch 服务入口：鉴权后的运行参数、图执行与 SSE 输出。
+"""DeepResearch 服务入口：鉴权后的运行参数、图执行与内部事件输出。
 
-service 继续承接运行租约、事件账本、取消与超时；执行调度全部交给唯一主图。
+执行器负责领取、续租和终态；服务保留图恢复、完整对账及幂等交付。
 """
 
 from __future__ import annotations
@@ -16,10 +16,8 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from service.research_control import (
     ResearchCancelledError,
     cancellation_context,
-    clear_cancel_flag,
     create_cancellation_token,
     release_cancellation_token,
-    request_cancel,
 )
 from service.research_events import (
     DEFAULT_LEASE_SECONDS,
@@ -28,9 +26,6 @@ from service.research_events import (
     ResearchEventRecorder,
     TaskLease,
     TaskLeaseLost,
-    acquire_task_lease,
-    release_task_lease,
-    renew_task_lease,
 )
 
 from .delivery import ResearchDeliveryError, make_commit_result
@@ -63,15 +58,11 @@ logger = logging.getLogger("DeepResearchV2Service")
 
 
 class ResearchStateInterruptedError(RuntimeError):
-    """图停在中途；上层按暂停/待恢复处理，不得宣布完成。"""
+    """图结束后仍有待执行节点；执行器以 research_interrupted 记录失败。"""
 
 
 class LegacyRunNotResumableError(ValueError):
     """旧版本运行没有本图可用的检查点，必须由用户明确重新发起。"""
-
-
-def encode_sse(payload: Dict[str, Any]) -> str:
-    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
 def _snapshot_resume_state(snapshot: Any) -> Dict[str, Any]:
@@ -128,92 +119,43 @@ class DeepResearchV2Service:
     # ------------------------------------------------------------------
     # 执行
     # ------------------------------------------------------------------
-    async def research(
-        self,
-        *,
-        query: str,
-        session_id: str,
-        user_id: str,
-        task_id: str,
-        turn_id: Optional[str] = None,
-        resume: bool = False,
-        research_context: Optional[Dict[str, Any]] = None,
-        allowed_domains: Optional[List[str]] = None,
-        citation_verification: Optional[Dict[str, Any]] = None,
-        critic_enabled: Optional[bool] = None,
-        agent_compression: Optional[Dict[str, Any]] = None,
-        lease: Optional[TaskLease] = None,
-        persist_events: bool = True,
-    ) -> AsyncGenerator[str, None]:
-        """执行或恢复一次研究，按 SSE 输出。
-
-        首次运行传入业务数据；技术中断后的续跑传 ``resume=True``，从已保存的
-        执行位置继续，不重新提交初始研究输入。
-        """
+    async def execute_leased(self, task, execution):
+        """只消费执行器交付的任务；从同一 task_id 的已提交检查点自动恢复。"""
+        from service.任务提交服务 import validated_input
+        from service.任务执行上下文 import database_work
+        from service.eval.tracer import drain_execution
         if self.checkpointer is None:
-            raise RuntimeError("未注入 LangGraph 检查点，拒绝启动研究")
-        if critic_enabled is not None and type(critic_enabled) is not bool:
-            raise ValueError("critic_enabled 必须是布尔值")
-
-        active_lease = lease
-        if persist_events and active_lease is None:
-            active_lease = await asyncio.to_thread(
-                acquire_task_lease,
-                task_id=task_id, session_id=session_id, user_id=user_id,
-            )
-        if active_lease and (
-            active_lease.task_id != task_id or active_lease.session_id != session_id
-        ):
-            raise ValueError("TaskLease 与当前 run/session 不匹配")
-
-        recorder = ResearchEventRecorder(
-            session_id=session_id, task_id=task_id, turn_id=turn_id,
-            user_id=user_id, persist=persist_events, lease=active_lease,
-        )
-        commit_result = make_commit_result(
-            recorder=recorder, lease=active_lease, task_id=task_id,
-            session_id=session_id, user_id=user_id, turn_id=turn_id,
-        )
-
-        lease_stop = asyncio.Event()
-        lease_lost = asyncio.Event()
-
-        async def maintain_lease() -> None:
-            if not active_lease:
-                return
-            interval = max(1.0, DEFAULT_LEASE_SECONDS / 3)
-            while not lease_stop.is_set():
-                try:
-                    await asyncio.wait_for(lease_stop.wait(), timeout=interval)
-                    return
-                except asyncio.TimeoutError:
-                    if not await asyncio.to_thread(
-                        renew_task_lease, active_lease
-                    ):
-                        lease_lost.set()
-                        request_cancel(task_id, session_id)
-                        return
-
-        async def lease_valid() -> bool:
-            return not lease_lost.is_set()
-
-        lease_task = asyncio.create_task(maintain_lease()) if active_lease else None
-        terminal_status = "running"
-        terminal_error: Dict[str, Optional[str]] = {}
-
-        clear_cancel_flag(task_id, session_id)
-        cancellation_token = create_cancellation_token(task_id, session_id)
-
+            raise RuntimeError('未注入 PostgreSQL 检查点')
+        if execution.lease != task.lease or execution.attempt != task.attempt:
+            raise ValueError('任务与执行上下文不符')
+        payload = validated_input('research', task.input_payload)
+        query, research_context = payload['query'], payload['research_context']
+        allowed_domains = payload.get('allowed_domains')
+        citation_verification = payload.get('citation_verification')
+        critic_enabled = payload.get('critic_enabled')
+        agent_compression = payload.get('agent_compression')
+        task_id, session_id, user_id, turn_id = task.id, task.session_id, task.user_id, task.turn_id
+        active_lease = execution.lease
+        cancellation_token = execution.token
+        recorder = ResearchEventRecorder(session_id=session_id, task_id=task_id,
+            turn_id=turn_id, user_id=user_id, lease=active_lease)
+        commit_result = make_commit_result(recorder=recorder, lease=active_lease, task_id=task_id,
+            session_id=session_id, user_id=user_id, turn_id=turn_id)
+        async def lease_valid():
+            await execution.refresh()
+            return True
         try:
-            execution_checkpointer = for_execution(self.checkpointer, active_lease) if persist_events else self.checkpointer
-            if persist_events:
-                execution_checkpointer.event_turn_id = turn_id
-            budget_store = PostgresRuntimeBudget(execution_checkpointer.conn, active_lease) if persist_events else None
-            storage = StorageCoordinator(execution_checkpointer.conn, task_id, lease=active_lease) if persist_events else None
+            execution_checkpointer = for_execution(self.checkpointer, active_lease)
+            execution_checkpointer.event_turn_id = turn_id
+            budget_store = PostgresRuntimeBudget(execution_checkpointer.conn, active_lease)
+            storage = StorageCoordinator(execution_checkpointer.conn, task_id, lease=active_lease)
             if storage is not None:
                 execution_checkpointer.storage_coordinator = storage
             # 每个研究创建自己的 Agent 实例；共享的只有连接池等线程安全依赖。
-            agents = create_agents(self.config)
+            from copy import deepcopy
+            agents = create_agents(deepcopy(self.config))
+            for agent in agents.values():
+                execution.add_closer(agent.client.close)
             execute_stage = make_execute_stage(
                 task_id=task_id, session_id=session_id,
                 check_lease=lease_valid, agents_of=agents_by_phase(agents),
@@ -223,13 +165,16 @@ class DeepResearchV2Service:
                 agents, execution_checkpointer,
                 task_id=task_id, user_id=user_id, session_id=session_id,
                 execute_stage=execute_stage,
-                history_store=PostgresAgentHistory() if persist_events else None,
-                history_fencing_token=active_lease.fencing_token if active_lease else None,
+                history_store=PostgresAgentHistory(),
+                history_fencing_token=active_lease.fencing_token,
                 storage_coordinator=storage,
             )
             config = graph_config(task_id)
 
-            delivery_snapshot = await graph.aget_state(config) if resume else None
+            delivery_snapshot = await graph.aget_state(config)
+            resume = bool(delivery_snapshot.values)
+            if not resume:
+                delivery_snapshot = None
             if delivery_snapshot is not None and delivery_snapshot.values and delivery_snapshot.values.get("research", {}).get("graph_version") != GRAPH_VERSION:
                 raise LegacyRunNotResumableError("旧证据协议的运行不能续跑，请新建研究；历史报告仍可查看")
             if delivery_snapshot is not None and storage is not None:
@@ -240,20 +185,21 @@ class DeepResearchV2Service:
                 # 索引修复不改变原始数据。修复后再校验，防止期间过期/被清理。
                 audit = await storage.require_consistent(delivery_snapshot, raw)
                 audit["indexes"] = index_reconciliation
-                observation = await asyncio.to_thread(recorder.record, {
+                observation = await database_work(recorder.record, {
                     "type": "storage_reconciled", "task_id": task_id,
                     "content": "恢复依赖已核对", "storage_reconciliation": audit,
                 })
-                yield encode_sse(observation.to_wire())
+                yield observation
             if delivery_snapshot is not None and delivery_snapshot.values and critic_enabled is not None:
                 saved = delivery_snapshot.values["research"].get("critic_enabled", True)
                 if saved != critic_enabled:
                     raise ValueError("恢复运行须沿用已保存的Critic开关；更改开关请新建运行")
             if delivery_snapshot is not None and _snapshot_resume_state(delivery_snapshot)["delivery_ready"]:
                 # 图已完成：仅补做幂等交付，不进入 astream 或重新执行 Agent。
-                envelope = await asyncio.to_thread(commit_result, delivery_snapshot)
-                terminal_status = "completed"
-                yield encode_sse(envelope.to_wire())
+                await drain_execution(execution)
+                execution.check()
+                envelope = await database_work(commit_result, delivery_snapshot)
+                yield envelope
             else:
                 graph_input = await self._graph_input(
                     graph, config,
@@ -267,8 +213,9 @@ class DeepResearchV2Service:
                 )
                 if storage is not None and graph_input is not None:
                     graph_input["research"] = await storage.seal(graph_input["research"])
-                start_event = await asyncio.to_thread(recorder.record, {
+                start_event = await database_work(recorder.record, {
                     "type": "research_resumed" if resume else "research_start",
+                    "attempt": task.attempt,
                     "query": query,
                     "task_id": task_id,
                     "session_id": session_id,
@@ -278,7 +225,7 @@ class DeepResearchV2Service:
                         or await self._resumed_domains(graph, config)
                     ),
                 })
-                yield encode_sse(start_event.to_wire())
+                yield start_event
 
                 with trace_context(
                     session_id=session_id, user_id=user_id, query=query, task_id=task_id,
@@ -294,11 +241,11 @@ class DeepResearchV2Service:
                         async for envelope in committed_stream(
                             stream, recorder, execution_checkpointer, after_seq=start_event.seq,
                         ):
-                            if lease_lost.is_set():
+                            if execution.stop_reason == "lost":
                                 raise TaskLeaseLost(
                                     f"run {task_id} 的执行租约续租失败"
                                 )
-                            yield encode_sse(envelope.to_wire())
+                            yield envelope
                     finally:
                         flush_pending()
 
@@ -308,76 +255,14 @@ class DeepResearchV2Service:
                     raise ResearchStateInterruptedError(
                         f"run {task_id} 仍有待执行节点: {snapshot.next}"
                     )
-                envelope = await asyncio.to_thread(commit_result, snapshot)
-                terminal_status = "completed"
-                yield encode_sse(envelope.to_wire())
+                await drain_execution(execution)
+                execution.check()
+                envelope = await database_work(commit_result, snapshot)
+                yield envelope
 
-        except ResearchCancelledError:
-            if lease_lost.is_set():
-                # 续租失败触发的停止不是用户取消；保留 running 供重新取得租约。
-                terminal_status = "running"
-                raise TaskLeaseLost("任务续租失败，研究中断")
-            terminal_status = "cancelled"
-            envelope = await self._safe_record(recorder, {
-                "type": "research_cancelled",
-                "task_id": task_id,
-                "message": "研究已取消",
-            })
-            if envelope:
-                yield encode_sse(envelope.to_wire())
-        except asyncio.CancelledError:
-            # 客户端断开 SSE 时也终止同一 run，避免后台 Agent 泄漏。
-            request_cancel(task_id, session_id)
-            raise
-        except (ResearchEventPersistenceError, TaskLeaseLost, LeaseLostDuringStage):
-            terminal_status = "running"
-            request_cancel(task_id, session_id)
-            logger.exception("研究事件可靠性保护触发，关闭 SSE: run=%s", task_id)
-            raise
-        except ResearchStateInterruptedError as exc:
-            terminal_status = "running"
-            logger.warning("研究未执行到终态: %s", exc)
-            envelope = await self._safe_record(recorder, {
-                "type": "research_interrupted",
-                "task_id": task_id,
-                "content": str(exc),
-            })
-            if envelope:
-                yield encode_sse(envelope.to_wire())
-        except Exception as exc:
-            terminal_status = "failed"
-            code = (
-                "research_budget_exceeded"
-                if isinstance(exc, StageBudgetExceeded)
-                else "research_lease_lost"
-                if isinstance(exc, LeaseLostDuringStage)
-                else "research_delivery_failed"
-                if isinstance(exc, ResearchDeliveryError)
-                else getattr(exc, "code", "research_failed")
-            )
-            logger.exception("研究执行失败: run=%s", task_id)
-            # 失败原因同时写入任务行（目标设计 6.4 的 error_code/error_message），不只留在事件里。
-            terminal_error = {"error_code": code,
-                              "error_message": (str(exc) or exc.__class__.__name__)[:4000]}
-            envelope = await self._safe_record(recorder, {
-                "type": "error", "task_id": task_id,
-                "content": str(exc) or exc.__class__.__name__,
-                "error_code": code,
-            })
-            if envelope:
-                yield encode_sse(envelope.to_wire())
         finally:
-            lease_stop.set()
-            if lease_task:
-                await asyncio.gather(lease_task, return_exceptions=True)
-            release_cancellation_token(task_id)
-            if active_lease:
-                await asyncio.to_thread(
-                    release_task_lease, active_lease, terminal_status, **terminal_error
-                )
-
-        # 事件和终态都已提交后才发送结束标记。
-        yield "data: [DONE]\n\n"
+            # 执行器仍负责租约及终态；这里仅回收本次研究创建的所有模型客户端。
+            await execution.close()
 
     # ------------------------------------------------------------------
     # 输入构造与状态读取
@@ -543,12 +428,16 @@ class DeepResearchV2Service:
         """
         if self.checkpointer is None:
             raise RuntimeError("未注入 LangGraph 检查点")
+        agents = create_agents(self.config)
         graph = build_graph(
-            create_agents(self.config), self.checkpointer,
+            agents, self.checkpointer,
             task_id=task_id, user_id=None, session_id="",
             execute_stage=make_execute_stage(task_id=task_id, session_id=""),
         )
-        snapshot = await graph.aget_state(graph_config(task_id))
+        try:
+            snapshot = await graph.aget_state(graph_config(task_id))
+        finally:
+            await asyncio.gather(*(agent.client.close() for agent in agents.values()))
         research = dict((snapshot.values or {}).get("research") or {})
         reconciliation = {"status": "not_persistent", "blocked": False}
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -586,17 +475,6 @@ class DeepResearchV2Service:
             "outline": research.get("outline", []),
             "research": research,
         }
-
-    @staticmethod
-    async def _safe_record(
-        recorder: ResearchEventRecorder, payload: Dict[str, Any]
-    ) -> Optional[ResearchEventEnvelope]:
-        """终态事件本身保存失败时不再抛新异常盖掉原始错误。"""
-        try:
-            return await asyncio.to_thread(recorder.record, payload)
-        except Exception:
-            logger.exception("终态事件保存失败: %s", payload.get("type"))
-            return None
 
 
 def create_service(checkpointer: Any = None) -> DeepResearchV2Service:

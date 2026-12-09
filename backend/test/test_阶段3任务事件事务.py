@@ -13,8 +13,9 @@ from test_空库基线迁移 import migrated_database
 from 阶段3测试数据 import seed_task
 from core.time_utils import utc_now
 from models import Task, TaskEvent, ChatMessage
-from service.research_events import (ResearchEventRecorder, acquire_task_lease, release_task_lease,
+from service.research_events import (ResearchEventRecorder, release_task_lease,
                                     TaskLeaseLost, TaskLeaseConflict, renew_task_lease)
+from service.任务执行器 import claim_next_task
 from service.deep_research_v2.checkpoint_events import event_intent
 from service.deep_research_v2.checkpointer import build_pool, LeaseFencedPostgresSaver
 
@@ -27,7 +28,7 @@ def execution(migrated_database, monkeypatch):
     with factory.begin() as db:
         task = seed_task(db)
         task_id, sid, uid, turn = map(str, (task.id, task.session_id, task.user_id, task.turn_id))
-    lease = acquire_task_lease(task_id=task_id, session_id=sid, user_id=uid, lease_seconds=3600)
+    lease = claim_next_task('research', '测试主机-1', lease_seconds=3600).lease
     recorder = ResearchEventRecorder(task_id=task_id, session_id=sid, user_id=uid, turn_id=turn, lease=lease)
     return engine, factory, lease, recorder, turn
 
@@ -70,17 +71,18 @@ def test_failed_insert_rolls_back_counter_and_event(execution):
 
 def test_expiry_takeover_and_cross_owner_are_fenced(execution):
     _, factory, lease, recorder, _ = execution
-    with pytest.raises(TaskLeaseConflict):
-        acquire_task_lease(task_id=lease.task_id, session_id=lease.session_id, user_id=lease.user_id)
+    assert claim_next_task('research', '测试主机-2') is None
     with factory.begin() as db:
         task = db.get(Task, __import__('uuid').UUID(lease.task_id))
         task.lease_until = utc_now() - timedelta(seconds=1)
-    assert not renew_task_lease(lease)
-    replacement = acquire_task_lease(task_id=lease.task_id, session_id=lease.session_id, user_id=lease.user_id)
+    assert renew_task_lease(lease)
+    with factory.begin() as db:
+        db.get(Task, __import__('uuid').UUID(lease.task_id)).lease_until = utc_now() - timedelta(seconds=1)
+    replacement = claim_next_task('research', '测试主机-2').lease
     assert replacement.fencing_token == lease.fencing_token + 1
     with pytest.raises(TaskLeaseLost):
         recorder.record({'type': 'thought', 'content': '旧请求迟到'})
-    assert not release_task_lease(lease, 'failed')
+    assert not release_task_lease(lease)
     assert_sequences(factory, lease.task_id, 0)
 
 

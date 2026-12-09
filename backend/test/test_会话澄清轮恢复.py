@@ -29,7 +29,7 @@ class ClarificationDeliveryTests(unittest.TestCase):
             str(fixture.user.id), self.turn, "请明确上一轮",
             references_data={"session_task": {"status": "clarify"}})
         fixture.db.add(Task(id=uuid.UUID(self.run), session_id=fixture.session.id, user_id=fixture.user.id,
-                            turn_id=uuid.UUID(self.turn), task_type="research", status="running"))
+                            turn_id=uuid.UUID(self.turn), input_payload={"query":"问题","research_context":{}}, task_type="research", status="running"))
         fixture.db.flush()
         self.user.task_id = uuid.UUID(self.run)
         fixture.db.commit()

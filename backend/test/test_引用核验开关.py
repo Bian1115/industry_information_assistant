@@ -84,7 +84,7 @@ class ConfigurationTests(unittest.TestCase):
                 CitationVerificationOptions.model_validate(invalid)
 
     def test_api_accepts_per_stage_switch_and_rejects_string_booleans(self):
-        from router.research_router import ResearchRequest
+        from service.任务提交服务 import ResearchRequest
         request = {"query": "项目", "session_id": "00000000-0000-0000-0000-000000000001",
                    "turn_id": "00000000-0000-0000-0000-000000000002"}
         self.assertIsNone(ResearchRequest(**request).citation_verification)
@@ -213,27 +213,15 @@ class VerificationTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTest
 
 class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCase):
     async def test_api_passes_explicit_options_to_service_but_preserves_omitted_defaults(self):
-        from router.research_router import ResearchRequest, stream_research
-        async def empty_stream():
-            if False:
-                yield ""
-        base = {"query": "项目", "session_id": "00000000-0000-0000-0000-000000000001",
-                "turn_id": "00000000-0000-0000-0000-000000000002"}
-        for supplied in (None, {"scout_facts": False, "report_claims": True}):
-            request = ResearchRequest(**base, citation_verification=supplied)
-            service = SimpleNamespace(resolve_allowed_domains=Mock(return_value=[]), research=Mock(return_value=empty_stream()))
-            conversations = SimpleNamespace(require_session=Mock(return_value=object()),
-                save_user_message=Mock(return_value=SimpleNamespace(content="项目")), get_turn_message=Mock(return_value=None))
-            with patch("router.research_router.get_research_service", return_value=service), \
-                 patch("router.research_router.get_conversation_service", return_value=conversations), \
-                 patch("router.research_router.get_research_context_service", return_value=SimpleNamespace(build=Mock(return_value={}))), \
-                 patch("router.research_router.acquire_task_lease", return_value=SimpleNamespace(task_id="00000000-0000-0000-0000-000000000003")):
-                await stream_research(request, object(), SimpleNamespace(id="user"), object())
-            kwargs = service.research.call_args.kwargs
-            if supplied is None:
-                self.assertNotIn("citation_verification", kwargs)
-            else:
-                self.assertEqual(kwargs["citation_verification"], {**supplied, "report_failure_action": "audit"})
+        from service.任务提交服务 import submit_task
+        from uuid import uuid4
+        for supplied in (None, {'scout_facts':False,'report_claims':True}):
+            data={'query':'问题'}
+            if supplied is not None: data['citation_verification']=supplied
+            with patch('service.任务提交服务._existing',return_value=None),patch('service.任务提交服务._prepare',return_value=None),patch('service.research_context_service.get_research_context_service',return_value=SimpleNamespace(build=lambda **k:{})),patch('service.任务提交服务._save_submission',side_effect=lambda u,r,t,p:p):
+                payload=await submit_task(uuid4(),uuid4(),uuid4(),'research',data)
+            if supplied is None: self.assertNotIn('citation_verification',payload)
+            else: self.assertEqual(payload['citation_verification']['report_claims'],True)
 
     async def test_supplementary_scout_does_not_run_removed_fact_stage_and_invalidates_report_audit(self):
         state = make_state(scout_facts=True)

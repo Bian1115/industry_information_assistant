@@ -849,7 +849,8 @@ URL: {url}
                 from ..outline_evidence import save_snapshot, extract_source
                 source_entry["read_status"] = read_result.fetch_status
                 source_entry["read_completeness"] = read_result.completeness
-                source_entry["snapshot_locator"] = save_snapshot(state, source_entry)
+                from service.任务执行上下文 import database_work
+                source_entry["snapshot_locator"] = await database_work(save_snapshot, state, source_entry)
                 directory_entry = {key: value for key, value in source_entry.items()
                                    if key not in {"content", "full_content", "sentence_index"}}
                 if existing is not None:

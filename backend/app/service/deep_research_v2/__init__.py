@@ -7,15 +7,8 @@
 审核结果决定补搜、修订还是收尾。没有医疗专属编排，也没有并行保留的
 旧通用执行引擎；本链路不执行自动引用核验。
 
-使用方式：
-
-```python
-from service.deep_research_v2 import DeepResearchV2Service
-
-service = DeepResearchV2Service()
-async for chunk in service.research(query="...", session_id="...", user_id="..."):
-    print(chunk)
-```
+执行入口由后台 TaskExecutor 调用 execute_leased(task, execution)；
+调用者通过 service.任务提交服务.submit_task 提交问题。
 """
 
 from .state import (

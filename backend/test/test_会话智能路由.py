@@ -312,61 +312,32 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
 
 class ClarificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_summary_preparation_failure_does_not_start_research_without_history(self):
-        from fastapi import HTTPException
-        from router.research_router import stream_research, ResearchRequest
+        from service.任务提交服务 import submit_task
         from service.semantic_context_service import SemanticContextError
-        import uuid
-        for failure in (SemanticContextError("摘要失败"), ValueError("摘要状态格式损坏")):
-            with self.subTest(failure=type(failure).__name__):
-                request = ResearchRequest(query="把上一份缩短", session_id=uuid.uuid4(), turn_id=uuid.uuid4())
-                conversations = Mock()
-                conversations.save_user_message.return_value = SimpleNamespace(content=request.query)
-                conversations.get_turn_message.return_value = None
-                builder = Mock(); builder.build.side_effect = failure
-                runtime = Mock(); runtime.resolve_allowed_domains.return_value = []
-                with patch.dict(os.environ, {"CONTEXT_COMPRESSION_ENABLED": "1", "SEMANTIC_CONTEXT_ENABLED": "true", "CONTEXT_ABLATION_CONFIG": ""}), patch(
-                    "router.research_router.get_research_service", return_value=runtime), patch(
-                    "router.research_router.get_conversation_service", return_value=conversations), patch(
-                    "router.research_router.get_research_context_service", return_value=builder), patch(
-                    "router.research_router.acquire_task_lease") as lease:
-                    with self.assertRaises(HTTPException) as raised:
-                        await stream_research(request, Mock(), SimpleNamespace(id=uuid.uuid4()), Mock())
-                self.assertEqual(raised.exception.status_code, 503)
-                lease.assert_not_called()
-                runtime.research.assert_not_called()
+        from uuid import uuid4
+        with patch('service.任务提交服务._existing',return_value=None),patch('service.任务提交服务._prepare',return_value=None),patch('service.research_context_service.get_research_context_service',return_value=SimpleNamespace(build=Mock(side_effect=SemanticContextError('摘要失败')))),patch('service.任务提交服务._save_submission') as save:
+            with self.assertRaises(SemanticContextError):
+                await submit_task(uuid4(),uuid4(),uuid4(),'research',{'query':'问题'})
+            save.assert_not_called()
 
     async def test_http_clarification_saved_without_starting_run(self):
-        from router.research_router import stream_research, ResearchRequest
-        import uuid
-        request = ResearchRequest(query="第二个再详细", session_id=uuid.uuid4(), turn_id=uuid.uuid4())
-        user = SimpleNamespace(id=uuid.uuid4())
-        conversations = Mock()
-        conversations.save_user_message.return_value = SimpleNamespace(content=request.query)
-        conversations.get_turn_message.return_value = None
-        conversations.save_assistant_message.return_value = SimpleNamespace(task_id=None, references_data={"session_task":{"status":"clarify"}}, content="请明确报告。", turn_id="turn")
-        trace_metrics = {"task_trace": {"raw_response": '{"wrong":true}', "validation_error": "任务结构无效"}}
-        builder = Mock(); builder.build.return_value = {"session_task": task(request.query, relation="uncertain"),
-                                                       "task_metrics": trace_metrics}
-        runtime = Mock(); runtime.resolve_allowed_domains.return_value = []
-        with patch("router.research_router.get_research_service", return_value=runtime), patch(
-            "router.research_router.get_conversation_service", return_value=conversations), patch(
-            "router.research_router.get_research_context_service", return_value=builder), patch(
-            "router.research_router.acquire_task_lease") as lease:
-            response = await stream_research(request, Mock(), user, Mock())
-        events = [x async for x in response.body_iterator]
-        self.assertEqual(json.loads(events[0][6:])["type"], "session_clarification")
-        lease.assert_not_called(); runtime.research.assert_not_called()
-        self.assertEqual(conversations.save_assistant_message.call_args.kwargs["references_data"]["session_task"]["status"], "clarify")
-        self.assertEqual(conversations.save_assistant_message.call_args.kwargs["references_data"]["session_task_metrics"],
-                         trace_metrics)
+        from service.任务提交服务 import submit_task
+        from unittest.mock import MagicMock
+        from uuid import uuid4
+        db=MagicMock(); db.__enter__.return_value=db
+        conversations=Mock(); conversations.save_assistant_message.return_value=SimpleNamespace(id=uuid4())
+        decision={'status':'clarify','clarification_question':'请明确范围'}
+        with patch('service.任务提交服务._existing',return_value=None),patch('service.任务提交服务._prepare',return_value=None),patch('service.任务提交服务._factory',return_value=lambda:db),patch('service.任务提交服务.get_conversation_service',return_value=conversations),patch('service.research_context_service.get_research_context_service',return_value=SimpleNamespace(build=lambda **k:{'session_task':decision})),patch('service.任务提交服务._save_submission') as save:
+            result=await submit_task(uuid4(),uuid4(),uuid4(),'research',{'query':'第二个'})
+        self.assertEqual(result['kind'],'clarification'); save.assert_not_called()
+        self.assertEqual(conversations.save_assistant_message.call_args.kwargs['references_data']['session_task'],decision)
 
     async def test_replay_clarification_never_reports_research_complete(self):
-        from router.research_router import _replay_research_message
-        message = SimpleNamespace(task_id=None, references_data={"session_task":{"status":"clarify"}}, content="请明确报告。", turn_id="turn")
-        chunks = [x async for x in _replay_research_message(message)]
-        event = json.loads(chunks[0][6:])
-        self.assertEqual(event["type"], "session_clarification")
-        self.assertNotIn("research_complete", chunks[0])
+        from service.任务提交服务 import submit_task
+        from uuid import uuid4
+        with patch('service.任务提交服务._existing',return_value=None),patch('service.任务提交服务._prepare',return_value={'kind':'clarification','message_id':'原消息'}),patch('service.任务提交服务._save_submission') as save:
+            result=await submit_task(uuid4(),uuid4(),uuid4(),'research',{'query':'第二个'})
+        self.assertEqual(result,{'kind':'clarification','message_id':'原消息'}); save.assert_not_called()
 
 
 class WriterTests(unittest.IsolatedAsyncioTestCase):

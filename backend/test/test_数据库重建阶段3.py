@@ -38,7 +38,7 @@ def test_event_wire_and_object_mapping_have_no_legacy_envelope():
         ResearchEventEnvelope(**wire, run_id='旧编号')
 
 
-@pytest.mark.parametrize('field,value', [('owner_id','另一执行者'),('fencing_token',2),('status','completed'),('session_id',uuid4()),('user_id',uuid4())])
+@pytest.mark.parametrize('field,value', [('fencing_token',2),('status','completed'),('session_id',uuid4()),('user_id',uuid4())])
 def test_lease_rejects_changed_identity_and_fence(field,value):
     now = utc_now()
     tid,sid,uid = uuid4(),uuid4(),uuid4()
@@ -55,8 +55,9 @@ def test_expiry_uses_database_clock_after_lock():
     tid,sid,uid = uuid4(),uuid4(),uuid4()
     task = SimpleNamespace(id=tid,session_id=sid,user_id=uid,owner_id='执行者',fencing_token=1,status='running',lease_until=now)
     lease = TaskLease(str(tid),str(sid),'执行者',1,now+timedelta(hours=1),str(uid))
-    with pytest.raises(TaskLeaseLost):
-        validate_task_lease(SimpleNamespace(scalar=lambda query:now),task,lease)
+    assert validate_task_lease(SimpleNamespace(scalar=lambda query:now),task,lease) == now
+    task.owner_id = "不同owner"
+    assert validate_task_lease(SimpleNamespace(scalar=lambda query:now),task,lease) == now
 
 
 def test_trace_captures_task_before_queue_and_does_not_write_preprocessing(monkeypatch):
@@ -68,7 +69,10 @@ def test_trace_captures_task_before_queue_and_does_not_write_preprocessing(monke
         tracer.record_llm_call('预处理','fake')
     assert rows == []
     task_id = uuid4()
-    with tracer.trace_context(session_id=str(uuid4()),task_id=str(task_id)):
+    from 阶段4测试数据 import claimed
+    from service.任务执行上下文 import bind_execution
+    _, execution = claimed(task_id=task_id)
+    with bind_execution(execution), tracer.trace_context(session_id=str(uuid4()),task_id=str(task_id)):
         tracer.record_llm_call('DeepScout','fake',output='{}',defer_parse=True)
     tracer.attach_parse_result(True,'json')
     assert len(rows) == 1 and rows[0]['task_id'] == task_id and rows[0]['parse_ok'] is True
@@ -107,8 +111,7 @@ def test_expired_owner_cannot_publish_terminal_status(monkeypatch):
     db = MagicMock(); db.__enter__.return_value = db; db.scalar.return_value = now
     monkeypatch.setattr('core.database.SessionLocal',lambda:db)
     monkeypatch.setattr(research_events,'lock_task',lambda *args:task)
-    assert not research_events.release_task_lease(lease,'failed')
-    db.commit.assert_not_called()
-    assert task.status == 'running'
-    assert research_events.release_task_lease(lease,'running')
-    assert task.owner_id is None and task.status == 'running'
+    assert research_events.release_task_lease(lease)
+    assert task.lease_until is None and task.owner_id is None and task.status == 'queued'
+    task.fencing_token += 1
+    assert not research_events.release_task_lease(lease)

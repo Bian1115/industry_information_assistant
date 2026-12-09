@@ -13,7 +13,7 @@ from llama_index.postprocessor.dashscope_rerank import DashScopeRerank
 from .document_service import DocumentService
 from .web_search_service import WebSearchService
 import logging
-from service.llm_client import create_openai_client
+from service.llm_client import create_async_openai_client
 from service.qwen_token_counter import get_qwen_token_counter
 
 logger = logging.getLogger(__name__)
@@ -170,27 +170,8 @@ class ChatService:
         logger.info("聊天精排: 候选%d条，返回%d条，状态%s", len(documents), len(result), audit.get("rerank_status"))
         return result
     
-    def get_chat_completion(
-        self,
-        question: str,
-        retrieved_content: List[Dict[str, Any]],
-        history_messages: Optional[List[Dict[str, str]]] = None,
-        user_id: Optional[str] = None,
-        on_complete: Optional[Callable[[str, str], None]] = None,
-    ) -> Generator[str, None, None]:
-        """
-        获取流式聊天完成结果，并按照指定格式输出。
-
-        Args:
-            question: 用户问题
-            retrieved_content: 检索到的内容
-            history_messages: 从 PostgreSQL 读取并截断后的短期历史
-            user_id: 当前请求的用户ID
-            on_complete: 模型正常结束后的持久化回调
-
-        Returns:
-            流式输出的生成器，每个元素为符合SSE格式的字符串
-        """
+    async def generate_chunks(self, question, retrieved_content, history_messages=None, user_id=None):
+        """异步模型请求产生结构化片段；调用者负责事件与最终回答的事务。"""
         # 判断 contents 是否为空
         formatted_references = ""
         if retrieved_content:
@@ -225,78 +206,45 @@ class ChatService:
 
         logger.debug(prompt)
 
+        import time
+        from service.任务执行上下文 import current_execution
+        from service.eval.tracer import record_llm_call
+        execution = current_execution()
+        client = create_async_openai_client(api_key=self.openai_api_key, base_url=self.openai_base_url)
+        stream = None
+        output, failure, usage = '', None, None
+        started = time.monotonic()
         try:
-            # 初始化 OpenAI 客户端
-            client = create_openai_client(
-                api_key=self.openai_api_key,
-                base_url=self.openai_base_url
-            )
-
-            # 创建聊天完成请求
-            completion = client.chat.completions.create(
-                model=self.openai_model,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                stream=True,
-            )
-
-            # 处理流式响应
-            model_answer = ""  # 用于存储大模型的回答
-            think = ""  # 用于存储思考过程
-            completed = False
-            for chunk in completion:
-                # print("原始 chunk 数据:", chunk)
+            if execution:
+                execution.check()
+            stream = await client.chat.completions.create(model=self.openai_model,
+                messages=[{'role': 'user', 'content': prompt}], stream=True)
+            async for chunk in stream:
+                if execution:
+                    execution.check()
+                if getattr(chunk, 'usage', None) is not None:
+                    usage = chunk.usage
                 if not chunk.choices:
                     continue
-                if chunk.choices[0].finish_reason is not None:
-                    if on_complete and model_answer:
-                        on_complete(model_answer, think)
-                    # 模型回答结束后，返回检索内容
-                    message = {
-                        "documents": retrieved_content,
-                    }
-                    json_message = json.dumps(message)
-                    yield f"event: message\ndata: {json_message}\n\n"
-                    
-                    # 最后发送 [DONE] 事件
-                    yield "event: end\ndata: [DONE]\n\n"
-                    completed = True
-                    break
-                else:
-                    # 实时输出消息
-                    delta = chunk.choices[0].delta
-                    if hasattr(delta, "content") and delta.content:
-                        model_answer += delta.content  # 累加大模型的回答
-                        message = {
-                            "role": "assistant",
-                            "content": delta.content,
-                            "thinking": False,
-                        }
-                        json_message = json.dumps(message)
-                        yield f"event: message\ndata: {json_message}\n\n"
-                    elif hasattr(delta, "reasoning_content") and delta.reasoning_content:
-                        think += delta.reasoning_content
-                        message = {
-                            "role": "assistant",
-                            "content": delta.reasoning_content,
-                            "thinking": True,
-                        }
-                        json_message = json.dumps(message)
-                        yield f"event: message\ndata: {json_message}\n\n"
-
-            # 少数兼容接口不会发送 finish_reason；流正常耗尽时仍需落库并结束 SSE。
-            if not completed and model_answer:
-                if on_complete:
-                    on_complete(model_answer, think)
-                yield f"event: message\ndata: {json.dumps({'documents': retrieved_content})}\n\n"
-                yield "event: end\ndata: [DONE]\n\n"
-
-        except Exception as e:
-            # 发生错误时返回错误信息
-            error_message = {
-                "role": "error",
-                "content": str(e)
-            }
-            json_error_message = json.dumps(error_message)
-            yield f"event: error\ndata: {json_error_message}\n\n" 
+                delta = chunk.choices[0].delta
+                # 同一个 chunk 可同时包含正文和思考，两个字段都要保存。
+                for field, kind in [('content', 'answer'), ('reasoning_content', 'thinking')]:
+                    text = getattr(delta, field, None)
+                    if text:
+                        output += text
+                        yield {'item_type': kind, 'content': text}
+                reason = getattr(chunk.choices[0], 'finish_reason', None)
+                if reason not in (None, 'stop'):
+                    raise RuntimeError(f'模型异常结束: {reason}')
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            try:
+                if stream is not None:
+                    await stream.close()
+            finally:
+                await client.close()
+            record_llm_call(agent_name='chat', model=self.openai_model, user_prompt=prompt,
+                output=output, duration_ms=int((time.monotonic()-started)*1000), usage=usage,
+                success=failure is None, error=failure)

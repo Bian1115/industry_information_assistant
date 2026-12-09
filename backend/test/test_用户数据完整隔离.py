@@ -34,8 +34,8 @@ from service.retrieval_service import kb_collection_name
 
 documents = importlib.import_module('router.document_router')
 knowledge = importlib.import_module('router.knowledge_router')
-chat = importlib.import_module('router.chat_router')
-research = importlib.import_module('router.research_router')
+chat = importlib.import_module('service.聊天任务执行')
+research = importlib.import_module('service.任务提交服务')
 
 
 class UserIsolationTests(unittest.TestCase):
@@ -77,8 +77,8 @@ class UserIsolationTests(unittest.TestCase):
         self.run_a = str(uuid4())
         self.run_b = str(uuid4())
         self.db.add_all([
-            Task(id=UUID(self.run_a), session_id=self.sa.id, user_id=self.a.id, task_type='research', turn_id=uuid4(), status='failed'),
-            Task(id=UUID(self.run_b), session_id=self.sb.id, user_id=self.b.id, task_type='research', turn_id=uuid4(), status='failed'),
+            Task(id=UUID(self.run_a), session_id=self.sa.id, user_id=self.a.id, input_payload={'query':'测试', 'research_context':{}}, task_type='research', turn_id=uuid4(), status='failed'),
+            Task(id=UUID(self.run_b), session_id=self.sb.id, user_id=self.b.id, input_payload={'query':'测试', 'research_context':{}}, task_type='research', turn_id=uuid4(), status='failed'),
             TaskEvent(task_id=UUID(self.run_a), intent_id=uuid4(), seq=1,
                        event_type='test_event', payload={'private': '甲私有事件'}),
             TaskEvent(task_id=UUID(self.run_b), intent_id=uuid4(), seq=1,
@@ -102,12 +102,8 @@ class UserIsolationTests(unittest.TestCase):
         self.start_patch(patch('service.session_memory_service.get_session_memory_service', return_value=Mock()))
         conversation = ConversationService.__new__(ConversationService)
         conversation.get_prompt_history = Mock(return_value=[])
-        self.start_patch(patch.object(chat, 'get_conversation_service', return_value=conversation))
+        self.start_patch(patch('service.conversation_service.get_conversation_service', return_value=conversation))
         self.start_patch(patch.object(research, 'get_conversation_service', return_value=conversation))
-        app_main.app.dependency_overrides[chat.get_services] = lambda: {'chat_service': SimpleNamespace(
-            rerank_documents=lambda query, docs: docs, retrieve_from_web=lambda query: [])}
-        self.model_response = self.start_patch(patch.object(chat, '_completion_response',
-            side_effect=lambda **values: JSONResponse({'question': values['question_for_model'], 'documents': values['documents']})))
         self.hybrid = self.start_patch(patch.object(documents, 'hybrid_retrieve', return_value=[]))
         self.document_rerank = self.start_patch(patch.object(documents, 'rerank_knowledge_candidates',
             new=AsyncMock(side_effect=lambda query, rows: rows)))
@@ -164,9 +160,10 @@ class UserIsolationTests(unittest.TestCase):
                 self.assertIn(self.request(method, path).status_code, {404, 405})
 
     def test_foreign_session_chat_is_rejected_before_model(self):
-        response = self.request('POST', '/chat/completion', json=self.chat_body(session_id=str(self.sb.id)))
-        self.assertEqual(response.status_code, 404)
-        self.model_response.assert_not_called()
+        import asyncio
+        from service.conversation_service import ConversationNotFoundError
+        with self.assertRaises(ConversationNotFoundError):
+            asyncio.run(research.submit_task(self.a.id,self.sb.id,uuid4(),'chat',{'question':'测试'}))
 
     def test_document_apis_require_kb_id_and_reject_arbitrary_index(self):
         cases = [('GET', '/documents/list', {}), ('POST', '/documents/delete', {'json': {'document_ids': [str(self.da.id)]}}),
@@ -268,11 +265,10 @@ class UserIsolationTests(unittest.TestCase):
         self.assertEqual(self.request('DELETE', f'/knowledge-bases/{self.ka.id}/documents/{bad.id}').status_code, 404)
 
     def test_chat_knowledge_selection_cannot_search_foreign_kb(self):
-        response = self.request('POST', '/chat/completion', json=self.chat_body(search_knowledge=True, kb_ids=[str(self.kb.id)]))
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(chat.retrieve_from_user_knowledge_bases(self.db,self.a,'测试',[str(self.kb.id)]),[])
         self.chat_hybrid.assert_not_called()
-        self.request('POST', '/chat/completion', json=self.chat_body(search_knowledge=True))
-        self.chat_hybrid.assert_called_once_with(kb_id=str(self.ka.id), question='测试', top_k=None, allow_benchmark=False)
+        chat.retrieve_from_user_knowledge_bases(self.db,self.a,'测试')
+        self.chat_hybrid.assert_called_once_with(kb_id=str(self.ka.id),question='测试',top_k=None,allow_benchmark=False)
 
     def test_private_collection_cannot_be_redirected_by_benchmark_profile(self):
         with patch('service.eval.profile.resolve_kb_collection', return_value='shared_eval'):
@@ -283,31 +279,16 @@ class UserIsolationTests(unittest.TestCase):
             self.assertNotEqual(private_a, 'shared_eval')
 
     def test_chat_passes_third_page_candidates_to_reranker_in_both_routes(self):
-        own_id = hashlib.md5(self.da.filename.encode()).hexdigest()
-        self.chat_hybrid.return_value = [
-            {'document_id': own_id, 'chunk_id': f'片段-{i}', 'content_with_weight': f'证据-{i}'}
-            for i in range(384)]
-        rerank = Mock(side_effect=lambda query, rows: rows[-8:])
-        app_main.app.dependency_overrides[chat.get_services] = lambda: {'chat_service': SimpleNamespace(
-            rerank_documents=rerank, retrieve_from_web=lambda query: [])}
-        for path in ['/chat/completion']:
-            with self.subTest(path=path):
-                response = self.request('POST', path, json=self.chat_body(search_knowledge=True))
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(len(rerank.call_args.args[1]), 384)
-                self.assertEqual(response.json()['documents'][0]['content'], '证据-376')
+        own_id=hashlib.md5(self.da.filename.encode()).hexdigest()
+        self.chat_hybrid.return_value=[{'document_id':own_id,'chunk_id':f'片段-{i}','content_with_weight':f'证据-{i}'} for i in range(384)]
+        rows=chat.retrieve_from_user_knowledge_bases(self.db,self.a,'测试')
+        self.assertEqual(len(rows),384);self.assertEqual(rows[-1]['content'],'证据-383')
 
     def test_chat_knowledge_filters_unowned_or_orphan_index_hits(self):
-        bad = self.new_document(self.b, self.ka, '错误归属正文.pdf')
-        self.db.commit()
-        self.chat_hybrid.return_value = [
-            {'document_id': hashlib.md5(self.da.filename.encode()).hexdigest(), 'content_with_weight': '甲已授权正文'},
-            {'document_id': hashlib.md5(bad.filename.encode()).hexdigest(), 'content_with_weight': '错误归属正文'},
-            {'document_id': 'orphan', 'content_with_weight': '无归属残留正文'},
-        ]
-        response = self.request('POST', '/chat/completion', json=self.chat_body(search_knowledge=True))
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual([row['content'] for row in response.json()['documents']], ['甲已授权正文'])
+        bad=self.new_document(self.b,self.ka,'错误归属正文.pdf');self.db.commit()
+        self.chat_hybrid.return_value=[{'document_id':hashlib.md5(self.da.filename.encode()).hexdigest(),'content_with_weight':'甲已授权正文'},{'document_id':hashlib.md5(bad.filename.encode()).hexdigest(),'content_with_weight':'错误归属正文'},{'document_id':'orphan','content_with_weight':'残留正文'}]
+        rows=chat.retrieve_from_user_knowledge_bases(self.db,self.a,'测试')
+        self.assertEqual([r['content'] for r in rows],['甲已授权正文'])
 
     def test_session_and_memory_lists_are_owned_and_foreign_details_denied(self):
         self.assertEqual([x['id'] for x in self.request('GET', '/sessions').json()], [str(self.sa.id)])
@@ -318,16 +299,14 @@ class UserIsolationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404, response.text)
 
     def test_research_state_resume_and_events_do_not_read_foreign_run(self):
-        fake = SimpleNamespace(read_state=AsyncMock())
-        with patch.object(research, 'get_research_service', return_value=fake):
-            self.assertEqual(self.request('GET', f'/research/runs/{self.run_b}/state').status_code, 404)
-            self.assertEqual(self.request('POST', f'/research/resume/{self.run_b}').status_code, 404)
-            fake.read_state.assert_not_called()
-        response = self.request('GET', f'/research/runs/{self.run_b}/events')
-        self.assertEqual(response.status_code, 404)
-        owner_events = self.request('GET', f'/research/runs/{self.run_a}/events')
-        self.assertIn('甲私有事件', owner_events.text)
-        self.assertNotIn('乙私有事件', owner_events.text)
+        import asyncio
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException): research.read_events(self.a.id,self.sa.id,self.run_b)
+        with self.assertRaises(HTTPException): research.request_task_cancel(self.a.id,self.sa.id,self.run_b)
+        events=research.read_events(self.a.id,self.sa.id,self.run_a)
+        self.assertIn('甲私有事件',str(events));self.assertNotIn('乙私有事件',str(events))
+        for path in ('/chat/completion',f'/research/resume/{self.run_a}'):
+            self.assertEqual(self.request('POST',path).status_code,404)
 
     def test_invalid_expired_disabled_and_default_key_forged_tokens_are_rejected(self):
         tokens = [

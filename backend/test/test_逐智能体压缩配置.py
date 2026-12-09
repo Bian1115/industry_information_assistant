@@ -93,7 +93,7 @@ class SettingsTests(unittest.TestCase):
             self.assertIsNone(selected_policy().agent_compression)
 
     def test_api_accepts_partial_typed_overrides_and_rejects_unknown_agents(self):
-        from router.research_router import ResearchRequest
+        from service.任务提交服务 import ResearchRequest
         params = {"query": "研究", "session_id": "00000000-0000-0000-0000-000000000001",
                   "turn_id": "00000000-0000-0000-0000-000000000002"}
         value = ResearchRequest(**params, agent_compression={"LeadWriter": {"enabled": True}})

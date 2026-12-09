@@ -66,7 +66,7 @@ class ConversationService:
             ChatMessage.role == role,
         ).first()
 
-    def save_user_message(
+    def stage_user_message(
         self,
         db: Session,
         session: ChatSession,
@@ -78,7 +78,6 @@ class ConversationService:
         session = self.require_session(db, str(session.id), str(session.user_id), for_update=True)
         existing = self.get_turn_message(db, str(session.id), turn_id, "user")
         if existing:
-            db.commit()  # 同轮重试也释放会话行锁，再由租约事务锁任务。
             return existing
 
         message = ChatMessage(
@@ -94,16 +93,12 @@ class ConversationService:
         if session.title == "新对话":
             session.title = content[:20] + ("..." if len(content) > 20 else "")
 
-        try:
-            db.commit()
-        except IntegrityError:
-            # 并发重试可能同时插入；唯一约束决定最终只有一条。
-            db.rollback()
-            existing = self.get_turn_message(db, str(session.id), turn_id, "user")
-            if existing:
-                return existing
-            raise
+        db.flush()
+        return message
 
+    def save_user_message(self, db, session, turn_id, content, *, task_id=None):
+        message = self.stage_user_message(db, session, turn_id, content, task_id=task_id)
+        db.commit()
         db.refresh(message)
         return message
 

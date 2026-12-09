@@ -73,8 +73,10 @@ def checkpoint_database_url() -> str:
 
 
 async def require_lease(cur, lease, *, lock=True):
-    """锁住权威运行行后校验；锁等待结束再用数据库时钟判断到期。"""
+    """锁住任务行后只以当前 token 判权；期限仅供执行器领取。"""
     from service.research_events import TaskLeaseLost
+    from service.任务执行上下文 import check_execution
+    check_execution(lease.task_id, lease.fencing_token)
     await cur.execute(
         "SELECT session_id, user_id, owner_id, fencing_token FROM tasks WHERE id = %s"
         + (" FOR UPDATE" if lock else ""), (lease.task_id,),
@@ -82,14 +84,14 @@ async def require_lease(cur, lease, *, lock=True):
     row = await cur.fetchone()
     if (row is None or str(row["session_id"]) != str(lease.session_id)
             or (str(row["user_id"]) if row["user_id"] else None) != lease.user_id
-            or row["owner_id"] != lease.owner_id or row["fencing_token"] != lease.fencing_token):
+            or row["fencing_token"] != lease.fencing_token):
         raise TaskLeaseLost("执行租约已被接管，拒绝持久化研究结果")
     await cur.execute(
-        "SELECT lease_until > clock_timestamp() AND status='running' AS valid "
+        "SELECT status='running' AS valid "
         "FROM tasks WHERE id = %s", (lease.task_id,),
     )
     if not (await cur.fetchone())["valid"]:
-        raise TaskLeaseLost("执行租约已到期，拒绝持久化研究结果")
+        raise TaskLeaseLost("任务不处于运行状态，拒绝持久化研究结果")
 
 
 @asynccontextmanager
@@ -97,9 +99,11 @@ async def lease_transaction(conn, lease):
     """校验、写入及提交共用一个连接和行锁；接管必须等该事务结束。"""
     async with shared_connection(conn) as connection:
         async with connection.transaction(), connection.cursor(binary=True, row_factory=dict_row) as cur:
+            await cur.execute("SET LOCAL lock_timeout = '3s'")
+            await cur.execute("SET LOCAL statement_timeout = '5s'")
             await require_lease(cur, lease)
             yield cur
-            # 写入期间也可能自然过期；回滚全部 blob、pending writes 和 checkpoint。
+            # 提交前再检查本地停写标记；失权则回滚 blob、pending writes 和 checkpoint。
             await require_lease(cur, lease, lock=False)
 
 

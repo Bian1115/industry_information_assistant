@@ -13,7 +13,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-from router import document_router, search_router, chat_router, research_router
+from router import document_router, search_router
 from router.auth_router import router as auth_router
 from router.auth_router import get_current_user_required
 from router.session_router import router as session_router
@@ -63,9 +63,15 @@ async def lifespan(app: FastAPI):
             logger.info("后台定时任务调度器启动成功")
         except Exception as e:
             logger.error(f"定时任务调度器启动失败: {e}")
+        from service.任务执行器 import TaskExecutor
+        executor = TaskExecutor(app.state.research_checkpointer)
+        app.state.task_executor = executor
         try:
+            await executor.start()
             yield
         finally:
+            await executor.stop()
+            app.state.task_executor = None
             logger.info("应用关闭中...")
             try:
                 from service.scheduler_service import get_scheduler_service
@@ -93,8 +99,6 @@ app.include_router(session_router, dependencies=private_dependencies)
 app.include_router(knowledge_router, dependencies=private_dependencies)
 app.include_router(document_router, dependencies=private_dependencies)
 app.include_router(search_router, dependencies=private_dependencies)
-app.include_router(chat_router, dependencies=private_dependencies)
-app.include_router(research_router, dependencies=private_dependencies)
 
 @app.get("/hello")
 async def hello_world():

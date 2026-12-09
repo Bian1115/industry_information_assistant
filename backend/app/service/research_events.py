@@ -9,8 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.time_utils import as_utc, db_now, utc_now
@@ -82,6 +81,9 @@ def make_research_event(raw_event: Dict[str, Any], *, task_id: str, seq: int,
         item_id, parent, item_type = f"report:{node}:{iteration}", node_id, "report"
     elif event_type == "research_progress" and detail.get("document_id"):
         item_id, parent, item_type = f"page:{detail['document_id']}", node_id, "webpage"
+    item_id = raw.pop("item_id", item_id)
+    parent = raw.pop("parent_item_id", parent)
+    item_type = raw.pop("item_type", item_type)
     return ResearchEventEnvelope(
         task_id=str(task_id), seq=seq, intent_id=str(intent_id), event_type=event_type,
         item_id=item_id, parent_item_id=parent, item_type=item_type,
@@ -92,57 +94,29 @@ def make_research_event(raw_event: Dict[str, Any], *, task_id: str, seq: int,
 
 def validate_task_lease(db, task, lease):
     """调用方先锁 Task；等待行锁后才读取数据库时钟，不使用请求开始时间。"""
+    from service.任务执行上下文 import check_execution
+    execution = check_execution(lease.task_id, lease.fencing_token)
+    if execution is not None:
+        from service.任务执行上下文 import register_transaction
+        register_transaction(db, execution)
     now = as_utc(db.scalar(select(db_now())))
     if (task is None or str(task.id) != str(lease.task_id)
             or str(task.session_id) != str(lease.session_id)
             or str(task.user_id) != str(lease.user_id)
-            or task.owner_id != lease.owner_id or task.fencing_token != lease.fencing_token
-            or task.status != "running" or not task.lease_until or as_utc(task.lease_until) <= now):
+            or task.fencing_token != lease.fencing_token
+            or task.status != "running"):
         raise TaskLeaseLost("任务执行权已失效，拒绝写入")
     return now
 
 
 def lock_task(db, task_id):
     from models.task import Task
+    # 短写事务不能无限等待；续租的瞬时连接/锁异常由执行器限时重试。
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        db.execute(text("SET LOCAL statement_timeout = '5s'"))
     return db.execute(select(Task).where(Task.id == uuid.UUID(str(task_id)))
                       .execution_options(populate_existing=True).with_for_update()).scalar_one_or_none()
-
-
-def acquire_task_lease(*, session_id: str, user_id: str, task_id: Optional[str] = None,
-                       turn_id: Optional[str] = None, owner_id: Optional[str] = None,
-                       lease_seconds: int = DEFAULT_LEASE_SECONDS) -> TaskLease:
-    from core.database import SessionLocal
-    from core.ownership import require_owned_session
-    from models.chat import ChatMessage
-    from models.task import Task
-
-    sid, uid = uuid.UUID(str(session_id)), uuid.UUID(str(user_id))
-    owner_id = owner_id or str(uuid.uuid4())
-    with SessionLocal() as db:
-        require_owned_session(db, sid, uid)
-        if task_id is None:
-            tid = uuid.UUID(str(turn_id))
-            # 同轮唯一键解决两个提交者同时建任务；冲突后只读取胜出的任务。
-            db.execute(insert(Task).values(id=uuid.uuid4(), session_id=sid, user_id=uid,
-                turn_id=tid, task_type="research", status="running")
-                .on_conflict_do_nothing(index_elements=["session_id", "turn_id"]))
-            task_id = db.scalar(select(Task.id).where(Task.session_id == sid, Task.turn_id == tid))
-        task = lock_task(db, task_id)
-        if (task is None or task.session_id != sid or task.user_id != uid
-                or task.task_type != "research" or (turn_id and str(task.turn_id) != str(turn_id))):
-            raise TaskLeaseConflict("任务归属或轮次不匹配")
-        now = as_utc(db.scalar(select(db_now())))
-        if task.status != "running" or (task.lease_until and as_utc(task.lease_until) > now):
-            raise TaskLeaseConflict("任务已结束或仍有有效租约")
-        task.owner_id, task.lease_until = owner_id, now + timedelta(seconds=lease_seconds)
-        task.fencing_token += 1
-        task.started_at = task.started_at or now
-        task.updated_at = now
-        db.query(ChatMessage).filter(ChatMessage.session_id == sid, ChatMessage.turn_id == task.turn_id,
-                                     ChatMessage.role == "user").update({ChatMessage.task_id: task.id})
-        lease = TaskLease(str(task.id), str(sid), owner_id, task.fencing_token, task.lease_until, str(uid))
-        db.commit()
-        return lease
 
 
 def renew_task_lease(lease: TaskLease, lease_seconds: int = DEFAULT_LEASE_SECONDS) -> bool:
@@ -154,33 +128,54 @@ def renew_task_lease(lease: TaskLease, lease_seconds: int = DEFAULT_LEASE_SECOND
             task.lease_until, task.updated_at = now + timedelta(seconds=lease_seconds), now
             db.commit()
         return True
-    except Exception:
-        logger.exception("任务续租失败: task=%s", lease.task_id)
+    except TaskLeaseLost:
         return False
 
 
-def release_task_lease(lease: TaskLease, status: str, *, error_code=None, error_message=None) -> bool:
+def release_task_lease(lease: TaskLease) -> bool:
+    """正常停机把当前任务归还队列，不累计意外中断，不清取消请求。"""
     from core.database import SessionLocal
-    if status not in {"running", "completed", "failed", "cancelled"}:
-        raise ValueError("非法任务收尾状态")
+    from service.任务执行上下文 import check_execution
+    check_execution(lease.task_id, lease.fencing_token, shutdown=True)
     with SessionLocal() as db:
         task = lock_task(db, lease.task_id)
-        if (task is None or task.owner_id != lease.owner_id or task.fencing_token != lease.fencing_token
-                or str(task.session_id) != lease.session_id or str(task.user_id) != lease.user_id):
+        if (task is None or task.fencing_token != lease.fencing_token
+                or task.status != "running" or str(task.user_id) != lease.user_id
+                or str(task.session_id) != lease.session_id):
             return False
-        now = as_utc(db.scalar(select(db_now())))
-        if task.status == "running" and status != "running" and (
-                not task.lease_until or as_utc(task.lease_until) <= now):
-            return False  # 过期执行者只能释放，不能再写任务终态。
-        # 交付已提交时，finally 只能释放执行权，不能回退 completed。
-        if task.status == "running":
-            task.status = status
-            task.error_code, task.error_message = error_code, error_message
-            if status != "running":
-                task.finished_at = now
-        task.owner_id, task.lease_until, task.updated_at = None, now, now
+        task.status = "queued"
+        task.owner_id = task.lease_until = None
+        task.updated_at = as_utc(db.scalar(select(db_now())))
+        check_execution(lease.task_id, lease.fencing_token, shutdown=True)
         db.commit()
         return True
+
+
+def finish_task(lease, *, reason, error_code):
+    """失败/取消事件与终态由当前执行器在同一事务内提交。"""
+    from core.database import SessionLocal
+    with SessionLocal() as db:
+        task = lock_task(db, lease.task_id)
+        validate_task_lease(db, task, lease)
+        cancelled = task.cancel_requested_at is not None
+        if cancelled:
+            reason, error_code = '已取消', 'cancelled'
+        recorder = ResearchEventRecorder(task_id=lease.task_id, session_id=lease.session_id,
+            user_id=lease.user_id, lease=lease)
+        terminal_in_session(db, task, recorder, reason=reason, error_code=error_code,
+                            cancelled=cancelled)
+        db.commit()
+
+
+def terminal_in_session(db, task, recorder, *, reason, error_code, cancelled=False):
+    intent = str(uuid.uuid5(task.id, f'task_failed:{task.attempt}'))
+    recorder.record_in_session(db, {'type': 'task_failed', 'attempt': task.attempt,
+        'reason': reason, 'message': reason, 'error_code': error_code}, intent)
+    validate_task_lease(db, task, recorder.lease)
+    task.status = 'cancelled' if cancelled else 'failed'
+    task.error_code, task.error_message = error_code, reason
+    task.finished_at = task.updated_at = as_utc(db.scalar(select(db_now())))
+    task.owner_id = task.lease_until = None
 
 
 def same_event(existing, expected):
@@ -237,8 +232,8 @@ class ResearchEventRecorder:
             return self.record(raw_event)
         return self._record_in_session(db, raw_event, intent_id or str(uuid.uuid4()))
 
-    def record(self, raw_event):
-        intent_id = str(uuid.uuid4())
+    def record(self, raw_event, intent_id=None):
+        intent_id = str(intent_id or uuid.uuid4())
         if not self.persist:
             self._seq += 1
             return make_research_event(raw_event, task_id=self.task_id, seq=self._seq, intent_id=intent_id)

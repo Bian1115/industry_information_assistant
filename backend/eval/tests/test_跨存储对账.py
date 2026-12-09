@@ -77,7 +77,7 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         from 阶段3测试数据 import seed_task
         with self.factory() as db:
             task = seed_task(db, task_id=self.task_id, session_id=self.sid, user_id=self.uid,
-                owner_id=self.lease.owner_id, fencing_token=1, lease_until=self.lease.lease_until)
+                status="running", owner_id=self.lease.owner_id, fencing_token=1, lease_until=self.lease.lease_until)
             self.turn_id = task.turn_id
             context = AgentContext(task_id=self.task_id, agent_name="LeadWriter", context_key="main")
             db.add(context); db.flush()
@@ -225,10 +225,17 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         agents=make_agents()
         service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
         with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory):
-            chunks=[c async for c in service.research(query="补交付",session_id=str(self.sid),user_id=str(self.uid),
-                          task_id=self.task_id,turn_id=str(self.turn_id),resume=True,lease=self.lease)]
+            from service.任务执行器 import ClaimedTask
+            from service.任务执行上下文 import TaskExecution, bind_execution
+            from service.research_control import ResearchCancellationToken
+            for agent in agents.values(): agent.client=SimpleNamespace(close=AsyncMock())
+            task=ClaimedTask(self.task_id,str(self.sid),str(self.uid),str(self.turn_id),'research',
+                {'query':'补交付','research_context':{}},1,self.lease)
+            execution=TaskExecution(self.lease,1,token=ResearchCancellationToken(task.id,task.session_id))
+            with bind_execution(execution):
+                chunks=[c async for c in service.execute_leased(task,execution)]
             state=await service.read_state(self.task_id)
-        events=[json.loads(c.removeprefix("data: ").strip()) for c in chunks if "[DONE]" not in c]
+        events=[c.to_wire() for c in chunks]
         # 恢复入口与生产 /resume 一致，传入任务自身的 turn_id；事件使用阶段 3 新 envelope。
         self.assertEqual([e["event_type"] for e in events],["storage_reconciled","task_completed"])
         self.assertEqual(state["storage_reconciliation"]["delivery"],"delivered")
@@ -243,14 +250,18 @@ class PostgreSQLReconciliation(unittest.IsolatedAsyncioTestCase):
         agents=make_agents(writer=FakeAgent("LeadWriter", broken_writer))
         service=DeepResearchV2Service(LeaseFencedPostgresSaver(self.pool))
         with patch.object(module,"create_agents",return_value=agents), patch("core.database.SessionLocal",self.factory):
-            chunks=[c async for c in service.research(query="继续",session_id=str(self.sid),user_id=str(self.uid),
-                          task_id=self.task_id,turn_id=str(self.turn_id),resume=True,lease=self.lease)]
-        events=[json.loads(c.removeprefix("data: ").strip()) for c in chunks if "[DONE]" not in c]
-        self.assertEqual(events[-1]["event_type"],"error")
+            from service.任务执行器 import ClaimedTask, TaskExecutor
+            from service.任务执行上下文 import TaskExecution
+            from service.research_control import ResearchCancellationToken
+            for agent in agents.values(): agent.client=SimpleNamespace(close=AsyncMock())
+            task=ClaimedTask(self.task_id,str(self.sid),str(self.uid),str(self.turn_id),'research',
+                {'query':'继续','research_context':{}},1,self.lease)
+            execution=TaskExecution(self.lease,1,token=ResearchCancellationToken(task.id,task.session_id))
+            await TaskExecutor(service.checkpointer).run_claimed_task(task,execution)
         with self.factory() as db:
             task=db.get(Task,uuid.UUID(self.task_id))
             self.assertEqual(task.status,"failed")
-            self.assertEqual(task.error_code,"research_failed")
+            self.assertEqual(task.error_code,"task_execution_failed")
             self.assertIn("模拟写作失败",task.error_message)
             self.assertIsNone(task.owner_id)
             self.assertIsNotNone(task.finished_at)

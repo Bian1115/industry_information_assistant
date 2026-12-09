@@ -34,9 +34,34 @@ def safe_component(value):
 
 
 def save_snapshot(state, source):
+    """正式档案发布期间锁 Task；共享网页缓存不使用此门禁。"""
+    from service.任务执行上下文 import current_execution, bind_execution
+    from service.research_events import TaskLeaseLost, lock_task, validate_task_lease
+    execution = current_execution()
+    if execution is None:
+        if state.get('_task_id'):
+            raise TaskLeaseLost('正式任务档案必须绑定可信执行上下文')
+        return _save_snapshot(state, source)
+    if str(state.get('_task_id')) != execution.lease.task_id:
+        raise TaskLeaseLost('原文档案任务与执行上下文不符')
+    from core.database import SessionLocal
+    with SessionLocal() as db:
+        task = lock_task(db, execution.lease.task_id)
+        validate_task_lease(db, task, execution.lease)
+        # 数据库行锁阻止接管；不要在文件 IO/fsync 期间持本地锁阻塞事件循环的 stop。
+        execution.check()
+        result = _save_snapshot(state, source, check=execution.check)
+        execution.check()
+        validate_task_lease(db, task, execution.lease)
+        db.commit()
+        return result
+
+
+def _save_snapshot(state, source, check=lambda: None):
     """后端原子写入归属目录并fsync；图状态仅保存定位与哈希。"""
     owner, session = str(state.get('_user_id') or 'local'), str(state.get('session_id') or state.get('_session_id') or 'local')
     directory = snapshot_root()/safe_component(owner)/safe_component(session)
+    check()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     originals = []
     for raw in (source.get('body_quality') or {}).get('html_snapshots', []):
@@ -47,16 +72,19 @@ def save_snapshot(state, source):
         if sha != raw.get('sha256'): raise ValueError('下载原文快照哈希不一致')
         suffix = '.pdf' if 'pdf' in raw.get('content_type', '') else '.html'
         archived = directory / (sha + suffix)
+        check()
         with archived.open('wb') as f:
             f.write(data); f.flush(); os.fsync(f.fileno())
         originals.append({'sha256': sha, 'file': archived.name, 'kind': raw.get('kind')})
     source['original_archives'] = originals
     payload = json.dumps({'owner':owner,'session_id':session,'task_id':state.get('_task_id'), 'source':source},ensure_ascii=False).encode()
     target = directory/(source['document_id']+'-'+hashlib.sha256(payload).hexdigest()+'.json')
+    check()
     fd, name = tempfile.mkstemp(dir=directory)
     try:
         with os.fdopen(fd,'wb') as f:
             f.write(payload);f.flush();os.fsync(f.fileno())
+        check()
         os.replace(name,target)
         fd=os.open(directory,os.O_RDONLY)
         try: os.fsync(fd)

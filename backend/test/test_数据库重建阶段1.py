@@ -52,31 +52,22 @@ class RemovedFeatureTests(unittest.TestCase):
         record('退役接口HTTP记录.json', results)
 
     def test_chat_request_has_history_and_no_long_term_memory(self):
-        service = ChatService.__new__(ChatService)
-        service.openai_api_key = 'offline-test'
-        service.openai_base_url = 'https://example.invalid'
-        service.openai_model = 'offline-test'
-        def chunk(content=None, finish=None):
-            return SimpleNamespace(choices=[SimpleNamespace(
-                delta=SimpleNamespace(content=content), finish_reason=finish)])
-        client = Mock()
-        client.chat.completions.create.return_value = iter([
-            chunk('测试回答'), chunk(finish='stop')])
-        saved = Mock()
-        with patch('service.chat_service.create_openai_client', return_value=client):
-            output = list(service.get_chat_completion('继续介绍项目', [],
-                history_messages=[{'role': 'user', 'content': '当前会话项目背景'}],
-                user_id=str(uuid4()), on_complete=saved))
-        request = client.chat.completions.create.call_args.kwargs
-        prompt = request['messages'][0]['content']
-        self.assertIn('当前会话项目背景', prompt)
-        self.assertNotIn('记忆', prompt)
-        first = json.loads(output[0].split('data: ', 1)[1])
-        self.assertEqual(first['content'], '测试回答')
-        self.assertIn('[DONE]', ''.join(output))
-        saved.assert_called_once_with('测试回答', '')
-        record('普通聊天模型调用记录.json', {'mode': '模拟模型，真实聊天生成器',
-            'request': request, 'sse': output, 'saved': saved.call_args.args})
+        import asyncio
+        from unittest.mock import AsyncMock
+        service=ChatService.__new__(ChatService)
+        service.openai_api_key='offline';service.openai_base_url='https://example.invalid';service.openai_model='offline'
+        async def chunks():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content='测试回答'))])
+        stream=SimpleNamespace(__aiter__=lambda self:chunks())
+        class Stream:
+            def __aiter__(self):return chunks()
+            close=AsyncMock()
+        client=Mock();client.close=AsyncMock();client.chat.completions.create=AsyncMock(return_value=Stream())
+        async def run():return [x async for x in service.generate_chunks('继续介绍项目',[],history_messages=[{'role':'user','content':'当前会话项目背景'}])]
+        with patch('service.chat_service.create_async_openai_client',return_value=client):output=asyncio.run(run())
+        prompt=client.chat.completions.create.call_args.kwargs['messages'][0]['content']
+        self.assertIn('当前会话项目背景',prompt);self.assertNotIn('记忆',prompt)
+        self.assertEqual(output,[{'item_type':'answer','content':'测试回答'}]);client.close.assert_awaited_once()
 
 
 class SummaryWorkerTests(unittest.TestCase):

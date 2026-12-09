@@ -22,8 +22,7 @@ import models
 from test_数据库重建阶段2 import APP_TABLES, LANGGRAPH_TABLES
 
 
-@pytest.fixture(scope="module")
-def migrated_database():
+def create_migrated_database():
     raw_url = os.getenv("STAGE2_POSTGRES_ADMIN_URL")
     if not raw_url:
         pytest.skip("未设置 STAGE2_POSTGRES_ADMIN_URL；PostgreSQL 验收须由 Claude 在本机执行")
@@ -59,6 +58,11 @@ def migrated_database():
                     connection.exec_driver_sql(f"DROP DATABASE {quoted}")
         finally:
             admin.dispose()
+
+
+@pytest.fixture(scope="module")
+def migrated_database():
+    yield from create_migrated_database()
 
 
 def test_empty_database_upgrade(migrated_database):
@@ -104,7 +108,7 @@ def seed_task(connection, *, user_id=None, session_id=None):
            email=f"{user_id}@example.invalid", hashed_password="test")
     insert(connection, models.ChatSession, id=session_id, user_id=user_id)
     insert(connection, models.Task, id=task_id, session_id=session_id, user_id=user_id,
-           task_type="research", turn_id=turn_id, status="queued")
+           input_payload={"query":"测试", "research_context":{}}, task_type="research", turn_id=turn_id, status="queued")
     insert(connection, models.ChatMessage, session_id=session_id, task_id=task_id,
            turn_id=turn_id, role="assistant", content="验收报告")
     return user_id, session_id, task_id, turn_id
@@ -180,7 +184,7 @@ def test_task_and_summary_constraints(connection):
         dict(turn_id=uuid4(), status="queued", task_type="unknown"),
     ]:
         with pytest.raises(IntegrityError), connection.begin_nested():
-            insert(connection, models.Task, session_id=session_id, user_id=user_id, **values)
+            insert(connection, models.Task, session_id=session_id, user_id=user_id, input_payload={"query":"测试","research_context":{}}, **values)
     for status in ("retry", "failed"):
         with pytest.raises(IntegrityError), connection.begin_nested():
             connection.execute(sa.update(models.ChatSession).where(models.ChatSession.id == session_id)
@@ -191,9 +195,11 @@ def test_database_defaults_for_raw_sql(connection):
     """原始 SQL 不写时间和计数字段也能插入；业务字段（状态、事件内容）必须显式提供。"""
     user_id, session_id, task_id, turn_id = seed_task(connection)
     task = connection.execute(sa.text(
-        "SELECT next_event_seq, fencing_token, created_at, updated_at FROM tasks WHERE id = :id"
+        "SELECT attempt, interrupted_count, next_event_seq, fencing_token, created_at, updated_at FROM tasks WHERE id = :id"
     ), {"id": task_id}).one()
     assert (task.next_event_seq, task.fencing_token) == (0, 0)
+    assert task.attempt == 0
+    assert task.interrupted_count == 0
     assert task.created_at is not None and task.updated_at is not None
 
     connection.execute(sa.text(
@@ -207,9 +213,15 @@ def test_database_defaults_for_raw_sql(connection):
     # 状态没有默认值：漏写时数据库拒绝，而不是悄悄变成某个状态。
     with pytest.raises(IntegrityError), connection.begin_nested():
         connection.execute(sa.text(
-            "INSERT INTO tasks (id, session_id, user_id, task_type, turn_id) "
-            "VALUES (:id, :session_id, :user_id, 'chat', :turn_id)"
+            "INSERT INTO tasks (id, session_id, user_id, task_type, turn_id, input_payload) "
+            "VALUES (:id, :session_id, :user_id, 'chat', :turn_id, '{}')"
         ), {"id": uuid4(), "session_id": session_id, "user_id": user_id, "turn_id": uuid4()})
+    # 输入没有默认值；提供 status 后单独验证缺 input 被拒绝。
+    with pytest.raises(IntegrityError), connection.begin_nested():
+        connection.execute(sa.text(
+            "INSERT INTO tasks (id,session_id,user_id,task_type,turn_id,status) "
+            "VALUES (:id,:sid,:uid,'chat',:turn,'queued')"
+        ), {'id': uuid4(), 'sid': session_id, 'uid': user_id, 'turn': uuid4()})
     # 事件内容没有默认值。
     with pytest.raises(IntegrityError), connection.begin_nested():
         connection.execute(sa.text(
@@ -246,3 +258,10 @@ def test_intent_id_is_required_and_unique_within_task(connection):
                event_type="thought", payload={})
     with pytest.raises(IntegrityError), connection.begin_nested():
         insert(connection, models.TaskEvent, task_id=first, seq=2, event_type="thought", payload={})
+
+
+@pytest.mark.parametrize('value',[-1,None])
+def test_interrupted_count_rejects_negative_and_null(connection,value):
+    _,_,task_id,_=seed_task(connection)
+    with pytest.raises(IntegrityError),connection.begin_nested():
+        connection.execute(sa.update(models.Task).where(models.Task.id==task_id).values(interrupted_count=value))

@@ -411,10 +411,16 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         cls.admin.dispose()
 
     async def asyncSetUp(self):
+        from datetime import timedelta
+        from core.time_utils import utc_now
         from 阶段3测试数据 import seed_task
+        self.lease_until = utc_now() + timedelta(hours=1)
         with self.sessions.begin() as db:
-            task = seed_task(db)
-            self.scope = HistoryScope(self.store, str(task.id), str(task.session_id), str(task.user_id))
+            # 历史存储测试直接构造已领取任务，必须显式给出运行状态与执行令牌。
+            task = seed_task(db, status="running", owner_id="历史测试进程-1",
+                             fencing_token=1, lease_until=self.lease_until)
+            self.scope = HistoryScope(self.store, str(task.id), str(task.session_id), str(task.user_id),
+                                      fencing_token=task.fencing_token)
 
     async def test_concurrent_sequence_and_database_reload(self):
         await asyncio.gather(*[self.store.append(self.scope, "DeepScout", "tool_input", {"index": i}, str(uuid.uuid4())) for i in range(24)])
@@ -486,7 +492,9 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.store.read_source(restored, 'LeadWriter', first['source_id']), first)
         other = replace(self.scope, task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id,
+                      status="running", owner_id="历史测试进程-1", fencing_token=other.fencing_token,
+                      lease_until=self.lease_until)
         fresh = await self.store.load(other, 'LeadWriter')
         self.assertEqual((fresh['summary'], fresh['summary_version'], fresh['covered_seq'], fresh['messages']), ('',0,0,[]))
         with self.assertRaises(PermissionError):
@@ -502,7 +510,9 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         from 阶段3测试数据 import seed_task
         other=replace(self.scope,task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id,
+                      status="running", owner_id="历史测试进程-1", fencing_token=other.fencing_token,
+                      lease_until=self.lease_until)
         await asyncio.gather(*[self.store.append(self.scope if i%2 else other,'ChiefArchitect',
             'llm_output',{'index':i},str(uuid.uuid4())) for i in range(20)])
         for scope in (self.scope,other):
@@ -518,7 +528,9 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         row=await self.store.append(self.scope,'LeadWriter','llm_output',{'content':'旧原文'},str(uuid.uuid4()))
         other=replace(self.scope,task_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id);db.flush()
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id,
+                      status="running", owner_id="历史测试进程-1", fencing_token=other.fencing_token,
+                      lease_until=self.lease_until);db.flush()
             db.delete(db.get(Task,self.scope.task_id))
         with self.sessions() as db:
             self.assertIsNone(db.get(AgentMessage,uuid.UUID(row['source_id'])))
@@ -532,7 +544,9 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
         row=await self.store.append(self.scope, 'LeadWriter', 'llm_output', {'content':'原用户资料'}, str(uuid.uuid4()))
         other=replace(self.scope, task_id=str(uuid.uuid4()), user_id=str(uuid.uuid4()))
         with self.sessions.begin() as db:
-            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id)
+            seed_task(db, task_id=other.task_id, session_id=other.session_id, user_id=other.user_id,
+                      status="running", owner_id="历史测试进程-1", fencing_token=other.fencing_token,
+                      lease_until=self.lease_until)
         with self.assertRaises(PermissionError):
             await self.store.read_source(other, 'LeadWriter', row['source_id'])
 
@@ -574,7 +588,7 @@ class PostgresHistoryTests(unittest.IsolatedAsyncioTestCase):
             agents[key] = agent
         async def execute(action, state, phase):
             return await action(state)
-        graph = build_graph(agents, InMemorySaver(), task_id=self.scope.task_id, user_id=self.scope.user_id, session_id=self.scope.session_id, execute_stage=execute, history_store=self.store)
+        graph = build_graph(agents, InMemorySaver(), task_id=self.scope.task_id, user_id=self.scope.user_id, session_id=self.scope.session_id, execute_stage=execute, history_store=self.store, history_fencing_token=self.scope.fencing_token)
         with patch("service.agent_context.get_qwen_token_counter", return_value=CharCounter()), patch("service.deep_research_v2.agents.base.record_llm_call"), patch("service.deep_research_v2.agents.base.flush_pending"):
             result = await graph.ainvoke({"research": create_initial_state("问题", self.scope.session_id, ["who.int"])}, graph_config(self.scope.task_id))
         self.assertEqual(result["research"]["status"], "completed")

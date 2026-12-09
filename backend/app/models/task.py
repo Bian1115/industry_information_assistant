@@ -17,6 +17,9 @@ class Task(Base):
     task_type = Column(String(16), nullable=False)
     turn_id = Column(UUID(as_uuid=True), nullable=False)
     status = Column(String(16), nullable=False)
+    input_payload = Column(JSONB, nullable=False)
+    attempt = Column(Integer, nullable=False, server_default="0")
+    interrupted_count = Column(Integer, nullable=False, server_default="0")
     # 执行器在事务中先加 1 再分配；0 表示尚无事件，第一条事件序号为 1。
     next_event_seq = Column(Integer, nullable=False, server_default="0")
     owner_id = Column(String(64))
@@ -39,6 +42,8 @@ class Task(Base):
         CheckConstraint("task_type IN ('chat', 'research')", name="ck_tasks_type"),
         CheckConstraint("status IN ('queued', 'running', 'completed', 'failed', 'cancelled')", name="ck_tasks_status"),
         CheckConstraint("next_event_seq >= 0", name="ck_tasks_event_seq"),
+        CheckConstraint("attempt >= 0", name="ck_tasks_attempt"),
+        CheckConstraint("interrupted_count >= 0", name="ck_tasks_interrupted_count"),
         CheckConstraint("fencing_token >= 0", name="ck_tasks_fencing_token"),
         Index("ix_tasks_status_lease", "status", "lease_until"),
         Index("ix_tasks_user_status", "user_id", "status"),

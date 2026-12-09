@@ -178,6 +178,12 @@ def make_commit_result(
             validate_task_lease(db, task, lease)
             if turn_id is None or str(task.turn_id) != str(turn_id):
                 raise ResearchDeliveryError("交付轮次与任务不一致")
+            from service.research_control import ResearchCancelledError
+            from service.任务执行上下文 import check_execution
+            check_execution(task_id, lease.fencing_token, terminal=False)
+            if task.cancel_requested_at is not None:
+                raise ResearchCancelledError('已取消')
+            payload['attempt'] = task.attempt
             from service.session_task_service import outline_sections
             message = get_conversation_service().stage_assistant_message(
                 db, session_id=str(task.session_id), user_id=str(task.user_id), turn_id=str(task.turn_id),
@@ -192,6 +198,7 @@ def make_commit_result(
             envelope = recorder.record_in_session(db, payload, intent_id=intent_id)
             validate_task_lease(db, task, lease)
             task.status = "completed"
+            task.owner_id = task.lease_until = None
             task.graph_version = payload["graph_version"]
             task.final_checkpoint_id = checkpoint_id
             task.delivered_event_id = uuid.UUID(envelope.intent_id)

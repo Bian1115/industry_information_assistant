@@ -142,16 +142,11 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["claims"]), 1)
 
     async def test_state_endpoint_exposes_claims_after_reload(self):
-        from router.research_router import get_run_state
-        state = make_state()
-        state["claims"] = [{**claim(), "section_id": "sec_1"}]
-        service = SimpleNamespace(read_state=AsyncMock(return_value={"research": state, "exists": True}))
-        ident = UUID("00000000-0000-0000-0000-000000000001")
-        with patch("router.research_router._owned_run"), patch(
-            "router.research_router.get_research_service", return_value=service,
-        ):
-            result = await get_run_state(ident, SimpleNamespace(), SimpleNamespace(id=ident), object())
-        self.assertEqual(result["state"]["draft"]["claims"], state["claims"])
+        from service.任务提交服务 import read_state
+        state=make_state();state['claims']=[{**claim(),'section_id':'sec_1'}]
+        with patch('service.任务提交服务.read_task',return_value={'status':'running','error_message':None,'task_type':'research','graph_version':None,'lease_until':None,'delivered_event_id':None}),patch('service.deep_research_v2.service.DeepResearchV2Service.read_state',AsyncMock(return_value={'research':state,'exists':True})):
+            result=await read_state('u','s','t',object())
+        self.assertEqual(result['draft']['claims'],state['claims'])
 
 
 

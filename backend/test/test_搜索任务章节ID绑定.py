@@ -229,7 +229,7 @@ class CatalogTests(unittest.TestCase):
     def test_delivery_persists_real_outline_separately_from_markdown(self):
         snapshot = parent(); snapshot.values['research']['final_report'] = '## 错误旧标题\n正文\n## 错误旧标题\n正文'
         tid, sid, uid, turn = map(str, [uuid.uuid4() for _ in range(4)])
-        run = SimpleNamespace(id=uuid.UUID(tid), session_id=uuid.UUID(sid), user_id=uuid.UUID(uid), turn_id=uuid.UUID(turn), status='running')
+        run = SimpleNamespace(id=uuid.UUID(tid), session_id=uuid.UUID(sid), user_id=uuid.UUID(uid), turn_id=uuid.UUID(turn), status='running', attempt=1, cancel_requested_at=None)
         db = Mock(); db.__enter__ = Mock(return_value=db); db.__exit__ = Mock(return_value=False)
         db.query.return_value.filter.return_value.one_or_none.return_value = None
         recorder = Mock(); recorder.record_in_session.return_value = SimpleNamespace(intent_id=str(uuid.uuid4()))
@@ -239,7 +239,7 @@ class CatalogTests(unittest.TestCase):
              patch('service.research_events.lock_task', return_value=run), \
              patch('service.research_events.validate_task_lease'), \
              patch('core.ownership.require_owned_task', return_value=run):
-            commit = make_commit_result(recorder=recorder, lease=object(), task_id=tid, session_id=sid,
+            commit = make_commit_result(recorder=recorder, lease=SimpleNamespace(fencing_token=1), task_id=tid, session_id=sid,
                 user_id=uid, turn_id=turn, session_factory=lambda: db)
             commit(snapshot)
         meta = conversations.stage_assistant_message.call_args.kwargs['references_data']

@@ -211,10 +211,12 @@ class ReaderScopeGuard(unittest.IsolatedAsyncioTestCase):
     async def test_every_hop_is_checked_including_redirect_targets(self):
         reader = WebReaderService.__new__(WebReaderService)
         reader.allowed_domains = ["who.int"]
-        self.assertEqual(
-            await WebReaderService.validate_url(reader, "https://who.int/a"),
-            "https://who.int/a",
-        )
+        # 域名范围单测不依赖本机 DNS；地址仍是公开 IPv4，保留 SSRF 检查。
+        with patch('socket.getaddrinfo', return_value=[(2,1,6,'',('8.8.8.8',443))]):
+            self.assertEqual(
+                await WebReaderService.validate_url(reader, "https://who.int/a"),
+                "https://who.int/a",
+            )
         with self.assertRaises(UnsafeURL):
             await WebReaderService.validate_url(reader, "https://elsewhere.com/a")
 

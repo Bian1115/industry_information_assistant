@@ -6,7 +6,7 @@ from typing import Dict, Any
 
 class ServiceConfig:
     """Configuration for service API connections"""
-    
+
     @staticmethod
     def get_api_config() -> Dict[str, Any]:
         """
@@ -27,4 +27,15 @@ class ServiceConfig:
             'bochaai_api_key': os.environ.get('BOCHA_API_KEY', ''),
             'dashscope_api_key': os.environ.get('DASHSCOPE_API_KEY', ''),
             'dashscope_base_url': os.environ.get('DASHSCOPE_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
-        } 
+        }
+
+    @staticmethod
+    def get_task_config():
+        values = {}
+        for name, default in (("TASK_MAX_CONCURRENT_RESEARCH", 2),
+                              ("TASK_MAX_CONCURRENT_CHAT", 5), ("TASK_MAX_INTERRUPTIONS", 3)):
+            raw = os.getenv(name, str(default))
+            if not raw.isdecimal() or int(raw) < 1:
+                raise ValueError(f"{name} 必须是正整数")
+            values[name] = int(raw)
+        return values

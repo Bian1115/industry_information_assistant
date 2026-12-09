@@ -64,8 +64,8 @@ def create_acceptance_app(*, serve_frontend=False):
         ])
         db.flush()
         db.add_all([
-            Task(id=UUID(TASK_A), session_id=SESSION_A, user_id=USER_A, turn_id=uuid4(), task_type="research", status="running"),
-            Task(id=UUID(TASK_B), session_id=SESSION_B, user_id=USER_B, turn_id=uuid4(), task_type="research", status="running"),
+            Task(id=UUID(TASK_A), session_id=SESSION_A, user_id=USER_A, turn_id=uuid4(), input_payload={"query":"测试", "research_context":{}}, task_type="research", status="running"),
+            Task(id=UUID(TASK_B), session_id=SESSION_B, user_id=USER_B, turn_id=uuid4(), input_payload={"query":"测试", "research_context":{}}, task_type="research", status="running"),
         ])
         db.commit()
 

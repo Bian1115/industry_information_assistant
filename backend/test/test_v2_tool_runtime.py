@@ -182,9 +182,12 @@ class V2ScoutToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "summary": "摘要",
         }]
 
-        await scout._enrich_results_with_full_text(
-            state, results, section_id="sec_1", limit=1
-        )
+        # 本用例只测工具编排；正式档案的 Task 权限由阶段4存储测试覆盖。
+        from service.deep_research_v2 import outline_evidence
+        with patch.object(outline_evidence, 'save_snapshot', outline_evidence._save_snapshot):
+            await scout._enrich_results_with_full_text(
+                state, results, section_id="sec_1", limit=1
+            )
 
         self.assertEqual(runtime.calls[0][0].name, "v2_web_fulltext_read")
         self.assertTrue(results[0]["reader_verified"])

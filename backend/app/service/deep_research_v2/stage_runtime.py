@@ -92,6 +92,10 @@ def make_execute_stage(
     """
 
     async def cancelled() -> bool:
+        from service.任务执行上下文 import current_execution
+        execution = current_execution()
+        if execution is not None:
+            await execution.refresh()
         if is_research_cancelled(task_id, session_id):
             return True
         if check_lease is not None and not await check_lease():
@@ -160,10 +164,10 @@ def make_execute_stage(
             while not task.done():
                 try:
                     await check_budget()
-                except StageBudgetExceeded:
+                except StageBudgetExceeded as exc:
                     token = get_current_cancellation_token()
                     if token:
-                        token.cancel()
+                        token.cancel(exc)
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise
@@ -202,6 +206,11 @@ def make_execute_stage(
             await check_budget()
             ending = "completed"
             return result
+        except StageBudgetExceeded as exc:
+            token = get_current_cancellation_token()
+            if token:
+                token.cancel(exc)
+            raise
         except (ResearchCancelledError, asyncio.CancelledError):
             ending = "cancelled"
             raise
@@ -216,12 +225,15 @@ def make_execute_stage(
             phase_elapsed = round(time.monotonic() - started, 3)
             calls = int(getattr(agent, "llm_call_count", 0) or 0) - calls_before
             tokens = int(getattr(agent, "llm_total_tokens", 0) or 0) - tokens_before
-            if budget_store is not None:
+            from service.任务执行上下文 import current_execution
+            execution = current_execution()
+            may_settle = execution is None or execution.stop_reason not in {'lost', 'shutdown'}
+            if budget_store is not None and may_settle:
                 work["runtime_budget"] = await budget_store.finish(attempt_id, phase_elapsed, ending, tokens, calls)
                 if ending == "completed":
                     result["runtime_budget"] = work["runtime_budget"]
                     result["node_attempts"] = work["node_attempts"]
-            else:
+            elif budget_store is None:
                 phase_stats["runs"].append({
                     "phase": phase, "elapsed_seconds": phase_elapsed, "completed": ending == "completed",
                     "llm_calls": calls, "llm_tokens": tokens,

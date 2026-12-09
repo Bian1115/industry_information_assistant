@@ -1,69 +1,23 @@
-"""研究结果接口：归属校验、图业务底稿与无检查点状态。"""
-import copy
-import importlib
-import sys
-import unittest
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
-from uuid import uuid4
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
-routes = importlib.import_module('router.research_router')
+"""研究读取先校验归属，后读取检查点；HTTP 入口已删除。"""
+import asyncio
+from unittest.mock import AsyncMock
+import pytest
+from service import 任务提交服务 as service
 
 
-class ResearchResultTests(unittest.TestCase):
-    def setUp(self):
-        self.app = FastAPI()
-        self.app.include_router(routes.router)
-        self.user = SimpleNamespace(id=uuid4())
-        self.db = Mock()
-        self.db.query.return_value.filter.return_value.order_by.return_value.first.return_value = SimpleNamespace(payload={'content': '已记录的执行错误'})
-        self.app.dependency_overrides[routes.get_db] = lambda: self.db
-        self.app.dependency_overrides[routes.get_current_user_required] = lambda: self.user
-        self.client = TestClient(self.app)
-        self.task_id = uuid4()
-        self.state = {'exists': True, 'pending_nodes': ['scout'], 'saved_result_nodes': [], 'resumable': True,
-            'graph_version': 'single-main-v1', 'status': 'running', 'research': {
-            'query': '研究主题', 'raw_sources': [{'id': 's1', 'content': '来源正文'}],
-            'facts': [{'id': 'f1', 'source_id': 's1', 'content': '事实'}],
-            'final_report': '已保存报告', 'search_budget': {'queries': [{'query': '检索词'}]},
-        }}
-
-    def fetch(self, status='failed', graph_version='single-main-v1'):
-        service = SimpleNamespace(read_state=AsyncMock(return_value=copy.deepcopy(self.state)))
-        with patch.object(routes, '_owned_run', return_value=SimpleNamespace(status=status, graph_version=graph_version, lease_until=None)), patch.object(routes, 'get_research_service', return_value=service):
-            return self.client.get(f'/research/runs/{self.task_id}/state')
-
-    def test_failed_run_returns_saved_sources_and_authoritative_status(self):
-        response = self.fetch()
-        self.assertEqual(response.status_code, 200)
-        state = response.json()['state']
-        self.assertEqual(state['task_status'], 'failed')
-        self.assertEqual(state['error'], '已记录的执行错误')
-        self.assertEqual(state['draft']['raw_sources'][0]['content'], '来源正文')
-        self.assertEqual(state['draft']['final_report'], '已保存报告')
-        self.assertFalse(state['resumable'])
-        self.assertNotIn('research', state)
-
-    def test_missing_checkpoint_is_readable_but_not_resumable(self):
-        self.state.update(exists=False, pending_nodes=[], resumable=False, graph_version='', research={})
-        state = self.fetch(graph_version=None).json()['state']
-        self.assertEqual(state['pipeline'], 'graph')
-        self.assertFalse(state['resumable'])
+def test_authorization_precedes_checkpoint(monkeypatch):
+    def denied(*args): raise PermissionError('不属于用户')
+    monkeypatch.setattr(service, 'read_task', denied)
+    read = AsyncMock()
+    monkeypatch.setattr('service.deep_research_v2.service.DeepResearchV2Service.read_state', read)
+    with pytest.raises(PermissionError): asyncio.run(service.read_state('u','s','t',object()))
+    read.assert_not_called()
 
 
-    def test_unowned_run_never_reads_checkpoint(self):
-        with patch.object(routes, '_owned_run', side_effect=HTTPException(404, '未找到本人的研究运行')), patch.object(routes, 'get_research_service') as service:
-            self.assertEqual(self.client.get(f'/research/runs/{self.task_id}/state').status_code, 404)
-            service.assert_not_called()
-
-    def test_missing_authentication_is_rejected(self):
-        self.app.dependency_overrides.pop(routes.get_current_user_required)
-        self.assertIn(self.client.get(f'/research/runs/{self.task_id}/state').status_code, (401, 403))
-
-
-if __name__ == '__main__':
-    unittest.main()
+def test_authoritative_status_preserves_saved_research(monkeypatch):
+    monkeypatch.setattr(service, 'read_task', lambda *args: {'status':'failed','error_message':'已记录错误','task_type':'research','graph_version':None,'lease_until':None,'delivered_event_id':None})
+    monkeypatch.setattr('service.deep_research_v2.service.DeepResearchV2Service.read_state', AsyncMock(return_value={
+        'exists':True, 'research':{'final_report':'已保存报告','raw_sources':[{'content':'来源正文'}]}}))
+    result = asyncio.run(service.read_state('u','s','t',object()))
+    assert result['task_status'] == 'failed' and result['error'] == '已记录错误'
+    assert result['draft']['raw_sources'][0]['content'] == '来源正文'

@@ -88,8 +88,16 @@ class ScoutObservationTests(unittest.IsolatedAsyncioTestCase):
         cls.client.shutdown()
 
     def setUp(self):
+        from service.deep_research_v2 import outline_evidence
+        archive = patch.object(outline_evidence, 'save_snapshot', outline_evidence._save_snapshot)
+        archive.start()
+        self.addCleanup(archive.stop)
         self.exporter.clear()
         self.stack = ExitStack()
+        from 阶段4测试数据 import claimed
+        from service.任务执行上下文 import bind_execution
+        _, execution = claimed(task_id='00000000-0000-0000-0000-000000000001')
+        self.stack.enter_context(bind_execution(execution))
         self.stack.enter_context(patch.object(tracing, "get_client", return_value=self.client))
         self.stack.enter_context(patch.object(tracer, "_enqueue"))
         self.stack.enter_context(patch.object(tracer, "TRACE_ENABLED", True))

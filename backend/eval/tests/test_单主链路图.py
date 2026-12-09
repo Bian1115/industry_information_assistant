@@ -32,8 +32,8 @@ from service.deep_research_v2.state import (  # noqa: E402
 )
 from service.research_control import (  # noqa: E402
     ResearchCancelledError,
-    clear_cancel_flag,
-    request_cancel,
+    create_cancellation_token,
+    release_cancellation_token,
 )
 from service.deep_research_v2.stage_runtime import (  # noqa: E402
     StageBudgetExceeded,
@@ -211,7 +211,7 @@ class MainGraphTopology(unittest.TestCase):
 
 class StageRuntimeProtection(unittest.TestCase):
     def setUp(self):
-        clear_cancel_flag("run-protect", "sess-1")
+        release_cancellation_token("run-protect")
 
     def test_unlimited_tokens_allows_millions_and_preserves_usage(self):
         from service.deep_research_v2.stage_runtime import consumed_tokens
@@ -255,7 +255,7 @@ class StageRuntimeProtection(unittest.TestCase):
                 asyncio.run(execute_stage(action, {}, "researching"))
 
     def test_cancel_before_stage_stops_execution(self):
-        request_cancel("run-protect", "sess-1")
+        create_cancellation_token("run-protect", "sess-1").cancel()
         execute_stage = make_execute_stage(task_id="run-protect", session_id="sess-1")
 
         async def never_runs(work):
@@ -263,7 +263,7 @@ class StageRuntimeProtection(unittest.TestCase):
 
         with self.assertRaises(ResearchCancelledError):
             asyncio.run(execute_stage(never_runs, {"phase": "init"}, "init"))
-        clear_cancel_flag("run-protect", "sess-1")
+        release_cancellation_token("run-protect")
 
     def test_phase_budget_exhaustion_raises(self):
         os.environ["RESEARCH_BUDGET_CHIEFARCHITECT_SECONDS"] = "1"

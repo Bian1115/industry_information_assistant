@@ -27,13 +27,13 @@ from service.research_control import (
 )
 from config.llm_config import get_config
 from service.deep_research_v2.state import GRAPH_VERSION
+from service.任务执行器 import claim_next_task
 from service.research_events import (
     ResearchEventPersistenceError,
     ResearchEventRecorder,
     TaskLease,
     TaskLeaseConflict,
     TaskLeaseLost,
-    acquire_task_lease,
     make_research_event,
     release_task_lease,
     replay_events,
@@ -356,123 +356,30 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replayed[0]["payload"], {"query": "市场"})
 
     async def test_service_transcript_snapshot_without_real_llm(self):
-        """服务层把图的 custom 事件逐条落账再发 SSE，最后才发完成事件。"""
-        from service.deep_research_v2 import service as service_module
-
-        service = service_module.DeepResearchV2Service.__new__(
-            service_module.DeepResearchV2Service
-        )
-        service.config = get_config()
-        service.checkpointer = object()
-
-        class FakeGraph:
-            async def astream(self, graph_input, config=None, **kwargs):
-                yield {"type": "phase", "phase": "planning", "content": "规划"}
-                yield {"type": "phase", "phase": "researching", "content": "搜索"}
-
-            async def aget_state(self, config):
-                return types.SimpleNamespace(
-                    next=(),
-                    config={"configurable": {"checkpoint_id": "cp-1"}},
-                    values={"research": {
-                        "status": "completed",
-                        "final_report": "报告",
-                        "allowed_domains": ["example.gov.cn"],
-                    }},
-                )
-
-        def fake_commit(snapshot):
-            return make_research_event(
-                {"type": "task_completed", "final_report": "报告"},
-                task_id="run-1", intent_id=str(uuid.uuid4()), seq=4,
-            )
-
-        with (
-            patch.dict(os.environ, {"RESEARCH_ALLOWED_DOMAINS": "example.gov.cn"}),
-            patch.object(service_module, "build_graph", return_value=FakeGraph()),
-            patch.object(service_module, "create_agents", return_value={}),
-            patch.object(service_module, "make_commit_result", return_value=fake_commit),
-            patch("service.deep_research_v2.followup_context.latest_parent_run", return_value=None),
-        ):
-            chunks = []
-            async for chunk in service.research(
-                query="行业问题",
-                session_id="session-1",
-                user_id="user-1",
-                task_id="run-1",
-                persist_events=False,
-                allowed_domains=["example.gov.cn"],
-            ):
-                chunks.append(chunk)
-
-        payloads = [
-            json.loads(chunk.removeprefix("data: ").strip())
-            for chunk in chunks[:-1]
-        ]
-        self.assertEqual(
-            [(item["seq"], item["event_type"]) for item in payloads],
-            [(1, "research_start"), (2, "phase"), (3, "phase"), (4, "task_completed")],
-        )
-        self.assertEqual(payloads[0]["payload"]["graph_version"], GRAPH_VERSION)
-        self.assertEqual(chunks[-1], "data: [DONE]\n\n")
+        from service.deep_research_v2 import service as module
+        from langgraph.checkpoint.memory import InMemorySaver
+        from 阶段4测试数据 import claimed, offline_graph
+        from service.任务执行上下文 import bind_execution
+        service=module.DeepResearchV2Service(InMemorySaver())
+        task, execution=claimed()
+        snapshot=types.SimpleNamespace(next=(),tasks=(),config={'configurable':{'checkpoint_id':'cp-1'}},
+            values={'research':{'status':'completed','final_report':'报告','graph_version':GRAPH_VERSION}})
+        graph=types.SimpleNamespace(aget_state=AsyncMock(return_value=snapshot))
+        with patch.object(module,'build_graph',return_value=graph), patch.object(module,'create_agents',return_value={}), patch.object(module,'make_commit_result',return_value=lambda s:'完成'), offline_graph(service,{}),bind_execution(execution):
+            events=[e async for e in service.execute_leased(task,execution)]
+        self.assertEqual(events,['完成'])
 
     async def test_persistence_failure_closes_stream_without_sending_event(self):
-        """事件落账失败必须停止执行并关闭流，不能当普通进度消息丢掉。"""
-        from service.deep_research_v2 import service as service_module
-
-        service = service_module.DeepResearchV2Service.__new__(
-            service_module.DeepResearchV2Service
-        )
-        service.config = get_config()
-        service.checkpointer = object()
-
-        class FakeGraph:
-            async def astream(self, graph_input, config=None, **kwargs):
-                yield {"type": "phase", "phase": "planning"}
-
-            async def aget_state(self, config):
-                return types.SimpleNamespace(next=("write",), config={}, values={})
-
-        lease = TaskLease(
-            task_id="run-fail-closed",
-            user_id="user-1",
-            session_id="session-fail-closed",
-            owner_id="owner-1",
-            fencing_token=1,
-            lease_until=datetime.utcnow() + timedelta(minutes=1),
-        )
-
-        with (
-            patch.dict(os.environ, {"RESEARCH_ALLOWED_DOMAINS": "example.gov.cn", "SESSION_EVIDENCE_ENABLED": "0"}),
-            patch.object(service_module, "build_graph", return_value=FakeGraph()),
-            patch.object(service_module, "create_agents", return_value={}),
-            patch.object(service_module, "make_commit_result", return_value=lambda s: None),
-            patch.object(service_module, "for_execution", return_value=types.SimpleNamespace(conn=None)),
-            patch.object(service_module, "StorageCoordinator", return_value=types.SimpleNamespace(
-                seal=AsyncMock(side_effect=lambda value, **kwargs: value))),
-            patch("service.deep_research_v2.followup_context.latest_parent_run", return_value=None),
-            patch.object(
-                ResearchEventRecorder,
-                "record",
-                side_effect=ResearchEventPersistenceError("injected db failure"),
-            ),
-            patch.object(
-                service_module, "release_task_lease", return_value=True
-            ),
-        ):
-            chunks = []
+        from service.deep_research_v2 import service as module
+        from langgraph.checkpoint.memory import InMemorySaver
+        from 阶段4测试数据 import claimed, offline_graph
+        from service.任务执行上下文 import bind_execution
+        service=module.DeepResearchV2Service(InMemorySaver())
+        task,execution=claimed()
+        graph=types.SimpleNamespace(aget_state=AsyncMock(return_value=types.SimpleNamespace(values={},next=())))
+        with patch.object(module,'build_graph',return_value=graph),patch.object(module,'create_agents',return_value={}),patch.object(module,'make_commit_result'),offline_graph(service,{}),bind_execution(execution),patch.object(ResearchEventRecorder,'record',side_effect=ResearchEventPersistenceError('写入失败')):
             with self.assertRaises(ResearchEventPersistenceError):
-                async for chunk in service.research(
-                    query="行业问题",
-                    session_id=lease.session_id,
-                    user_id="user-1",
-                    task_id=lease.task_id,
-                    lease=lease,
-                    allowed_domains=["example.gov.cn"],
-                ):
-                    chunks.append(chunk)
-
-        self.assertEqual(chunks, [])
+                [e async for e in service.execute_leased(task,execution)]
 
 
 @unittest.skipUnless(
@@ -497,12 +404,7 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
         from core.database import SessionLocal
         from models.task import TaskEvent
 
-        lease = acquire_task_lease(
-            task_id=self.task_id,
-            session_id=self.session_id,
-            user_id=self.user_id,
-            owner_id="owner-a",
-        )
+        lease = claim_next_task("research", "owner-a").lease
         recorder = ResearchEventRecorder(
             session_id=self.session_id,
             task_id=self.task_id,
@@ -525,30 +427,14 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
             self.assertEqual([row.seq for row in rows], list(range(1, 21)))
         finally:
             db.close()
-        self.assertTrue(release_task_lease(lease, "running"))
+        self.assertTrue(release_task_lease(lease))
 
     def test_lease_conflict_and_fencing_reject_stale_writer(self):
-        lease_a = acquire_task_lease(
-            task_id=self.task_id,
-            session_id=self.session_id,
-            user_id=self.user_id,
-            owner_id="owner-a",
-        )
-        with self.assertRaises(TaskLeaseConflict):
-            acquire_task_lease(
-                task_id=self.task_id,
-                session_id=self.session_id,
-                user_id=self.user_id,
-                owner_id="owner-b",
-            )
+        lease_a = claim_next_task("research", "owner-a").lease
+        self.assertIsNone(claim_next_task("research", "owner-b"))
 
-        self.assertTrue(release_task_lease(lease_a, "running"))
-        lease_b = acquire_task_lease(
-            task_id=self.task_id,
-            session_id=self.session_id,
-            user_id=self.user_id,
-            owner_id="owner-b",
-        )
+        self.assertTrue(release_task_lease(lease_a))
+        lease_b = claim_next_task("research", "owner-b").lease
         self.assertGreater(lease_b.fencing_token, lease_a.fencing_token)
 
         stale = ResearchEventRecorder(
@@ -569,7 +455,7 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
             lease=lease_b,
         )
         self.assertEqual(current.record({"type": "phase"}).seq, 1)
-        self.assertTrue(release_task_lease(lease_b, "running"))
+        self.assertTrue(release_task_lease(lease_b))
 
 
 # 阶段游标与旧工作流的精确续跑用例已删除：执行位置改由 LangGraph 检查点
