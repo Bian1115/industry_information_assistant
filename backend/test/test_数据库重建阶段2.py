@@ -159,7 +159,7 @@ def test_migration_history_and_retired_schema_entrypoints():
     script = ScriptDirectory.from_config(config)
     assert script.get_heads() == ["20261204_0001"]
     assert len(list(script.walk_revisions())) == 1
-    assert len(list((BACKEND / "alembic/versions_归档").glob("*.py"))) == 15
+    assert not (BACKEND / "alembic/versions_归档").exists()  # 旧迁移已删除，历史见 git
     assert not (BACKEND.parent / "docker/init-db").exists()
     assert "docker/init-db" not in (BACKEND.parent / "docker-compose.yml").read_text()
     for path in [*(BACKEND / "app").rglob("*.py"), MIGRATION]:

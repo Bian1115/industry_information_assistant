@@ -29,10 +29,9 @@ GPT专用凭证与参数放在Git忽略的`backend/.env.eval-judges`，使用`EV
 eval/
 ├── runtime/                  # 在线旁路：LLM trace、benchmark 数据源 profile
 ├── models.py                # agent_runs SQLAlchemy 模型
-├── scripts/                 # DRB、LongMemEval、报表、迁移和语料导入 CLI
+├── scripts/                 # DRB、报表和语料导入 CLI
 ├── tests/                   # 评估基础设施的纯离线回归测试
 ├── data/                    # benchmark 数据与运行结果（大文件默认 gitignore）
-├── longmemeval_s/           # LongMemEval-S 固定套件与说明
 └── profiles.json            # CRUD-RAG、FinEval、DuSQL、Falcon 等数据源配置
 ```
 
@@ -41,8 +40,7 @@ eval/
 从 `backend/` 目录执行：
 
 ```bash
-# 追踪表迁移与报表
-.venv/bin/python eval/scripts/migrate_eval_schema.py --check
+# 报表（表结构由 alembic 基线迁移建立）
 .venv/bin/python eval/scripts/eval_report.py --days 7
 
 # DeepResearch Bench
@@ -63,10 +61,6 @@ eval/
 # benchmark profile
 .venv/bin/python eval/scripts/eval_profile.py
 .venv/bin/python eval/scripts/eval_profile.py --verify crud_rag
-
-# LongMemEval-S
-.venv/bin/python eval/scripts/run_longmemeval_regression.py prepare
-.venv/bin/python eval/scripts/run_longmemeval_regression.py run
 
 # 离线测试
 .venv/bin/python -m unittest discover -s eval/tests -p 'test_*.py' -v

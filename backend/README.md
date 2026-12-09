@@ -18,8 +18,7 @@
 摘要模型切换记录见[会话摘要模型切换验证](../docs/会话摘要模型切换验证结果及分析-20261005.md)。
 `SEMANTIC_CONTEXT_*` 设置会话摘要，`CONTEXT_COMPRESSION_ENABLED=0` 仍关闭全部压缩。
 
-评估基础设施统一位于 [`eval/README.md`](eval/README.md)，LongMemEval-S 的详细说明见
-[`eval/longmemeval_s/README.md`](eval/longmemeval_s/README.md)。
+评估基础设施统一位于 [`eval/README.md`](eval/README.md)。
 
 ## 启动中间件
 
