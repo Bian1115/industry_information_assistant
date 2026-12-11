@@ -113,7 +113,6 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
     def __init__(self, conn, *, lease=None, serde=None):
         super().__init__(conn, serde=serde)
         self.lease = lease
-        self.storage_coordinator = None
         self.event_turn_id = None
         self.on_events_committed = None
 
@@ -164,12 +163,6 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
             inserted = 0
             # PostgreSQL pipeline 自动提交不能维持业务行锁，写操作改为显式事务。
             async with self.lock, lease_transaction(self.conn, self.lease) as cur:
-                from .storage_reconciliation import StorageCoordinator, artifacts
-                for value in _write_artifacts.get():
-                    for artifact in artifacts(value):
-                        if self.storage_coordinator is not None or artifact.get("storage_manifest") or artifact.get("storage_protocol"):
-                            coordinator = self.storage_coordinator or StorageCoordinator(self.conn, self.lease.task_id, lease=self.lease)
-                            await coordinator.validate(cur, artifact)
                 yield cur
                 pending = _write_events.get()
                 if pending is not None:

@@ -392,8 +392,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
 
         saved = deepcopy(pack_state(state)["research"])
         stable = {key: value for key, value in saved.items()
-                  if key not in ({"node_attempts", "runtime_budget", "storage_manifest", "evidence_extraction_metrics"}
-                                 if saved.get("storage_protocol") else {"node_attempts", "runtime_budget"})}
+                  if key not in {"node_attempts", "runtime_budget", "evidence_extraction_metrics"}}
         identity = {
             "version": 3, "section_id": section["id"], "research": stable,
             "model": self._model_identity(), "max_tokens": self.max_tokens,
@@ -440,10 +439,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     if row["section_id"] == target["id"] and row["iteration"] == int(work.get("iteration", 0))
                 ]),
             }
-            from ..storage_reconciliation import current_storage_coordinator
-            coordinator = current_storage_coordinator()
-            if coordinator is not None:
-                artifact = await coordinator.seal(artifact, saved, node="write:" + str(target["id"]), kind="writer_section")
             return artifact
 
         artifact = await generate({"research": saved, "section_id": section["id"], "input_hash": input_hash})
@@ -997,10 +992,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     problem = str(exc)
                     if attempt == 1:
                         raise ValueError("修订输出校验失败：" + problem) from exc
-            from ..storage_reconciliation import current_storage_coordinator
-            coordinator = current_storage_coordinator()
-            if coordinator is not None:
-                artifact = await coordinator.seal(artifact, work, node="writer_revision", kind="writer_revision")
             return artifact
 
         try:

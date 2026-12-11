@@ -203,11 +203,6 @@ async def call_extraction_batch(agent, state, source, group, model, output):
             raise ValueError('抽取响应缺少facts数组')
         artifact = {'version':1, 'input_hash':payload['input_hash'], 'content':result,
                     'extracted_at':datetime.now(timezone.utc).isoformat()}
-        from .storage_reconciliation import current_storage_coordinator
-        coordinator = current_storage_coordinator()
-        if coordinator is not None:
-            # 账本、租约和调用历史随每批响应校验；当前图内已完成事实仍作依赖。
-            artifact = await coordinator.seal(artifact, deepcopy({k:v for k,v in state.items() if not k.startswith('_')}), node='extract:'+source['document_id'], kind='evidence_batch')
         return artifact
     try: config = get_config()
     except RuntimeError: config = {}

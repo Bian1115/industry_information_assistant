@@ -3,7 +3,7 @@
 
 """DeepResearch 服务入口：鉴权后的运行参数、图执行与内部事件输出。
 
-执行器负责领取、续租和终态；服务保留图恢复、完整对账及幂等交付。
+执行器负责领取、续租和终态；服务保留图恢复及幂等交付。
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from .delivery import ResearchDeliveryError, make_commit_result
 from .graph import agents_by_phase, build_graph, create_agents, graph_config, pack_state
 from .checkpointer import for_execution
 from .budget_ledger import PostgresRuntimeBudget, read_runtime_budget
-from .storage_reconciliation import StorageCoordinator, StorageConsistencyError, artifacts
 from service.agent_history import PostgresAgentHistory
 from .source_scope import configured_allowed_domains, normalize_allowed_domains
 from .stage_runtime import LeaseLostDuringStage, StageBudgetExceeded, make_execute_stage
@@ -148,9 +147,6 @@ class DeepResearchV2Service:
             execution_checkpointer = for_execution(self.checkpointer, active_lease)
             execution_checkpointer.event_turn_id = turn_id
             budget_store = PostgresRuntimeBudget(execution_checkpointer.conn, active_lease)
-            storage = StorageCoordinator(execution_checkpointer.conn, task_id, lease=active_lease)
-            if storage is not None:
-                execution_checkpointer.storage_coordinator = storage
             # 每个研究创建自己的 Agent 实例；共享的只有连接池等线程安全依赖。
             from copy import deepcopy
             agents = create_agents(deepcopy(self.config))
@@ -167,7 +163,6 @@ class DeepResearchV2Service:
                 execute_stage=execute_stage,
                 history_store=PostgresAgentHistory(),
                 history_fencing_token=active_lease.fencing_token,
-                storage_coordinator=storage,
             )
             config = graph_config(task_id)
 
@@ -177,19 +172,6 @@ class DeepResearchV2Service:
                 delivery_snapshot = None
             if delivery_snapshot is not None and delivery_snapshot.values and delivery_snapshot.values.get("research", {}).get("graph_version") != GRAPH_VERSION:
                 raise LegacyRunNotResumableError("旧证据协议的运行不能续跑，请新建研究；历史报告仍可查看")
-            if delivery_snapshot is not None and storage is not None:
-                raw = await execution_checkpointer.aget_tuple(delivery_snapshot.config or config)
-                await storage.require_consistent(delivery_snapshot, raw)
-                pending = [artifact for _, _, value in (raw.pending_writes if raw else []) for artifact in artifacts(value)]
-                index_reconciliation = []
-                # 索引修复不改变原始数据。修复后再校验，防止期间过期/被清理。
-                audit = await storage.require_consistent(delivery_snapshot, raw)
-                audit["indexes"] = index_reconciliation
-                observation = await database_work(recorder.record, {
-                    "type": "storage_reconciled", "task_id": task_id,
-                    "content": "恢复依赖已核对", "storage_reconciliation": audit,
-                })
-                yield observation
             if delivery_snapshot is not None and delivery_snapshot.values and critic_enabled is not None:
                 saved = delivery_snapshot.values["research"].get("critic_enabled", True)
                 if saved != critic_enabled:
@@ -211,8 +193,6 @@ class DeepResearchV2Service:
                     agent_compression=agent_compression,
                     user_id=user_id, task_id=task_id,
                 )
-                if storage is not None and graph_input is not None:
-                    graph_input["research"] = await storage.seal(graph_input["research"])
                 start_event = await database_work(recorder.record, {
                     "type": "research_resumed" if resume else "research_start",
                     "attempt": task.attempt,
@@ -439,11 +419,8 @@ class DeepResearchV2Service:
         finally:
             await asyncio.gather(*(agent.client.close() for agent in agents.values()))
         research = dict((snapshot.values or {}).get("research") or {})
-        reconciliation = {"status": "not_persistent", "blocked": False}
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
         if isinstance(self.checkpointer, AsyncPostgresSaver):
-            reconciliation = await StorageCoordinator(self.checkpointer.conn, task_id).inspect(
-                snapshot, await self.checkpointer.aget_tuple(snapshot.config or graph_config(task_id)))
             live_budget = await read_runtime_budget(self.checkpointer.conn, task_id)
             if live_budget is not None:
                 research["runtime_budget"] = live_budget
@@ -452,14 +429,11 @@ class DeepResearchV2Service:
         resume_state = _snapshot_resume_state(snapshot)
         if research.get("graph_version") != GRAPH_VERSION:
             resume_state.update(resumable=False, delivery_ready=False)
-        if reconciliation["blocked"]:
-            resume_state.update(resumable=False, delivery_ready=False)
         return {
             "task_id": task_id,
             "exists": bool(snapshot.values),
             "graph_version": research.get("graph_version", ""),
             **resume_state,
-            "storage_reconciliation": reconciliation,
             "phase": research.get("phase", ""),
             "status": research.get("status", ""),
             "completion_reason": research.get("completion_reason", ""),

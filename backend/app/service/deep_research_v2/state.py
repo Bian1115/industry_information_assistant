@@ -9,7 +9,7 @@ DeepResearch V2.0 - 状态管理模块
 """
 
 import uuid
-from typing import TypedDict, List, Dict, Any, Optional, Literal, Tuple, NotRequired
+from typing import TypedDict, List, Dict, Any, Optional, Literal, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -187,8 +187,6 @@ class ResearchState(TypedDict):
     facts: List[Dict[str, Any]]             # 结构化事实库
     data_points: List[Dict[str, Any]]       # 数据点
     raw_sources: List[Dict[str, Any]]       # 启用会话RAG时仅来源引用；离线兼容入口使用本地来源
-    storage_protocol: NotRequired[str]     # 旧检查点缺省；新产物使用独立的依赖协议版本
-    storage_manifest: NotRequired[Dict[str, Any]]  # 与节点/章节结果一起持久化的不可变依赖清单
     research_material_context: List[Dict[str, Any]]  # 本轮规划的有界段落/表格视图，仅运行期使用
     evidence_rag_metrics: List[Dict[str, Any]]       # 入库、两层召回与请求预算测量
     retrieved_citation_bindings: List[Dict[str, Any]] # 可回读的引用候选，不代表核验通过

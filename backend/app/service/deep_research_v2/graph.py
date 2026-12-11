@@ -120,7 +120,6 @@ def make_node(
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    storage_coordinator: Any = None,
 ):
     """复制已提交状态，注入执行上下文，并在阶段保护内执行 Agent。"""
     async def node(graph_state: GraphState) -> GraphState:
@@ -165,8 +164,7 @@ def make_node(
                 fencing_token=history_fencing_token,
                 context_policy=state.get("context_policy"),
             ) if history_store is not None else None
-            from .storage_reconciliation import bind_storage_coordinator
-            with bind_agent_history(scope), bind_storage_coordinator(storage_coordinator):
+            with bind_agent_history(scope):
                 return await action(state)
 
         result = await execute_stage(run_stage, work, phase)
@@ -182,8 +180,6 @@ def make_node(
             "iteration": int(result.get("iteration", 0) or 0),
             "attempt": work["_attempt"], "progress": progress_counts(result),
         })]
-        if storage_coordinator is not None:
-            packed["research"] = await storage_coordinator.seal(packed["research"], node=node_name)
         return packed
 
     return node
@@ -267,7 +263,6 @@ def build_graph(
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    storage_coordinator: Any = None,
     interrupt_before: Optional[list[str]] = None,
 ):
     """构建可恢复的主图；缺少检查点时拒绝回退到手写流程。"""
@@ -286,7 +281,6 @@ def build_graph(
             session_id=session_id, execute_stage=execute_stage,
             history_store=history_store,
             history_fencing_token=history_fencing_token,
-            storage_coordinator=storage_coordinator,
         )
 
     async def write_action(work):
@@ -303,12 +297,7 @@ def build_graph(
     builder.add_node("review", wrap(agents["critic"].process, "reviewing", "review"))
     builder.add_node("re_research", wrap(agents["scout"].process, "re_researching", "re_research"))
     builder.add_node("revise", wrap(agents["writer"].process, "revising", "revise"))
-    async def sealed_finish(state):
-        result = finish(state)
-        result["research"] = await storage_coordinator.seal(result["research"], node="finish")
-        return result
-
-    builder.add_node("finish", sealed_finish if storage_coordinator is not None else finish)
+    builder.add_node("finish", finish)
     builder.add_conditional_edges(START, route_entry, {"replan": "plan", "edit": "edit", "augment": "supplement"})
     builder.add_conditional_edges("edit", route_after_write, {"review": "review", "finish": "finish"})
     builder.add_edge("supplement", "analyze")

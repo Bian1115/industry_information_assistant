@@ -35,6 +35,5 @@ def offline_graph(service, agents):
         stack.enter_context(patch.object(module, 'for_execution', return_value=saver))
         stack.enter_context(patch.object(module, 'PostgresRuntimeBudget', return_value=None))
         stack.enter_context(patch.object(module, 'PostgresAgentHistory', return_value=None))
-        stack.enter_context(patch.object(module, 'StorageCoordinator', return_value=None))
         stack.enter_context(patch.object(module, 'ResearchEventRecorder', side_effect=recorder))
         yield

@@ -139,10 +139,7 @@ class LiveBudgetProjection(unittest.IsolatedAsyncioTestCase):
         with patch.object(service_module, "build_graph", return_value=graph), patch.object(
             service_module, "create_agents", return_value={}
         ), patch.object(service_module, "read_runtime_budget", new=AsyncMock(return_value=durable)):
-            with patch.object(service.checkpointer, "aget_tuple", new=AsyncMock(return_value=None)), patch.object(
-                service_module, "StorageCoordinator", return_value=SimpleNamespace(inspect=AsyncMock(
-                    return_value={"status":"consistent", "blocked":False}))) :
-                state = await service.read_state("预算投影测试")
+            state = await service.read_state("预算投影测试")
         self.assertEqual(state["runtime_budget"]["known_tokens"], 140)
         self.assertEqual(state["research"]["node_attempts"]["research"], 2)
         self.assertEqual(old["runtime_budget"]["known_tokens"], 40)

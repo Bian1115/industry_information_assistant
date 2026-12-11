@@ -235,7 +235,7 @@ async def read_state(user_id, session_id, task_id, checkpointer):
     state = await DeepResearchV2Service(checkpointer).read_state(str(task_id))
     research = state.pop('research')
     state.update(pipeline='graph', task_status=task['status'],
-        error=task['error_message'] or (state.get('storage_reconciliation') or {}).get('reason', ''),
+        error=task['error_message'] or '',
         graph_version=state.get('graph_version') or task['graph_version'] or '')
     state['query'] = state['original_query'] = research.get('original_query') or research.get('query','')
     state['resolved_query'] = research.get('resolved_query') or research.get('query','')
