@@ -455,12 +455,12 @@ class RedisSessionMemoryService:
             logger.warning("刷新 Redis 会话工作记忆失败，已忽略: %s", exc)
 
     def invalidate(self, *, user_id: str, session_id: str) -> None:
-        if not self._redis_ready():
-            return
+        """清理服务要求严格 DEL；禁用读取缓存或本地退避也不能跳过删除。"""
         try:
             self.redis.delete(self._key(user_id, session_id))
         except RedisError as exc:
             self._mark_redis_unavailable(exc)
+            raise
 
     def ping(self) -> bool:
         if not self._redis_ready():

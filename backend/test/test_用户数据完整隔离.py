@@ -294,7 +294,11 @@ class UserIsolationTests(unittest.TestCase):
         self.assertEqual([x['id'] for x in self.request('GET', '/sessions').json()], [str(self.sa.id)])
         self.assertEqual(self.request('GET', f'/sessions/{self.sb.id}').status_code, 404)
         self.assertEqual(self.request('GET', f'/sessions/{self.sb.id}/messages').status_code, 404)
-        self.assertEqual(self.request('DELETE', f'/sessions/{self.sb.id}').status_code, 404)
+        # 删除服务在线程内自建数据库会话，须替换服务的工厂。
+        # 此处只验证授权404；SQLite不执行PG超时语句，也不证明行锁/级联。
+        with patch('service.session_retention_service.SessionLocal', self.factory), \
+                patch('service.session_retention_service._set_timeouts'):
+            self.assertEqual(self.request('DELETE', f'/sessions/{self.sb.id}').status_code, 404)
         response = self.request('GET', '/memories')
         self.assertEqual(response.status_code, 404, response.text)
 

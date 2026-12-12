@@ -71,9 +71,10 @@ class SchedulerService:
         from service.session_retention_service import cleanup_expired_sessions
 
 
-        removed = await asyncio.to_thread(cleanup_expired_sessions)
-        if removed:
-            logger.info("已清理 %s 个过期会话及其消息", removed)
+        result = await asyncio.to_thread(cleanup_expired_sessions)
+        logger.info("会话清理 数据库删除=%s 补清完成=%s 补清失败=%s 跳过锁=%s 跳过会话=%s 回收=%s 错误=%s",
+                    result.db_deleted, result.purges_done, result.purges_failed, result.skipped_locked,
+                    result.skipped_sessions, result.pruned, result.errors)
 
     def get_jobs_info(self) -> list:
         """获取所有任务信息"""

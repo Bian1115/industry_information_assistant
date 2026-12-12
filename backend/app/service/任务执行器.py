@@ -86,6 +86,13 @@ def _check_schema():
         db.execute(select(Task.id, Task.input_payload, Task.attempt, Task.interrupted_count).limit(0))
 
 
+def _task_was_deleted(task_id):
+    """独立只读查询；令牌变更、到期或查询失败都不能证明任务行已删除。"""
+    from core.database import SessionLocal
+    with SessionLocal() as db:
+        return db.scalar(select(Task.id).where(Task.id == UUID(task_id))) is None
+
+
 class TaskExecutor:
     def __init__(self, checkpointer, *, handlers=None):
         self.checkpointer = checkpointer
@@ -93,7 +100,26 @@ class TaskExecutor:
         self.owner_id = None  # start 在实际 worker 进程内计算，不能由父进程预加载。
         self._loops = []
         self._active = {}
+        self._deleted_logged = set()
         self._stopping = asyncio.Event()
+
+    async def _log_lease_lost(self, execution):
+        key = (execution.lease.task_id, execution.lease.fencing_token, execution.attempt)
+        if key in self._deleted_logged:
+            return True
+        try:
+            deleted = await database_work(_task_was_deleted, execution.lease.task_id)
+        except Exception:
+            logger.warning('失权日志查询失败，无法确认任务已删除 task=%s', execution.lease.task_id, exc_info=True)
+            return False
+        if deleted:
+            # 控制协程与工作协程可能同时完成只读查询，返回后再次去重。
+            if key not in self._deleted_logged:
+                self._deleted_logged.add(key)
+                logger.info('任务已删除，正常停止 task=%s', execution.lease.task_id)
+            return True
+        logger.warning('任务失去执行权，任务行仍存在 task=%s', execution.lease.task_id)
+        return False
 
     async def start(self):
         if self._loops:
@@ -166,7 +192,9 @@ class TaskExecutor:
                     execution.stop('lost')
                     work.cancel()
                     return
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, TaskLeaseLost):
+                    await self._log_lease_lost(execution)
                 # stop() 可在数据库 await 期间设置 shutdown，不能把自身停止升级为失权。
                 if execution.stop_reason is None:
                     execution.stop('lost')
@@ -213,6 +241,7 @@ class TaskExecutor:
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
             except TaskLeaseLost:
+                await self._log_lease_lost(execution)
                 if execution.stop_reason != 'shutdown':
                     execution.stop('lost')
             except Exception as exc:
@@ -238,9 +267,12 @@ class TaskExecutor:
                         # finish_task 在持 Task 行锁后读取 cancel_requested_at，决定 failed/cancelled。
                         await database_work(finish_task, task.lease,
                             reason=(str(failure) if failure else '任务内部停止')[:4000], error_code=code)
-                except Exception:
+                except Exception as exc:
                     execution.stop('lost')
-                    logger.exception('任务收尾失去执行权 task=%s', task.id)
+                    if not (isinstance(exc, TaskLeaseLost) and await self._log_lease_lost(execution)):
+                        logger.exception('任务收尾失去执行权 task=%s', task.id)
+                finally:
+                    self._deleted_logged.discard((task.id, task.lease.fencing_token, task.attempt))
 
     async def stop(self):
         self._stopping.set()

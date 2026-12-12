@@ -2,6 +2,7 @@
 # 未经授权，禁止转售或仿制。
 
 """会话管理路由"""
+import asyncio
 from typing import List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -13,7 +14,7 @@ from core.time_utils import utc_now
 from models.chat import ChatSession, ChatMessage
 from models.user import User
 from router.auth_router import get_current_user_required
-from service.session_memory_service import get_session_memory_service
+from service.session_retention_service import delete_session_with_purge
 from schemas.chat import (
     SessionCreate,
     SessionUpdate,
@@ -208,26 +209,8 @@ async def delete_session(
             detail="无效的会话ID格式"
         )
 
-    session = db.query(ChatSession).filter(
-        ChatSession.id == session_uuid,
-        ChatSession.user_id == current_user.id,
-        ChatSession.expires_at > utc_now(),
-    ).first()
-
-    if not session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="会话不存在"
-        )
-
-    db.delete(session)
-    db.commit()
-    from service.research_snapshot_retention import remove_session_snapshots
-    remove_session_snapshots(str(current_user.id), session_id)
-    get_session_memory_service().invalidate(
-        user_id=str(current_user.id),
-        session_id=session_id,
-    )
+    # 工作线程只接收标量；数据库会话由共用清理服务在线程内创建。
+    await asyncio.to_thread(delete_session_with_purge, session_uuid, str(current_user.id))
     return None
 
 

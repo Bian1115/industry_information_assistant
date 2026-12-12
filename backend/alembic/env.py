@@ -17,7 +17,8 @@ config = context.config
 config.set_main_option("sqlalchemy.url", config.attributes.get("database_url", DATABASE_URL).replace("%", "%%"))
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # 不关闭已创建的应用日志记录器；进程内执行迁移（测试夹具）后应用日志仍须输出。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

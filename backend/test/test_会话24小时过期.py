@@ -1,10 +1,7 @@
-"""会话 TTL 的边界、消息续期、访问控制、级联清理与调度回归。"""
+"""会话 TTL 的边界、消息续期、访问控制与调度离线回归；清理集成见阶段5真实迁移用例。"""
 
 import asyncio
-import importlib.util
-import os
 import sys
-import tempfile
 import unittest
 import uuid
 from datetime import timedelta
@@ -13,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from sqlalchemy import JSON, MetaData, create_engine, event, text
+from sqlalchemy import JSON, MetaData, create_engine, event
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import sessionmaker
 
@@ -23,7 +20,6 @@ from models.user import User
 from models.task import Task
 from service.conversation_service import ConversationNotFoundError, ConversationService
 from service.session_memory_service import RedisSessionMemoryService
-from service.session_retention_service import cleanup_expired_sessions
 
 MODELS = (User, ChatSession, ChatMessage, Task)
 
@@ -53,15 +49,6 @@ class SessionExpiryTests(unittest.TestCase):
         self.session = self.new_session()
         self.conversation = ConversationService.__new__(ConversationService)
         self.conversation.session_memory = Mock()
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.memory = Mock()
-        for mocker in (
-            patch("service.session_retention_service.SessionLocal", self.factory),
-            patch("service.session_memory_service.get_session_memory_service", return_value=self.memory),
-        ):
-            mocker.start()
-            self.addCleanup(mocker.stop)
 
     def create_engine(self):
         engine = create_engine("sqlite:///:memory:")
@@ -83,11 +70,6 @@ class SessionExpiryTests(unittest.TestCase):
     def expire(self):
         self.session.expires_at = self.now
         self.db.commit()
-
-    def cleanup(self, **kwargs):
-        removed = cleanup_expired_sessions(now=self.now, **kwargs)
-        self.db.expire_all()
-        return removed
 
     def test_new_session_has_24_hour_ttl(self):
         self.assertAlmostEqual((self.session.expires_at - self.session.created_at).total_seconds(), 86400, delta=1)
@@ -156,68 +138,6 @@ class SessionExpiryTests(unittest.TestCase):
         self.session.semantic_context_summary = {"summary": "后台更新"}
         self.db.commit()
         self.assertEqual(self.session.expires_at, expiry)
-
-    def test_cleanup_at_exact_boundary_cascades_and_invalidates(self):
-        self.expire()
-        message = ChatMessage(id=uuid.uuid4(), session_id=self.session.id, turn_id=uuid.uuid4(), role="user", content="过期原文")
-        self.db.add(message)
-        self.db.flush()
-        self.db.commit()
-        session_id, user_id = str(self.session.id), str(self.user.id)
-        self.assertEqual(self.cleanup(), 1)
-        for model in (ChatSession, ChatMessage):
-            self.assertEqual(self.db.query(model).count(), 0)
-        self.memory.invalidate.assert_called_once_with(user_id=user_id, session_id=session_id)
-    def test_fresh_session_and_renewed_old_session_survive(self):
-        self.session.created_at = self.now - timedelta(days=10)
-        self.session.expires_at = self.now + timedelta(seconds=1)
-        self.db.commit()
-        self.assertEqual(self.cleanup(), 0)
-        self.memory.invalidate.assert_not_called()
-
-    def test_recent_summary_does_not_protect_expired_session(self):
-        self.expire()
-        self.session.semantic_context_summary = {"summary": "刚生成"}
-        self.db.commit()
-        self.assertEqual(self.cleanup(), 1)
-
-    def test_cleanup_is_batched(self):
-        self.expire()
-        self.new_session(expires_at=self.now - timedelta(seconds=1))
-        self.assertEqual(self.cleanup(batch_size=1), 1)
-        self.assertEqual(self.db.query(ChatSession).count(), 1)
-        self.assertEqual(self.cleanup(batch_size=1), 1)
-
-    def test_redis_failure_does_not_rollback_database_cleanup(self):
-        self.expire()
-        self.memory.invalidate.side_effect = RuntimeError("模拟 Redis 不可用")
-        self.assertEqual(self.cleanup(), 1)
-        self.assertEqual(self.db.query(ChatSession).count(), 0)
-
-
-@unittest.skipUnless(os.getenv("RUN_SESSION_TTL_POSTGRES") == "1", "显式启用隔离 PostgreSQL 回归")
-class PostgreSQLSessionExpiryTests(SessionExpiryTests):
-    def create_engine(self):
-        from core.database import engine as configured_engine
-        self.schema = "会话ttl验证_" + uuid.uuid4().hex
-        with configured_engine.begin() as connection:
-            connection.execute(text(f'CREATE SCHEMA "{self.schema}"'))
-        def drop_schema():
-            with configured_engine.begin() as connection:
-                connection.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
-        self.addCleanup(drop_schema)
-        return create_engine(configured_engine.url,
-                             connect_args={"options": f'-csearch_path={self.schema}'})
-
-    def test_locked_session_is_skipped_until_transaction_finishes(self):
-        self.expire()
-        with self.factory() as locker:
-            locker.query(ChatSession).filter(ChatSession.id == self.session.id).with_for_update().one()
-            self.assertEqual(self.cleanup(), 0)
-        self.assertEqual(self.cleanup(), 1)
-
-
-
 
 class SessionExpirySchedulerTests(unittest.IsolatedAsyncioTestCase):
     def test_cleanup_registered_every_minute(self):
