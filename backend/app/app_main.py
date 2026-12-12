@@ -2,6 +2,15 @@
 # 未经授权，禁止转售或仿制。
 
 from contextlib import asynccontextmanager
+from pathlib import Path
+import sys
+
+# 模型调用记录等运行时代码在 backend/eval/ 下；按 README 以 `python app/app_main.py` 启动时，
+# 只有 backend/app 在模块搜索路径中，需补上 backend/。
+_BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if _BACKEND_DIR not in sys.path:
+    sys.path.append(_BACKEND_DIR)
+
 from fastapi import Depends, FastAPI
 from dotenv import load_dotenv
 import logging
