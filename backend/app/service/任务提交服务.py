@@ -95,14 +95,29 @@ def _owned(db, user_id, session_id, task_id):
     return require_owned_task(db, session_id=session_id, user_id=user_id, task=task)
 
 
-def read_task(user_id, session_id, task_id):
+def _task_row(user_id, session_id, task_id):
+    """内部字段（租约、交付标识等）只供服务层使用，不对外返回。"""
     with _factory()() as db:
         task = _owned(db, user_id, session_id, task_id)
-        return {'task_id': str(task.id), 'status': task.status, 'attempt': task.attempt,
-                'input_payload': task.input_payload, 'error_code': task.error_code,
-                'error_message': task.error_message, 'task_type': task.task_type,
-                'graph_version': task.graph_version, 'lease_until': task.lease_until,
+        return {'task_id': str(task.id), 'status': task.status, 'task_type': task.task_type,
+                'error_message': task.error_message, 'graph_version': task.graph_version,
+                'lease_until': task.lease_until,
                 'delivered_event_id': str(task.delivered_event_id) if task.delivered_event_id else None}
+
+
+def task_view(db, task):
+    answer = db.scalar(select(ChatMessage.id).where(ChatMessage.task_id == task.id,
+        ChatMessage.role == 'assistant').limit(1)) if task.status == 'completed' else None
+    return {'task_id': str(task.id), 'task_type': task.task_type, 'status': task.status,
+            'attempt': task.attempt, 'last_seq': task.next_event_seq,
+            'error_code': task.error_code, 'error_message': task.error_message,
+            'cancel_requested': task.cancel_requested_at is not None,
+            'answer_message_id': str(answer) if answer else None}
+
+
+def read_task(user_id, session_id, task_id):
+    with _factory()() as db:
+        return task_view(db, _owned(db, user_id, session_id, task_id))
 
 
 def read_events(user_id, session_id, task_id, after_seq=0, limit=500):
@@ -135,7 +150,7 @@ def _existing(user_id, session_id, turn_id):
         task = db.scalar(select(Task).where(Task.session_id == UUID(str(session_id)),
                                            Task.turn_id == UUID(str(turn_id))))
         if task is not None:
-            return read_task(user_id, session_id, task.id)
+            return {'kind': 'task', 'task_id': str(task.id), 'status': task.status, 'created': False}
 
 
 def _prepare(user_id, request, task_type):
@@ -175,7 +190,7 @@ def _save_submission(user_id, request, task_type, payload):
                     raise ValueError('turn_id 已用于另一条用户消息')
                 message.task_id = ident
                 db.commit()
-                return {'task_id': str(ident), 'status': 'queued'}
+                return {'kind': 'task', 'task_id': str(ident), 'status': 'queued', 'created': True}
         except OperationalError as exc:
             if getattr(exc.orig, 'pgcode', None) not in {'40001', '40P01'} or retry == 2:
                 raise
@@ -229,7 +244,7 @@ async def submit_task(user_id, session_id, turn_id, task_type, input):
 async def read_state(user_id, session_id, task_id, checkpointer):
     from service.deep_research_v2.service import DeepResearchV2Service
     from service.deep_research_v2.progress import pending_progress
-    task = await database_work(read_task, user_id, session_id, task_id)
+    task = await database_work(_task_row, user_id, session_id, task_id)
     if task['task_type'] != 'research':
         raise ValueError('只有研究任务有图状态')
     state = await DeepResearchV2Service(checkpointer).read_state(str(task_id))

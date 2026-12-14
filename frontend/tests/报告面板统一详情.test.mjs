@@ -49,6 +49,12 @@ async function component(path) {
   return exports.default
 }
 const GraphWorkbench = await component('../src/pages/chat/component/graph-workbench.tsx')
+// 任务事件 → 研究事件的转换用真实代码；订阅网络边界在 fixture 中替换。
+const { toResearchEvent } = await import(`data:text/javascript;base64,${Buffer.from(compile(
+  (await readFile(new URL('../src/pages/chat/任务订阅.ts', import.meta.url), 'utf8'))
+    .replace(/import \{ taskStreamUrl \} from '@\/api\/session'/, 'const taskStreamUrl = () => ""'),
+  ts.ModuleKind.ESNext,
+)).toString('base64')}`)
 
 function reportText(node) {
   if (!node || typeof node !== 'object') return ''
@@ -57,11 +63,11 @@ function reportText(node) {
 }
 
 function fixture() {
-  let controller
-  const stream = new ReadableStream({ start(value) { controller = value } })
+  let subscription
+  let queue = Promise.resolve()
   const target = { type: 'deepsearch', role: 'assistant', content: '', reactSteps: [] }
   const context = vm.createContext({
-    ...events, jsx, Fragment: 'Fragment', GraphWorkbench,
+    ...events, toResearchEvent, jsx, Fragment: 'Fragment', GraphWorkbench,
     console: { log() {}, debug() {}, warn() {} }, Date, Map, Set, JSON, TextDecoder,
     id: 'session', ChatType: { Deepsearch: 'deepsearch' },
     activeResearchRunRef: { current: null },
@@ -69,15 +75,18 @@ function fixture() {
     researchDetailsRef: { current: new Map() }, researchStepsRef: { current: [] },
     researchProtocolRef: { current: events.initialResearchProtocolState },
     currentSessionIdRef: { current: 'session' }, currentRunIdRef: { current: null },
-    readerRef: { current: null }, resolvedQueries: {},
+    subscriptionsRef: { current: new Set() }, setConnectionNotice() {}, resolvedQueries: {},
     researchRunId: null, researchBundle: null, researchStatus: 'idle', researchError: '',
     researchSteps: [], selectedResearchDetail: null, researchDataVersion: 0,
     currentChatItem: target, selectedStepDetail: null, isDeepResearchMode: true,
     aggregatedResearchData: null, list: [], loading: false, disposed: false,
     handleResearchStepClick() {}, navigate() {}, scrollToBottom() {}, createChatId: () => 'assistant',
-    setResolvedQueries() {}, applyRecoveryToMessages: () => target,
+    setResolvedQueries() {},
     chat: { list: [target] },
-    api: { session: { deepsearch: async () => ({ data: stream }) } },
+    deviceState: { selectedKbIds: [], searchModes: [] },
+    ChatRole: { User: 'user', Assistant: 'assistant' },
+    subscribeTask: options => { subscription = options; return { close() {}, lastSeq: () => 0 } },
+    api: { session: { submitTask: async () => ({ data: { kind: 'task', task_id: 'run', status: 'queued', created: true } }) } },
   })
   for (const [setter, key] of Object.entries({
     setResearchRunId: 'researchRunId', setResearchBundle: 'researchBundle',
@@ -88,9 +97,6 @@ function fixture() {
   for (const name of ['resetResearchDetails', 'updateReportDetail', 'applyResearchBundle', 'loadResearchRun', 'sendChat']) {
     context[name] = vm.runInContext(compile(`(${initializer(name).arguments[0].getText(tree)})`), context)
   }
-  for (const name of ['normalizeStepType', 'applyProjection']) {
-    context[name] = vm.runInContext(compile(`(${initializer(name).getText(tree)})`), context)
-  }
   let memo
   context.useMemo = (fn, deps) => {
     if (!memo || deps.some((value, index) => !Object.is(value, memo.deps[index]))) memo = { deps, value: fn() }
@@ -99,14 +105,17 @@ function fixture() {
   let seq = 0
   return {
     context, target,
-    start: () => context.sendChat(target, '测试报告', 'run', []),
-    push(type, data) {
-      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({
-        version: 1, event_id: `event-${++seq}`, session_id: 'session', run_id: 'run', seq,
-        type, timestamp: '2026-10-20T00:00:00Z', data,
-      })}\n\n`))
+    start: () => context.sendChat(target, '测试报告', 'turn'),
+    // 按后端任务事件信封推送，经页面真实的 onEvent 处理。
+    push(event_type, payload) {
+      const event = { task_id: 'run', seq: ++seq, intent_id: `intent-${seq}`, event_type, item_id: null,
+        parent_item_id: null, item_type: null, attempt: 1, payload, created_at: '2026-10-20T00:00:00Z' }
+      queue = queue.then(async () => {
+        while (!subscription) await new Promise(resolve => setImmediate(resolve))
+        await subscription.onEvent(event)
+      })
     },
-    close: () => controller.close(),
+    close: () => { queue = queue.then(() => subscription.onEnd('closed')) },
     detail: () => context.researchDetailsRef.current.get('writing'),
     render: () => reportText(vm.runInContext(compile(initializer('rightPanelContent').getText(tree)), context)),
   }
@@ -133,7 +142,7 @@ test('首次发起在完成事件之前逐章显示，完成后用最终正文�
   f.push('section_content', section('2', '第二章正文'))
   await until(() => f.detail()?.sections.length === 2)
   assert.match(f.render(), /第一章正文[\s\S]*第二章正文/)
-  f.push('research_complete', { final_report: '审核后的最终报告', references: [] })
+  f.push('task_completed', { final_report: '审核后的最终报告', references: [] })
   f.close()
   await pending
   assert.equal(f.context.researchStatus, 'completed')
@@ -173,7 +182,7 @@ test('没有提前章节的最终交付也会创建写作detail', async () => {
   const f = fixture()
   const pending = f.start()
   f.push('research_start', {})
-  f.push('research_complete', { final_report: '直接交付报告' })
+  f.push('task_completed', { final_report: '直接交付报告' })
   f.close()
   await pending
   assert.equal(f.detail().streamingReport, '直接交付报告')
@@ -187,17 +196,6 @@ test('结果刷新写入detail，运行中的旧快照不会清空已收到正�
   assert.equal(f.render(), '正在生成的章节正文')
   f.context.applyResearchBundle({ pipeline: 'graph', run_status: 'completed', final_report: '最终正文' })
   assert.equal(f.render(), '最终正文')
-})
-
-test('恢复投影缺少写作步骤时仍创建写作detail并驱动报告面板', () => {
-  const f = fixture()
-  const projection = events.createRecoveryProjection({ status: 'paused', final_report: '已保存的部分报告' })
-  projection.research_steps = [{ type: 'planning', title: '规划', status: 'completed' }]
-  f.context.applyProjection({ run_id: 'run', query: '测试报告' }, projection)
-  assert.equal(f.detail().streamingReport, '已保存的部分报告')
-  assert.equal(f.render(), '已保存的部分报告')
-  f.context.applyProjection({ run_id: 'run' }, { ...projection, streaming_report: '恢复后的报告' })
-  assert.equal(f.render(), '恢复后的报告')
 })
 
 test('切换研究版本先清除上一个detail，读取完成后显示新版本', async () => {

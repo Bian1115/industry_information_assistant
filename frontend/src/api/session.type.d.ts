@@ -12,7 +12,10 @@ declare namespace API {
     error?: string
     content?: string
     think?: string
+    /** 本轮对应的任务编号（task_id）；研究澄清等不建任务的消息为空 */
     runId?: string
+    /** 本轮提问编号，提交后据此给用户消息回填任务编号 */
+    turnId?: string
     researchStatus?: 'running' | 'completed' | 'failed' | 'cancelled' | 'clarification'
 
     documents?: Document[]

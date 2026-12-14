@@ -144,7 +144,7 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_state_endpoint_exposes_claims_after_reload(self):
         from service.任务提交服务 import read_state
         state=make_state();state['claims']=[{**claim(),'section_id':'sec_1'}]
-        with patch('service.任务提交服务.read_task',return_value={'status':'running','error_message':None,'task_type':'research','graph_version':None,'lease_until':None,'delivered_event_id':None}),patch('service.deep_research_v2.service.DeepResearchV2Service.read_state',AsyncMock(return_value={'research':state,'exists':True})):
+        with patch('service.任务提交服务._task_row',return_value={'status':'running','error_message':None,'task_type':'research','graph_version':None,'lease_until':None,'delivered_event_id':None}),patch('service.deep_research_v2.service.DeepResearchV2Service.read_state',AsyncMock(return_value={'research':state,'exists':True})):
             result=await read_state('u','s','t',object())
         self.assertEqual(result['draft']['claims'],state['claims'])
 

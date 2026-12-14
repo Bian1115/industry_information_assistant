@@ -16,7 +16,8 @@ def pending_progress(state, payload):
     counts = payload.get("progress")
     if node not in state.get("pending_nodes", []) or not isinstance(counts, dict):
         return None
-    committed = state["draft"]["node_attempts"].get(node, 0)
+    # 首个阶段提交前，检查点底稿还没有 node_attempts，视为尚无已提交次数。
+    committed = (state["draft"].get("node_attempts") or {}).get(node, 0)
     attempt = payload.get("attempt", 0)
     if not isinstance(attempt, int) or attempt <= committed:
         return None

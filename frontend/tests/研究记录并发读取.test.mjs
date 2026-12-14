@@ -46,7 +46,7 @@ for (const [name, calls] of [
 ]) {
   test(name, async () => {
     const pending = deferredAdapter()
-    const outcomes = Promise.allSettled(calls.map(fn => fn('parallel-run')))
+    const outcomes = Promise.allSettled(calls.map(fn => fn('session', 'parallel-run')))
     await new Promise(resolve => setImmediate(resolve))
     pending.forEach(item => item.finish())
     const results = await outcomes
@@ -67,6 +67,6 @@ test('真实HTTP错误和网络错误继续抛出，不能伪装成读取成功'
         undefined, status ? { status, data: { detail: '读取被拒绝' }, config, headers: {} } : undefined)
       throw error
     }
-    await assert.rejects(getResearchBundle('failure-run'), e => e === error)
+    await assert.rejects(getResearchBundle('session', 'failure-run'), e => e === error)
   }
 })

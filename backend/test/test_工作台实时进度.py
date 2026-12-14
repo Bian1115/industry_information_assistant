@@ -25,6 +25,12 @@ class ProgressApiTests(unittest.TestCase):
         self.assertEqual(state,before)
 
 
+    def test_first_stage_before_any_commit_has_no_node_attempts(self):
+        # 2026-12-13 页面验收：研究刚开始时底稿没有 node_attempts，工作台刷新曾返回 500。
+        state={'pending_nodes':['research'],'draft':{'facts':[]}}
+        result=pending_progress(state,{'node':'research','attempt':1,'progress':{'facts':2,'queries':1,'sources':1,'references':0}})
+        self.assertEqual(result['counts']['facts'],2)
+
 class LiveGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_counts_visible_while_scout_has_not_committed(self):
         release = asyncio.Event()

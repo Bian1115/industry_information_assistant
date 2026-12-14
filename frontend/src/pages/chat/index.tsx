@@ -5,7 +5,7 @@
 
 import * as api from '@/api'
 import { isAxiosError, isCancel } from 'axios'
-import { getResearchBundle, type ResearchBundle, type ResearchRunState } from '@/api/session'
+import { getResearchBundle, type Message, type ResearchBundle } from '@/api/session'
 import ComPageLayout from '@/components/page-layout'
 import ComSender from '@/components/sender'
 import { ChatRole, ChatType } from '@/configs'
@@ -14,7 +14,7 @@ import { sessionState } from '@/store/session'
 import { usePageTransport } from '@/utils'
 import { useUnmount } from 'ahooks'
 import { uniqueId } from 'lodash-es'
-import { Select } from 'antd'
+import { Alert, Select } from 'antd'
 import GraphWorkbench from './component/graph-workbench'
 import './component/research-start.scss'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -27,20 +27,15 @@ import StepDetailPanel, { StepDetailData } from './component/step-detail-panel'
 import ResearchDetail, { ResearchDetailData, ResearchStep } from './component/research-detail'
 import styles from './index.module.scss'
 import { createChatId, createChatIdText, transportToChatEnter } from './shared'
-import { applyRecoveryToMessages } from './recovery-messages'
 import {
   advanceResearchProtocol,
-  consumeResearchSse,
-  projectionFromRunState,
   flattenResearchEvent,
   formatResearchReview,
   initialResearchProtocolState,
-  type ResearchProtocolState,
   parseResearchSseData,
-  reduceRecoveryProjection,
   reduceResearchProtocol,
-  type ResearchRecoveryProjection,
 } from './research-events'
+import { subscribeTask, toResearchEvent, type TaskEnvelope, type TaskSubscription } from './任务订阅'
 
 async function scrollToBottom() {
   await new Promise((resolve) => setTimeout(resolve))
@@ -67,7 +62,7 @@ export default function Index() {
   const [researchError, setResearchError] = useState('')
   const [resolvedQueries, setResolvedQueries] = useState<Record<string, string>>({})
   const [recoveryNonce, setRecoveryNonce] = useState(0)
-  const requestedResumeRunRef = useRef<string | null>(null)
+  const [connectionNotice, setConnectionNotice] = useState('')
   const researchStopRequestedRef = useRef(false)
   const activeResearchRunRef = useRef<string | null>(null)
   const resultRequestRef = useRef(0)
@@ -116,7 +111,7 @@ export default function Index() {
     }
     activeResearchRunRef.current = runId
     try {
-      const bundle = await getResearchBundle(runId)
+      const bundle = await getResearchBundle(id!, runId)
       if (activeResearchRunRef.current !== runId || requestId !== resultRequestRef.current) return
       const resolvedQuery = bundle.graph_state?.resolved_query
       if (resolvedQuery) setResolvedQueries(previous => previous[runId] === resolvedQuery ? previous : { ...previous, [runId]: resolvedQuery })
@@ -132,7 +127,7 @@ export default function Index() {
         setResearchError(code === 404 ? '未找到本人的研究记录。' : code === 401 || code === 403 ? '登录已过期或无权读取此研究，请重新登录。' : '读取研究记录失败，请重试。')
       }
     }
-  }, [applyResearchBundle, resetResearchDetails])
+  }, [id, applyResearchBundle, resetResearchDetails])
   useEffect(() => {
     if (!researchRunId) return
     // 事件流驱动即时进度，定时读取补充检查点中的资料；终态再读取一次。
@@ -182,124 +177,143 @@ export default function Index() {
   })
 
   // 用于取消请求的 ref
-  const readerRef = useRef<ReadableStreamDefaultReader<any> | null>(null)
+  // 当前页面上的任务订阅；切换会话或卸载时全部关闭。
+  const subscriptionsRef = useRef<Set<TaskSubscription>>(new Set())
   const currentSessionIdRef = useRef<string | null>(null)
   const currentRunIdRef = useRef<string | null>(null)
   const researchProtocolRef = useRef(initialResearchProtocolState)
+  const closeSubscriptions = useCallback(() => {
+    subscriptionsRef.current.forEach(subscription => subscription.close())
+    subscriptionsRef.current.clear()
+    setConnectionNotice('')
+  }, [])
+  useUnmount(closeSubscriptions)
 
-  // 停止生成
+  // 停止生成：只写取消请求，订阅保持打开，等待后端的 task_failed(cancelled) 终态事件。
   const handleStop = useCallback(async () => {
-    console.log('[handleStop] 用户点击停止按钮')
-    setResearchStatus('cancelled')
     researchStopRequestedRef.current = true
-
-    // 取消读取流
-    if (readerRef.current) {
-      try {
-        await readerRef.current.cancel()
-        console.log('[handleStop] 读取流已取消')
-      } catch (e) {
-        console.error('[handleStop] 取消读取流失败:', e)
-      }
-      readerRef.current = null
-    }
-
-    // 调用后端取消 API
     if (currentSessionIdRef.current && currentRunIdRef.current) {
       try {
-        await api.session.cancelResearch(
-          currentSessionIdRef.current,
-          currentRunIdRef.current,
-        )
-        console.log('[handleStop] 后端取消请求已发送')
+        await api.session.cancelTask(currentSessionIdRef.current, currentRunIdRef.current)
       } catch (e) {
-        console.error('[handleStop] 调用取消 API 失败:', e)
+        console.error('[handleStop] 调用取消接口失败:', e)
       }
     }
 
-    // 停止当前聊天项的加载状态
-    const loadingItem = chat.list.find(item => item.loading)
-    if (loadingItem) {
-      loadingItem.loading = false
-      loadingItem.researchStatus = 'cancelled'
-      if (!loadingItem.content) {
-        loadingItem.content = '⏹️ 已停止生成'
-      }
-    }
+  }, [])
 
-    // 更新研究步骤状态
-    setResearchSteps(prev => prev.map(s =>
-      s.status === 'running' ? { ...s, status: 'completed' as const } : s
-    ))
-  }, [chat])
-
+  /**
+   * 提交新问题（message、turnId 非空），或订阅已有任务（existingTaskId）。
+   * 研究事件交给下方 parseData（沿用现有显示）；聊天按 content_delta / task_completed 显示。
+   */
   const sendChat = useCallback(
     async (
       target: API.ChatItem,
-      message: string,
-      turnId: string,
+      message: string | null,
+      turnId: string | null,
+      existingTaskId?: string,
     ) => {
+      if (!id) return
+      const sessionId = id
+      const isResearch = target.type === ChatType.Deepsearch
       setCurrentChatItem(target)
       target.loading = true
+      // 研究回放失败时恢复已保存的回答，避免页面变空。
+      const saved = { content: target.content, reference: target.reference }
+      if (existingTaskId && isResearch) {
+        // 回放会重新追加报告片段和过程，先清空，最终以 task_completed 的报告为准。
+        target.content = ''
+        target.reactSteps = []
+        target.charts = []
+      }
+      let terminal = false
+      let attempt = 0
       try {
-        let res
-        if (target.type === ChatType.Deepsearch) {
-          target.runId = turnId
+        if (isResearch) {
           target.researchStatus = 'running'
           researchStopRequestedRef.current = false
-          setResearchRunId(turnId)
-          activeResearchRunRef.current = turnId
           setResearchStatus('running')
           setResearchError('')
           resetResearchDetails()
           setResearchBundle({})
-          // 唯一主链路：不再选择研究类型，检索范围由后端配置的指定网站决定。
-          res = await api.session.deepsearch({
-            query: message,
-            session_id: id!,  // PostgreSQL 会话 ID
-            turn_id: turnId,
-          })
-        } else {
-          // 用户勾选了知识库就限定范围；未勾选则留空，由后端检索全部知识库
+        }
+        let taskId = existingTaskId
+        if (!taskId) {
           const kbIds = deviceState.selectedKbIds as string[]
-          const kbParams = kbIds.length > 0 ? { kb_ids: [...kbIds] } : {}
           const sources = deviceState.searchModes as string[]
-          const sourceParams = {
-            search_web: sources.includes('web'),
-            search_knowledge: sources.includes('local'),
+          const { data } = await api.session.submitTask(sessionId, isResearch
+            ? { turn_id: turnId!, task_type: 'research', input: { query: message! } }
+            : {
+                turn_id: turnId!, task_type: 'chat', input: {
+                  question: message!,
+                  search_web: sources.includes('web'),
+                  search_knowledge: sources.includes('local'),
+                  ...(kbIds.length > 0 ? { kb_ids: [...kbIds] } : {}),
+                },
+              })
+          if (currentSessionIdRef.current !== sessionId) return
+          if (data.kind === 'clarification') {
+            await showClarification(data.message_id)
+            return
           }
+          taskId = data.task_id
+        }
+        target.runId = taskId
+        const question = turnId ? chat.list.find(item => item.role === ChatRole.User && item.turnId === turnId) : undefined
+        if (question) question.runId = taskId
+        currentRunIdRef.current = taskId
+        if (isResearch) {
+          setResearchRunId(taskId)
+          activeResearchRunRef.current = taskId
+          researchProtocolRef.current = initialResearchProtocolState
+        }
 
-          res = await api.session.chat({
-            session_id: id!,
-            turn_id: turnId,
-            question: message,
-            ...sourceParams,
-            ...kbParams,
+        await new Promise<void>(resolve => {
+          const subscription = subscribeTask({
+            sessionId,
+            taskId: taskId!,
+            onConnection: state => {
+              if (currentSessionIdRef.current === sessionId) setConnectionNotice(state === 'reconnecting' ? '连接中断，正在重连…' : '')
+            },
+            onEvent: async event => {
+              if (currentSessionIdRef.current !== sessionId) return
+              if (event.event_type === 'task_completed' || event.event_type === 'task_failed') terminal = true
+              if (isResearch) {
+                if (event.event_type !== 'retrying') await parseData(`data: ${JSON.stringify(toResearchEvent(event, sessionId))}`)
+              } else {
+                // 聊天中断后从头重试：收到更大的 attempt 时清空，重新显示。
+                if (event.attempt > attempt) {
+                  if (attempt > 0) { target.content = ''; target.think = '' }
+                  attempt = event.attempt
+                }
+                applyChatEvent(event)
+              }
+              scrollToBottom()
+            },
+            onEnd: reason => {
+              subscriptionsRef.current.delete(subscription)
+              if (subscriptionsRef.current.size === 0) setConnectionNotice('')
+              if (!terminal && reason === 'unavailable' && currentSessionIdRef.current === sessionId) {
+                const notice = '无法读取任务进度（任务可能已删除或登录已过期），请刷新页面。'
+                if (isResearch) {
+                  target.content = saved.content
+                  target.reference = saved.reference
+                  target.researchStatus = 'failed'
+                  setResearchStatus('failed')
+                  setResearchError(notice)
+                } else {
+                  target.content = target.content || notice
+                }
+              }
+              resolve()
+            },
           })
-        }
-
-        const reader = res.data.getReader()
-        if (!reader) return
-        if (currentSessionIdRef.current !== id) { await reader.cancel(); return }
-
-        // 存储 reader 和 session ID 用于取消
-        readerRef.current = reader
-        currentSessionIdRef.current = id || null
-        currentRunIdRef.current = turnId
-
-        await read(reader)
-        if (currentSessionIdRef.current === id && target.type === ChatType.Deepsearch && target.researchStatus === 'running') {
-          target.researchStatus = 'failed'
-          setResearchStatus('failed')
-          setResearchError('连接已结束，但尚未收到研究完成事件。请刷新已保存的研究记录。')
-        }
-
-        // 清理 reader ref
-        readerRef.current = null
+          subscriptionsRef.current.add(subscription)
+        })
       } catch (error) {
-        if (currentSessionIdRef.current !== id) return
+        if (currentSessionIdRef.current !== sessionId) return
         target.researchStatus = 'failed'
-        if (target.type === ChatType.Deepsearch) {
+        if (isResearch) {
           setResearchStatus('failed')
           setResearchError(error instanceof Error ? error.message : '研究请求失败，请重试。')
         }
@@ -308,39 +322,34 @@ export default function Index() {
         target.loading = false
       }
 
-      async function read(reader: ReadableStreamDefaultReader<any>) {
-        if (target.type === ChatType.Deepsearch) {
-          await consumeResearchSse(reader, async event => {
-            await parseData(`data: ${JSON.stringify(event)}`)
-            scrollToBottom()
-          })
-          target.loading = false
-          return
-        }
-        let temp = ''
-        const decoder = new TextDecoder('utf-8')
-        while (true) {
-          const { value, done } = await reader.read()
-          temp += decoder.decode(value)
+      async function showClarification(messageId: string) {
+        const res = await api.session.getSession(sessionId)
+        const found = res.data.messages.find(item => item.id === messageId)
+        target.type = ChatType.Normal
+        target.content = found?.content || '需要补充研究范围，请刷新页面查看澄清问题。'
+        target.researchStatus = 'clarification'
+        target.runId = undefined
+        setResearchRunId('')
+        setResearchStatus('idle')
+        setResearchError('')
+      }
 
-          while (true) {
-            const index = temp.indexOf('\n')
-            if (index === -1) break
-
-            const slice = temp.slice(0, index)
-            temp = temp.slice(index + 1)
-
-            if (slice.startsWith('data: ')) {
-              await parseData(slice)
-              scrollToBottom()
-            }
-          }
-
-          if (done) {
-            console.debug('数据接受完毕', temp)
-            target.loading = false
-            break
-          }
+      function applyChatEvent(event: TaskEnvelope) {
+        const payload = event.payload
+        if (event.event_type === 'content_delta') {
+          if (event.item_type === 'thinking') target.think = `${target.think || ''}${payload.content || ''}`
+          else target.content = `${target.content || ''}${payload.content || ''}`
+        } else if (event.event_type === 'task_completed') {
+          // 以后端保存的完整回答为准。
+          target.content = String(payload.answer ?? target.content ?? '')
+          if (payload.thinking) target.think = String(payload.thinking)
+          if (Array.isArray(payload.references) && payload.references.length) target.reference = payload.references
+          target.researchStatus = 'completed'
+        } else if (event.event_type === 'task_failed') {
+          const cancelled = payload.error_code === 'cancelled'
+          target.researchStatus = cancelled ? 'cancelled' : 'failed'
+          if (cancelled) target.content = target.content || '⏹️ 已停止生成'
+          else target.content = `${target.content || ''}${target.content ? '\n\n' : ''}生成失败：${payload.reason || '任务执行失败'}`
         }
       }
 
@@ -359,27 +368,6 @@ export default function Index() {
           if (!protocolEvent) return
           const previousProtocol = researchProtocolRef.current
           const advance = advanceResearchProtocol(previousProtocol, protocolEvent)
-          if (advance.reason === 'gap') {
-            const missing = await api.session.getResearchEvents(
-              protocolEvent.run_id,
-              advance.gapAfterSeq || 0,
-            )
-            const recovered = missing.data.events || []
-            if (!recovered.length) {
-              throw new Error(`SSE事件缺口无法补齐: after_seq=${advance.gapAfterSeq || 0}`)
-            }
-            const firstRecovered = parseResearchSseData(JSON.stringify(recovered[0]))
-            if (
-              !firstRecovered
-              || firstRecovered.seq !== (advance.gapAfterSeq || 0) + 1
-            ) {
-              throw new Error(`SSE事件账本存在永久缺口: after_seq=${advance.gapAfterSeq || 0}`)
-            }
-            for (const raw of recovered) {
-              await parseData(`data: ${JSON.stringify(raw)}`)
-            }
-            return
-          }
           if (!advance.accepted) return
           researchProtocolRef.current = advance.state
           const json = flattenResearchEvent(protocolEvent)
@@ -1177,7 +1165,7 @@ export default function Index() {
         }
       }
     },
-    [id, applyResearchBundle, resetResearchDetails, updateReportDetail],
+    [id, chat, resetResearchDetails, updateReportDetail],
   )
 
   const send = useCallback(
@@ -1193,7 +1181,7 @@ export default function Index() {
         role: ChatRole.User,
         type: ChatType.Normal,
         content: message,
-        runId: deviceState.executionMode === 'research' ? turnId : undefined,
+        turnId,
       })
 
       chat.list.push({
@@ -1211,6 +1199,7 @@ export default function Index() {
     [chat, sendChat],
   )
   const hasSentInitialMessage = useRef(false)
+  // 本会话是否已按任务补发事件恢复过显示
   const hasLoadedCheckpoint = useRef(false)
   const hasLoadedMessages = useRef(false)
   const previousIdRef = useRef<string | undefined>(undefined)
@@ -1220,12 +1209,10 @@ export default function Index() {
     if (id !== previousIdRef.current) {
       console.log('[会话切换] 从', previousIdRef.current, '切换到', id)
       previousIdRef.current = id
-      if (readerRef.current) void readerRef.current.cancel().catch(() => {})
-      readerRef.current = null
+      closeSubscriptions()
       currentSessionIdRef.current = id || null
       currentRunIdRef.current = null
       researchStopRequestedRef.current = false
-      requestedResumeRunRef.current = null
       hasLoadedMessages.current = false
       hasLoadedCheckpoint.current = false
       hasSentInitialMessage.current = false
@@ -1243,7 +1230,7 @@ export default function Index() {
       setResearchStatus('idle')
       setResolvedQueries({})
     }
-  }, [id, chat, resetResearchDetails])
+  }, [id, chat, resetResearchDetails, closeSubscriptions])
 
   // 加载会话历史消息
   useEffect(() => {
@@ -1251,17 +1238,21 @@ export default function Index() {
     if (ctx?.data?.sessionId === id) { hasLoadedMessages.current = true; return }
 
     // 辅助函数：将消息数组填充到 chat.list
-    function populateMessages(messages: any[]) {
+    function populateMessages(messages: Message[]) {
       if (currentSessionIdRef.current !== id) return
       chat.list.length = 0
+      const answered = new Set(messages.filter(msg => msg.role === 'assistant' && msg.task_id).map(msg => msg.task_id))
       for (const msg of messages) {
+        const isResearch = msg.task_type === 'research'
+        const status = msg.task_status === 'queued' ? 'running' : msg.task_status || undefined
         const chatItem: API.ChatItem = {
           id: createChatId(),
           role: msg.role === 'user' ? ChatRole.User : ChatRole.Assistant,
-          type: msg.execution_mode === 'research' ? ChatType.Deepsearch : ChatType.Normal,
+          type: isResearch ? ChatType.Deepsearch : ChatType.Normal,
           content: msg.content || '',
-          runId: msg.run_id || undefined,
-          researchStatus: msg.research_status || undefined,
+          runId: msg.task_id || undefined,
+          turnId: msg.turn_id || undefined,
+          researchStatus: status,
         }
 
         // 恢复助手消息的额外数据
@@ -1270,16 +1261,25 @@ export default function Index() {
             chatItem.think = msg.thinking
           }
           if (msg.references_data?.references) {
-            chatItem.reference = msg.references_data.references as any
+            chatItem.reference = msg.references_data.references as API.Reference[]
           }
         }
 
         chat.list.push(chatItem)
+        // 回答尚未保存（排队、运行中、失败或已取消）：补一个助手占位，订阅补发后显示进度或失败原因。
+        if (msg.role === 'user' && msg.task_id && !answered.has(msg.task_id)) {
+          chat.list.push({
+            id: createChatId(),
+            role: ChatRole.Assistant,
+            type: chatItem.type,
+            content: isResearch && status === 'failed' ? '研究未完成：执行失败。' : isResearch && status === 'cancelled' ? '⏹️ 已停止生成' : '',
+            runId: msg.task_id,
+            turnId: msg.turn_id || undefined,
+            researchStatus: status,
+          })
+        }
       }
-      const latest = [...messages].reverse().find(msg => msg.run_id && msg.execution_mode === 'research')
-      if (latest) void loadResearchRun(latest.run_id, latest.research_status || 'completed', true)
-      // 首次 effect 可能早于异步历史消息返回，此时没有 runId；消息就绪后补做恢复。
-      if (latest && !hasLoadedCheckpoint.current) setRecoveryNonce(value => value + 1)
+      setRecoveryNonce(value => value + 1)
     }
 
     // 优先使用 store 中预加载的数据
@@ -1312,328 +1312,19 @@ export default function Index() {
     loadSessionMessages()
   }, [id, chat])
 
-  // 加载并恢复研究检查点状态
+  // 打开会话后按任务补发事件：最近一个研究任务从头补发，重建进度和工作台（运行中继续订阅，
+  // 已结束补发完即关闭）；没有已保存回答的聊天任务同样补发，显示进度或失败原因。
   useEffect(() => {
-    if (!id || hasLoadedCheckpoint.current) return
-    if (ctx?.data?.sessionId === id && !requestedResumeRunRef.current) { hasLoadedCheckpoint.current = true; return }
-
-    let disposed = false
-    let recoveryReader: ReadableStreamDefaultReader<Uint8Array> | null = null
-
-    const normalizeStepType = (value: unknown): ResearchStep['type'] => {
-      const raw = String(value || 'planning')
-      if (raw === 'researching') return 'searching'
-      if (raw === 'rewriting') return 'revising'
-      if (raw === 'routing') return 'planning'
-      if (raw === 'user_revising') return 'revising'
-      if (raw === 'outline_review') return 'planning'
-      const supported: ResearchStep['type'][] = [
-        'planning', 'searching', 'analyzing', 'generating', 'writing',
-        'reviewing', 're_researching', 'revising',
-      ]
-      return supported.includes(raw as ResearchStep['type'])
-        ? raw as ResearchStep['type']
-        : 'planning'
-    }
-
-    const applyProjection = (
-      checkpoint: Partial<Pick<ResearchRunState, 'run_id' | 'query' | 'status' | 'phase' | 'final_report'>> & { run_id: string | null },
-      projection: ResearchRecoveryProjection,
-    ) => {
-      if (disposed) return
-      if (checkpoint.run_id) {
-        setResearchRunId(checkpoint.run_id)
-        activeResearchRunRef.current = checkpoint.run_id
-        setResearchStatus(projection.status)
-      }
-      let steps: ResearchStep[] = projection.research_steps.map(step => {
-        const type = normalizeStepType(step.type || step.step_type)
-        return {
-          id: type,
-          type,
-          title: String(step.title || type),
-          subtitle: String(step.subtitle || ''),
-          status: projection.status === 'completed'
-            ? 'completed'
-            : (step.status === 'pending' || step.status === 'completed' ? step.status : 'running'),
-          stats: step.stats,
-        }
-      }).filter((step, index, all) => all.findIndex(item => item.type === step.type) === index)
-
-      if (steps.length === 0) {
-        steps = (['planning', 'searching', 'analyzing', 'writing'] as ResearchStep['type'][])
-          .map(type => ({
-            id: type,
-            type,
-            title: type,
-            subtitle: '',
-            status: projection.status === 'completed' ? 'completed' : 'pending',
-          }))
-      }
-
-      setResearchSteps(steps)
-      researchStepsRef.current = steps
-
-      const details = new Map<string, ResearchDetailData>()
-      for (const step of steps) {
-        details.set(step.type, {
-          stepId: step.type,
-          stepType: step.type,
-          title: step.title,
-          subtitle: step.subtitle,
-          searchResults: [],
-          charts: [],
-        })
-      }
-
-      const searchDetail = details.get('searching') || details.get('re_researching')
-      if (searchDetail) {
-        searchDetail.searchResults = projection.search_results.map((result, index) => ({
-          id: String(result.id || `replayed_${index}`),
-          title: String(result.title || result.source_name || ''),
-          source: String(result.source || result.source_type || 'web'),
-          date: String(result.date || ''),
-          url: String(result.url || result.source_url || ''),
-          snippet: String(result.snippet || result.content || ''),
-        }))
-      }
-
-      const analysisDetail = details.get('analyzing')
-      if (analysisDetail) {
-        if (projection.knowledge_graph) {
-          analysisDetail.knowledgeGraph = projection.knowledge_graph as ResearchDetailData['knowledgeGraph']
-        }
-        analysisDetail.charts = projection.charts as ResearchDetailData['charts']
-      }
-
-      researchDetailsRef.current = details
-      updateReportDetail(projection.streaming_report)
-      const selected = steps.find(step => step.status === 'running')
-        || (projection.streaming_report ? steps.find(step => step.type === 'writing') : undefined)
-        || steps[steps.length - 1]
-      if (selected) setSelectedResearchDetail({ ...details.get(selected.type)! })
-      setResearchDataVersion(version => version + 1)
-
-      if (checkpoint.run_id) {
-        const assistant = applyRecoveryToMessages(
-          chat.list, checkpoint.run_id, checkpoint.query || '', projection, createChatId,
-        )
-        setCurrentChatItem(assistant)
-      }
-    }
-
-    async function loadCheckpoint() {
-      try {
-        // 恢复按 run 定位：图状态是新运行的权威业务底稿。
-        const requestedRun = requestedResumeRunRef.current
-        const targetRun = requestedRun
-          || chat.list.filter(item => item.runId).slice(-1)[0]?.runId
-          || null
-        if (!targetRun) return
-        console.log('[恢复状态] 开始读取图状态, run_id:', targetRun)
-        const res = await api.session.getResearchRunState(targetRun)
-        if (disposed) return
-        const runState = res.data?.state
-        if (!runState?.exists) {
-          hasLoadedCheckpoint.current = true
-          requestedResumeRunRef.current = null
-          await loadResearchRun(targetRun)
-          return
-        }
-
-        {
-          const checkpoint: Partial<Pick<ResearchRunState, 'run_id' | 'query' | 'status' | 'phase' | 'final_report'>> & { run_id: string } = {
-            run_id: targetRun,
-            query: runState.query || '',
-            status: runState.pending_nodes.length > 0
-              ? 'running'
-              : runState.status === 'completed' ? 'completed' : 'paused',
-            phase: runState.phase,
-            final_report: runState.final_report,
-          }
-          console.log('[恢复状态] 图状态:', {
-            phase: runState.phase,
-            status: runState.status,
-            pending: runState.pending_nodes,
-            graphVersion: runState.graph_version,
-          })
-          {
-            hasLoadedCheckpoint.current = true
-            let projection = projectionFromRunState(runState)
-            let runId: string | null = targetRun
-            let protocol: ResearchProtocolState = {
-              ...initialResearchProtocolState,
-              runId,
-              lastSeq: 0,
-              status: projection.status,
-            }
-
-            // 1. Checkpoint 快照之后按页拉取事件；2. 严格按 seq 回放。
-            if (runId) {
-              let cursor = protocol.lastSeq
-              let hasMore = true
-              while (hasMore && !disposed) {
-                const eventsRes = await api.session.getResearchEvents(runId, cursor)
-                const page = eventsRes.data
-                for (const raw of page.events || []) {
-                  const event = parseResearchSseData(JSON.stringify(raw))
-                  if (!event) continue
-                  const advance = advanceResearchProtocol(protocol, event)
-                  if (advance.reason === 'gap') {
-                    throw new Error(`事件账本存在seq缺口: after_seq=${advance.gapAfterSeq || 0}`)
-                  }
-                  if (!advance.accepted) continue
-                  protocol = advance.state
-                  projection = reduceRecoveryProjection(projection, event)
-                }
-                cursor = Math.max(cursor, Number(page.last_seq || protocol.lastSeq))
-                hasMore = Boolean(page.has_more)
-              }
-            }
-
-            if (disposed) return
-            if (!requestedRun && runState.run_status) {
-              projection.status = projectionFromRunState(runState).status
-              protocol.status = projection.status
-            }
-            if (requestedRun && projection.status !== 'completed') {
-              projection.status = 'running'
-              protocol.status = 'running'
-              researchStopRequestedRef.current = false
-              requestedResumeRunRef.current = null
-            }
-            researchProtocolRef.current = protocol
-            currentSessionIdRef.current = id || null
-            currentRunIdRef.current = runId
-            applyProjection(checkpoint, projection)
-
-            // 3. 用回放后的最新 seq 重连 SSE。SSE 再次中断时仍从最新游标重试。
-            let retry = 0
-            while (!disposed && Boolean(requestedRun) && !researchStopRequestedRef.current && projection.status === 'running') {
-              let activeLease = false
-              try {
-                const streamRes = await api.session.resumeResearch(runId!, protocol.lastSeq)
-                recoveryReader = streamRes.data.getReader()
-                readerRef.current = recoveryReader
-                await consumeResearchSse(recoveryReader, async event => {
-                  if (disposed || currentSessionIdRef.current !== id) return
-                  if (!runId) {
-                    runId = event.run_id
-                    currentRunIdRef.current = runId
-                  }
-                  const advance = advanceResearchProtocol(protocol, event)
-                  if (advance.reason === 'gap') {
-                    const eventsRes = await api.session.getResearchEvents(
-                      event.run_id,
-                      advance.gapAfterSeq || 0,
-                    )
-                    for (const raw of eventsRes.data.events || []) {
-                      const recovered = parseResearchSseData(JSON.stringify(raw))
-                      if (!recovered) continue
-                      const recoveredAdvance = advanceResearchProtocol(protocol, recovered)
-                      if (recoveredAdvance.reason === 'gap') {
-                        throw new Error(
-                          `恢复事件账本存在永久缺口: after_seq=${recoveredAdvance.gapAfterSeq || 0}`,
-                        )
-                      }
-                      if (!recoveredAdvance.accepted) continue
-                      protocol = recoveredAdvance.state
-                      projection = reduceRecoveryProjection(projection, recovered)
-                    }
-                    researchProtocolRef.current = protocol
-                    applyProjection(checkpoint, projection)
-                    return
-                  }
-                  if (!advance.accepted) return
-                  retry = 0
-                  protocol = advance.state
-                  researchProtocolRef.current = protocol
-                  projection = reduceRecoveryProjection(projection, event)
-                  applyProjection(checkpoint, projection)
-                })
-              } catch (error) {
-                if (!disposed && !researchStopRequestedRef.current) {
-                  const httpStatus = isAxiosError(error) ? error.response?.status : undefined
-                  activeLease = httpStatus === 409
-                  // 其他标签中的运行可能持有租约；持续读取它的新事件，不盲目重启。
-                  try {
-                    if (runId) {
-                      const eventsRes = await api.session.getResearchEvents(runId, protocol.lastSeq)
-                      for (const raw of eventsRes.data.events || []) {
-                        const recovered = parseResearchSseData(JSON.stringify(raw))
-                        if (!recovered) continue
-                        const advance = advanceResearchProtocol(protocol, recovered)
-                        if (advance.reason === 'gap') {
-                          projection.status = 'failed'
-                          setResearchError('研究事件记录不连续，已停止自动恢复，请刷新后重试。')
-                          break
-                        }
-                        if (!advance.accepted) continue
-                        retry = 0
-                        protocol = advance.state
-                        projection = reduceRecoveryProjection(projection, recovered)
-                      }
-                    }
-                    if (httpStatus === 400 && projection.status === 'running') {
-                      const latest = await api.session.getResearchRunState(runId!)
-                      const latestState = latest.data?.state
-                      if (latestState?.exists && latestState.pending_nodes.length === 0) {
-                        projection = projectionFromRunState(latestState)
-                      }
-                    }
-                    researchProtocolRef.current = protocol
-                    applyProjection(checkpoint, projection)
-                  } catch (replayError) {
-                    console.warn('[恢复状态] 读取追加事件失败:', replayError)
-                  }
-                  if (projection.status === 'running' && httpStatus && [400, 401, 403, 404, 422].includes(httpStatus)) {
-                    projection.status = 'failed'
-                    setResearchError('无法继续此研究，请刷新记录或检查登录状态。')
-                  }
-                }
-              } finally {
-                if (readerRef.current === recoveryReader) readerRef.current = null
-                recoveryReader = null
-              }
-
-              if (!disposed && !researchStopRequestedRef.current && projection.status === 'running') {
-                if (!activeLease) retry += 1
-                if (retry >= 6) {
-                  projection.status = 'failed'
-                  setResearchError('研究连接多次中断，已暂停自动重连。可刷新结果或点击继续。')
-                  break
-                }
-                await new Promise(resolve => setTimeout(resolve, Math.min(500 * 2 ** retry, 5000)))
-              }
-            }
-
-            if (researchStopRequestedRef.current && projection.status === 'running') projection.status = 'cancelled'
-            applyProjection(checkpoint, projection)
-            console.log('[恢复状态] ✅ 图状态、事件回放和 SSE 重连完成:', {
-              runId,
-              lastSeq: protocol.lastSeq,
-              status: projection.status,
-            })
-          }
-        }
-      } catch (e) {
-        console.log('[恢复状态] 加载失败:', e)
-        if (!disposed) {
-          setResearchError('读取或恢复研究失败，请刷新后重试。')
-          setResearchStatus('failed')
-        }
-      }
-    }
-
-    loadCheckpoint()
-
-    return () => {
-      disposed = true
-      if (recoveryReader) void recoveryReader.cancel()
-    }
-    // chat 是组件生命周期内稳定的 proxy；chat.list 由 valtio 原地更新。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, chat, recoveryNonce])
+    if (!id || recoveryNonce === 0 || hasLoadedCheckpoint.current) return
+    hasLoadedCheckpoint.current = true
+    const assistants = chat.list.filter(item => item.role === ChatRole.Assistant && item.runId)
+    const latestResearch = [...assistants].reverse().find(item => item.type === ChatType.Deepsearch)
+    const targets = assistants
+      .filter(item => item === latestResearch || (item.type === ChatType.Normal && !item.content))
+      // 运行中的放最后，停止按钮对准它。
+      .sort((a, b) => Number(a.researchStatus === 'running') - Number(b.researchStatus === 'running'))
+    for (const item of targets) void sendChat(item, null, null, item.runId)
+  }, [id, chat, recoveryNonce, sendChat])
 
   useEffect(() => {
     if (ctx?.data?.message && ctx.data.sessionId === id && !hasSentInitialMessage.current) {
@@ -1778,7 +1469,7 @@ export default function Index() {
       const reportDetail = researchDetailsRef.current.get('writing')
       return <div style={{ overflowY: 'auto', height: '100%' }}>
         {Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).length > 1 && <Select aria-label="历史研究版本" disabled={loading} value={researchRunId} style={{ margin: '16px 24px 0', width: 280 }} onChange={runId => { const item = list.find(row => row.runId === runId); void loadResearchRun(runId, item?.researchStatus || 'completed') }} options={Array.from(new Set(list.filter(item => item.runId).map(item => item.runId!))).map((runId, index) => ({ value: runId, label: `研究 ${index + 1} · ${runId.slice(0, 8)}` }))} />}
-        <GraphWorkbench bundle={researchBundle} runId={researchRunId} status={researchStatus} detail={reportDetail} error={researchError} title={resolvedQueries[researchRunId || ''] || ''} onRefresh={async () => { if (researchRunId) await loadResearchRun(researchRunId, researchStatus) }} onResume={() => { requestedResumeRunRef.current = researchRunId; hasLoadedCheckpoint.current = false; setResearchError(''); setRecoveryNonce(value => value + 1) }} />
+        <GraphWorkbench bundle={researchBundle} sessionId={id || ''} runId={researchRunId} status={researchStatus} detail={reportDetail} error={researchError} title={resolvedQueries[researchRunId || ''] || ''} onRefresh={async () => { if (researchRunId) await loadResearchRun(researchRunId, researchStatus) }} />
       </div>
     }
     // 新版: 深度研究模式，显示研究详情面板
@@ -1805,7 +1496,7 @@ export default function Index() {
       )
     }
     return null
-  }, [currentChatItem, selectedStepDetail, isDeepResearchMode, aggregatedResearchData, researchSteps, researchDataVersion, handleResearchStepClick, researchRunId, researchBundle, researchStatus, researchError, resolvedQueries, loadResearchRun, list, loading])
+  }, [currentChatItem, selectedStepDetail, isDeepResearchMode, aggregatedResearchData, researchSteps, researchDataVersion, handleResearchStepClick, researchRunId, researchBundle, researchStatus, researchError, resolvedQueries, loadResearchRun, list, loading, id])
 
   return (
     <ComPageLayout
@@ -1822,6 +1513,7 @@ export default function Index() {
       wideRight={isDeepResearchMode || Boolean(researchRunId)}
     >
       <div className="research-conversation-header"><strong>AI DeepResearch · 研究对话</strong><span>继续追问、补充范围或调整报告要求</span></div>
+      {connectionNotice && <Alert type="warning" showIcon banner message={connectionNotice} />}
       <div className={styles['chat-page']}>
         <ChatMessage list={list} resolvedQueries={resolvedQueries} activeRunId={researchRunId} onSend={send} onStepClick={handleStepClick} />
       </div>

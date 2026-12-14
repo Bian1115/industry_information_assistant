@@ -27,6 +27,7 @@ from router.auth_router import router as auth_router
 from router.auth_router import get_current_user_required
 from router.session_router import router as session_router
 from router.knowledge_router import router as knowledge_router
+from router.任务路由 import router as task_router
 # 注册 ORM 元数据；历史业务模型仍保留，取消入口不等于删除历史数据表。
 import models  # noqa: F401
 
@@ -89,6 +90,9 @@ async def lifespan(app: FastAPI):
                 logger.error(f"定时任务调度器关闭失败: {e}")
 
 
+# 停机时等待普通请求的秒数；Dockerfile 与部署命令使用同一值。
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
 app = FastAPI(
     title="深度研究助手 API",
     description="指定网站检索、证据整理与研究报告生成（单一 LangGraph 主链路）",
@@ -108,6 +112,7 @@ app.include_router(session_router, dependencies=private_dependencies)
 app.include_router(knowledge_router, dependencies=private_dependencies)
 app.include_router(document_router, dependencies=private_dependencies)
 app.include_router(search_router, dependencies=private_dependencies)
+app.include_router(task_router, dependencies=private_dependencies)
 
 @app.get("/hello")
 async def hello_world():
@@ -118,4 +123,6 @@ async def hello_world():
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # 订阅连接（SSE）不会自行结束；不限时的话，停机会一直等到所有研究完成。
+    # 超时后 uvicorn 断开剩余连接，再执行 lifespan 收尾（执行器归还租约），浏览器自动重连。
+    uvicorn.run(app, host="0.0.0.0", port=8000, timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS)

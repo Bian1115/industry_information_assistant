@@ -29,4 +29,5 @@ RUN python scripts/download_qwen_tokenizer.py --output "$QWEN_TOKENIZER_MODEL" \
 EXPOSE 8000
 
 # 启动命令
-CMD ["uvicorn", "app_main:app", "--host", "0.0.0.0", "--port", "8000"]
+# 订阅连接不会自行结束，限时 5 秒后断开，避免停机一直等到研究完成（与 app_main.GRACEFUL_SHUTDOWN_SECONDS 一致）。
+CMD ["uvicorn", "app_main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

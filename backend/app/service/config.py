@@ -39,3 +39,20 @@ class ServiceConfig:
                 raise ValueError(f"{name} 必须是正整数")
             values[name] = int(raw)
         return values
+
+    @staticmethod
+    def get_task_stream_config():
+        """订阅轮询间隔、每批事件数、心跳间隔；验收时可调小间隔。"""
+        values = {}
+        for name, default, cast in (("TASK_STREAM_POLL_SECONDS", "0.5", float),
+                                    ("TASK_STREAM_BATCH_SIZE", "500", int),
+                                    ("TASK_STREAM_HEARTBEAT_SECONDS", "15", float)):
+            raw = os.getenv(name, default)
+            try:
+                value = cast(raw)
+            except ValueError as exc:
+                raise ValueError(f"{name} 必须是正数") from exc
+            if not value > 0 or (cast is int and value > 2000):
+                raise ValueError(f"{name} 超出允许范围")
+            values[name] = value
+        return values

@@ -9,11 +9,11 @@ import './graph-workbench.scss'
 const rows = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
 const text = (value: unknown) => value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value)
 const safeLink = (value: unknown) => /^https?:\/\//i.test(text(value)) ? text(value) : undefined
-const labels: Record<string, string> = { running: '研究进行中', completed: '研究完成', failed: '研究中断', paused: '研究已暂停', cancelled: '研究已暂停', idle: '等待研究' }
+const labels: Record<string, string> = { running: '研究进行中', completed: '研究完成', failed: '研究中断', paused: '研究已暂停', cancelled: '研究已取消', idle: '等待研究' }
 
-export default function GraphWorkbench({ bundle, runId, status, detail, error, title, onRefresh, onResume }: {
-  bundle: ResearchBundle | null; runId: string | null; status: string; detail?: ResearchDetailData; error: string; title: string
-  onRefresh: () => Promise<void>; onResume: () => void
+export default function GraphWorkbench({ bundle, sessionId, runId, status, detail, error, title, onRefresh }: {
+  bundle: ResearchBundle | null; sessionId: string; runId: string | null; status: string; detail?: ResearchDetailData; error: string; title: string
+  onRefresh: () => Promise<void>
 }) {
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -34,7 +34,7 @@ export default function GraphWorkbench({ bundle, runId, status, detail, error, t
     if (!runId) return
     setExporting(true)
     try {
-      const latest = await getResearchBundle(runId)
+      const latest = await getResearchBundle(sessionId, runId)
       const body = format === 'json' ? JSON.stringify(latest.graph_state, null, 2) : latest.final_report
       if (!body) { message.info('本次尚未生成报告，可导出 JSON 研究记录'); return }
       const url = URL.createObjectURL(new Blob([body], { type: format === 'json' ? 'application/json' : 'text/markdown;charset=utf-8' }))
@@ -51,11 +51,10 @@ export default function GraphWorkbench({ bundle, runId, status, detail, error, t
   const reportText = detail?.streamingReport || ''
   return <section className="graph-workbench" aria-label="研究结果">
     <div className="graph-workbench__header"><div><div className="graph-start__eyebrow">研究工作台</div><h2 title={state?.original_query || state?.query}>{state?.resolved_query || state?.query || title || '研究结果'}</h2><Tag color={running ? 'processing' : status === 'failed' ? 'error' : 'default'}>{labels[status] || status}</Tag></div>
-      <Space wrap>{(state?.delivery_pending || ['failed', 'paused', 'cancelled'].includes(status)) && <Button type="primary" disabled={!state?.resumable} onClick={onResume}>{state?.delivery_pending ? '完成交付' : '继续本次研究'}</Button>}<Button icon={<ReloadOutlined />} loading={refreshing} disabled={!runId} onClick={() => void refresh()}>刷新</Button><Dropdown disabled={!runId} menu={{ items: [{ key: 'markdown', label: '报告 · Markdown' }, { key: 'json', label: '研究记录 · JSON' }], onClick: ({ key }) => void download(key) }}><Button loading={exporting} icon={<DownloadOutlined />}>导出研究</Button></Dropdown></Space>
+      <Space wrap><Button icon={<ReloadOutlined />} loading={refreshing} disabled={!runId} onClick={() => void refresh()}>刷新</Button><Dropdown disabled={!runId} menu={{ items: [{ key: 'markdown', label: '报告 · Markdown' }, { key: 'json', label: '研究记录 · JSON' }], onClick: ({ key }) => void download(key) }}><Button loading={exporting} icon={<DownloadOutlined />}>导出研究</Button></Dropdown></Space>
     </div>
     {error && <Alert style={{ marginTop: 16 }} type="error" showIcon message={error} action={<Button onClick={onRefresh}>重新读取</Button>} />}
     {['failed', 'paused', 'cancelled'].includes(status) && <Alert style={{ marginTop: 16 }} type="warning" showIcon message="研究未完整完成，以下展示已保存的资料与报告。" />}
-    {state && !state.exists && <Alert style={{ marginTop: 16 }} type="info" message="本次研究尚未保存执行检查点，无法断点继续。请新建研究重试。" />}
     <div className="graph-workbench__metrics">{[['检索请求', counts.queries], ['已读取来源', counts.sources], ['整理事实', counts.facts], ['报告引用', counts.references]].map(([label, count]) => <div className="graph-workbench__metric" key={label}><strong>{count}</strong><span>{label}</span></div>)}</div>
     {bundle?.fetched_at && <p className="graph-workbench__muted">最近刷新：{new Date(bundle.fetched_at).toLocaleTimeString()}{running ? ' · 每 5 秒自动刷新' : ''}。{state?.progress ? '计数包含当前阶段进度，资料明细在阶段完成后更新。' : running ? '当前显示已保存阶段的计数，等待新的进度记录。' : ''}</p>}
     <Tabs items={[
