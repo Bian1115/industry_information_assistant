@@ -14,7 +14,7 @@ from core.time_utils import as_utc, db_now, utc_now
 from sqlalchemy.exc import DBAPIError, TimeoutError as DatabaseTimeoutError
 from models.task import Task
 from service.config import ServiceConfig
-from service.research_events import (TaskLease, TaskLeaseLost, ResearchEventRecorder,
+from service.research_events import (TaskLease, TaskLeaseLost, ResearchEventRecorder, task_event,
     validate_task_lease, renew_task_lease, release_task_lease, finish_task, terminal_in_session)
 from service.research_control import ResearchCancelledError, ResearchCancellationToken, cancellation_context
 from service.任务执行上下文 import TaskExecution, bind_execution, database_work
@@ -208,8 +208,8 @@ class TaskExecutor:
             recorder = ResearchEventRecorder(task_id=task.id, session_id=task.session_id,
                 user_id=task.user_id, lease=task.lease)
             from uuid import uuid5
-            await database_work(recorder.record, {'type': 'retrying', 'attempt': task.attempt,
-                'from_attempt': task.attempt-1, 'to_attempt': task.attempt},
+            await database_work(recorder.record, task_event(task.id, task.attempt, 'retrying',
+                from_attempt=task.attempt - 1, to_attempt=task.attempt),
                 str(uuid5(UUID(task.id), f'retrying:{task.attempt}')))
         if task.task_type in self.handlers:
             return await self.handlers[task.task_type](task, execution)

@@ -15,6 +15,8 @@ from core.time_utils import utc_now
 from models import Task, TaskEvent, ChatMessage
 from service.research_events import (ResearchEventRecorder, release_task_lease,
                                     TaskLeaseLost, TaskLeaseConflict, renew_task_lease)
+from service.research_events import task_event
+from service.deep_research_v2.研究流式输出 import DisplayItem
 from service.任务执行器 import claim_next_task
 from service.deep_research_v2.checkpoint_events import event_intent
 from service.deep_research_v2.checkpointer import build_pool, LeaseFencedPostgresSaver
@@ -44,12 +46,12 @@ def assert_sequences(factory, task_id, count):
 def test_twenty_writers_and_same_intent_retry(execution):
     _, factory, lease, recorder, _ = execution
     with ThreadPoolExecutor(max_workers=20) as pool:
-        events = list(pool.map(lambda n: recorder.record({'type': 'thought', 'content': str(n)}), range(20)))
+        events = list(pool.map(lambda n: recorder.record(task_event(recorder.task_id, 1, 'item_started', content=str(n))), range(20)))
     assert sorted(e.seq for e in events) == list(range(1, 21))
     intent = str(uuid4())
     for _ in range(2):
         with factory.begin() as db:
-            saved = recorder.record_in_session(db, {'type': 'thought', 'content': '响应丢失后重试'}, intent_id=intent)
+            saved = recorder.record_in_session(db, task_event(recorder.task_id, 1, 'item_started', content='响应丢失后重试'), intent_id=intent)
             assert saved.seq == 21
     assert_sequences(factory, lease.task_id, 21)
 
@@ -62,11 +64,11 @@ def test_failed_insert_rolls_back_counter_and_event(execution):
     event.listen(engine, 'before_cursor_execute', reject)
     try:
         with pytest.raises(RuntimeError), factory.begin() as db:
-            recorder.record_in_session(db, {'type': 'thought', 'content': '不应提交'})
+            recorder.record_in_session(db, task_event(recorder.task_id, 1, 'item_started', content='不应提交'))
     finally:
         event.remove(engine, 'before_cursor_execute', reject)
     assert_sequences(factory, lease.task_id, 0)
-    assert recorder.record({'type': 'thought', 'content': '下一次'}).seq == 1
+    assert recorder.record(task_event(recorder.task_id, 1, 'item_started', content='下一次')).seq == 1
 
 
 def test_expiry_takeover_and_cross_owner_are_fenced(execution):
@@ -81,7 +83,7 @@ def test_expiry_takeover_and_cross_owner_are_fenced(execution):
     replacement = claim_next_task('research', '测试主机-2').lease
     assert replacement.fencing_token == lease.fencing_token + 1
     with pytest.raises(TaskLeaseLost):
-        recorder.record({'type': 'thought', 'content': '旧请求迟到'})
+        recorder.record(task_event(recorder.task_id, 1, 'item_started', content='旧请求迟到'))
     assert not release_task_lease(lease)
     assert_sequences(factory, lease.task_id, 0)
 
@@ -95,12 +97,12 @@ def test_checkpoint_and_progress_share_sequence_and_intent(execution):
             await pool.wait()
             saver = LeaseFencedPostgresSaver(pool, lease=lease)
             cp = empty_checkpoint()
-            cp['channel_values'] = {'research': {'value': 1}, 'checkpoint_events': [event_intent({'type':'node_completed','node':'write'})]}
+            cp['channel_values'] = {'research': {'value': 1}, 'checkpoint_events': [event_intent(DisplayItem.stage({}, recorder.task_id, 'write').event('item_completed', node='write'))]}
             cp['channel_versions'] = {'research':'1', 'checkpoint_events':'1'}
             async def checkpoint():
                 return await saver.aput({'configurable':{'thread_id':lease.task_id,'checkpoint_ns':''}}, cp,
                                        {'source':'update','step':1,'parents':{}}, cp['channel_versions'])
-            await asyncio.gather(checkpoint(), *[asyncio.to_thread(recorder.record, {'type':'thought','content':str(n)}) for n in range(10)])
+            await asyncio.gather(checkpoint(), *[asyncio.to_thread(recorder.record, task_event(recorder.task_id, 1, 'item_started', content=str(n))) for n in range(10)])
             await checkpoint()  # 重试整个检查点，不能再分配完成事件序号。
         finally:
             await pool.close()

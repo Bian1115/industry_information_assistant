@@ -169,6 +169,7 @@ async def probe_deleted_writes(case, task, execution, *, attempt_id=None, call_i
     from service.deep_research_v2.budget_ledger import PostgresRuntimeBudget
     from service.deep_research_v2.delivery import make_commit_result
     from service.deep_research_v2.outline_evidence import save_snapshot
+    from service.research_events import task_event
     from service.research_events import ResearchEventRecorder, TaskLeaseLost
     from service.任务执行上下文 import bind_execution
     from service.聊天任务执行 import commit_chat_result
@@ -188,7 +189,7 @@ async def probe_deleted_writes(case, task, execution, *, attempt_id=None, call_i
             async def async_refuse(name, call, errors):
                 with pytest.raises(errors) as caught: await call()
                 refused[name] = type(caught.value).__name__
-            sync_refuse('事件', lambda: recorder.record({'type':'thought','content':'旧执行者'}), TaskLeaseLost)
+            sync_refuse('事件', lambda: recorder.record(task_event(recorder.task_id, 1, 'item_started', message='旧执行者')), TaskLeaseLost)
             cp = empty_checkpoint(); cp['channel_values'] = {'research': {}}; cp['channel_versions'] = {'research':'1'}
             saver = LeaseFencedPostgresSaver(pool, lease=task.lease)
             config = {'configurable': {'thread_id':task.id, 'checkpoint_ns':'', 'checkpoint_id':cp['id']}}

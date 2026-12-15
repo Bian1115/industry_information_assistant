@@ -32,10 +32,16 @@ class DisplayItem:
 
     @classmethod
     def root(cls, state, item_type, key):
-        node = state.get("_node") or "agent"
-        parent = node_item_id(state.get("_task_id", ""), node, int(state.get("iteration") or 0),
-                              int(state.get("_attempt") or 1), current_task_attempt())
-        return cls(make_item_id(item_type, parent, key), item_type, parent)
+        stage = state.get("_stage_item")
+        if stage is None:
+            stage = cls.stage(state, state.get("_task_id", ""), state.get("_node") or "agent")
+        return stage.child(item_type, key)
+
+    @classmethod
+    def stage(cls, state, task_id, node):
+        key = node_item_id(task_id, node, int(state.get("iteration") or 0),
+                           int(state.get("_attempt") or 1), current_task_attempt())
+        return cls(key, "stage", f"task:{task_id}")
 
     def child(self, item_type, key):
         parent = self.item_id
@@ -43,6 +49,7 @@ class DisplayItem:
 
     def event(self, event_type, **payload):
         payload["task_attempt"] = current_task_attempt()
+        payload["logical_id"] = self.key
         return {
             "type": event_type, "item_id": self.item_id, "item_type": self.item_type,
             "parent_item_id": self.parent_item_id, "attempt": self.attempt, "payload": payload,
@@ -66,6 +73,14 @@ class DisplayItem:
         return next_item
 
 
+def section_metadata(state):
+    return {
+        section["id"]: {"section_id": section["id"], "index": index,
+                        "title": section.get("title") or section["id"]}
+        for index, section in enumerate(state.get("outline") or [], 1)
+    }
+
+
 class ItemText:
     def __init__(self, state, item, *, announce=True, **payload):
         self.item = item
@@ -82,10 +97,11 @@ class StreamingOutput:
     """每次请求独立扫描。调用者决定哪些对象已被业务流程采纳。"""
 
     def __init__(self, state, item, title, handle, *, text_paths, array_paths=(), value_paths=(),
-                 abandon=None):
+                 abandon=None, **item_metadata):
         self.state, self.item, self.title = state, item, title
         self.handle = handle
         self.abandon = abandon
+        self.item_metadata = item_metadata
         self.paths = dict(text_paths=text_paths, array_paths=array_paths, value_paths=value_paths)
         self.reset()
 
@@ -132,10 +148,10 @@ class StreamingOutput:
         if self.abandon is not None:
             await self.abandon()
         await self.retry(str(error), model_attempt=attempt)
-        self.item.emit(self.state, "item_started", title=self.title)
+        self.item.emit(self.state, "item_started", title=self.title, **self.item_metadata)
 
     async def call(self, call_llm, *args, **kwargs):
-        self.item.emit(self.state, "item_started", title=self.title)
+        self.item.emit(self.state, "item_started", title=self.title, **self.item_metadata)
         try:
             result = await call_llm(*args, on_delta=self.feed, on_retry=self.model_retry, **kwargs)
         except MODEL_REQUEST_ERRORS as exc:

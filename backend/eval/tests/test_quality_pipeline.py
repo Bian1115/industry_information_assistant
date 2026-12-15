@@ -54,7 +54,7 @@ class EvidenceGateTests(unittest.IsolatedAsyncioTestCase):
             await writer._write_report(state)
 
         self.assertIn("未获得任何可用原文", state["errors"][0])
-        self.assertEqual(emitted[0]["content"]["error_code"], "insufficient_evidence")
+        self.assertEqual(emitted[0]["payload"]["error_code"], "insufficient_evidence")
 
     def test_unknown_and_placeholder_links_are_not_kept(self):
         writer = make_writer()
@@ -168,7 +168,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         architect = ChiefArchitect.__new__(ChiefArchitect)
         architect.name = "ChiefArchitect"
         architect.logger = logging.getLogger("test.architect.query_array")
-        architect.add_message = lambda *args, **kwargs: None
         architect.call_llm = AsyncMock(return_value=json.dumps({
             "outline": [{"id": f"sec_{i}", "title": f"研究章节{i}",
                          "search_queries": queries} for i in range(1, 5)],
@@ -182,7 +181,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout = DeepScout.__new__(DeepScout)
         scout.name = "DeepScout"
         scout.logger = logging.getLogger("test.scout.query_array")
-        scout.add_message = lambda *args, **kwargs: None
         # 保留真实章节研究和搜索入口，只替换发给外部搜索服务的调用。
         scout._execute_search_once = AsyncMock(return_value=[])
         await scout._research_section(state, state["outline"][0])
@@ -195,7 +193,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout = DeepScout.__new__(DeepScout)
         scout.name = "DeepScout"
         scout.logger = logging.getLogger("test.scout.query_punctuation")
-        scout.add_message = lambda *args, **kwargs: None
         scout._execute_search_once = AsyncMock(return_value=[])
         state = {"allowed_domains": []}
 
@@ -212,7 +209,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout = DeepScout.__new__(DeepScout)
         scout.name = 'DeepScout'
         scout.call_llm = AsyncMock(return_value='{"facts":[{"content":"收入10亿元","sentence_ids":["s000001"],"related_sections":["a"]}]}')
-        scout.add_message = lambda *a: None
         await extract_source(scout,state,source)
         self.assertIn('s000001', scout.call_llm.await_args.args[1])
         self.assertEqual(state['facts'][0]['source_url'],source['url'])
@@ -222,7 +218,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.name = "DeepScout"
         scout.logger = logging.getLogger("test.scout")
         scout._research_section = AsyncMock()
-        scout._emit_search_results_event = lambda state: None
         scout.web_reader = None
         state = {
             "phase": ResearchPhase.RESEARCHING.value,
@@ -245,7 +240,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.logger = logging.getLogger("test.scout")
         scout._max_queries_per_section = 3
         scout._max_deep_queries_per_section = 1
-        scout.add_message = lambda *args, **kwargs: None
 
         async def search(query, count=10, **kwargs):
             return [{
@@ -305,11 +299,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.tool_runtime = SimpleNamespace(
             execute=AsyncMock(return_value=SimpleNamespace(value=[]))
         )
-        emitted = []
-        scout.add_message = lambda state, event_type, content: emitted.append({
-            "type": event_type,
-            "content": content,
-        })
         # 预算按"实际发出的一次搜索请求"计数；单个允许网站时一次入口调用
         # 正好发出一次请求。
         state = {"allowed_domains": ["example.gov.cn"]}
@@ -334,7 +323,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.tool_runtime = SimpleNamespace(
             execute=AsyncMock(return_value=SimpleNamespace(value=[]))
         )
-        scout.add_message = lambda state, event_type, content: None
         state = {
             "messages": [],
             "allowed_domains": ["example.gov.cn"],

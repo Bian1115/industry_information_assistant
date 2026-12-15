@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import datetime
+from functools import partial
 from typing import Any, Awaitable, Callable, Dict, Optional, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -19,20 +19,20 @@ from langgraph.graph import END, START, StateGraph
 
 from service.tool_runtime import ToolRuntime
 from service.agent_history import HistoryScope, bind_agent_history
-from service.research_events import node_item_id
-from service.任务执行上下文 import current_task_attempt
+from service.research_control import ResearchCancelledError
+from service.research_events import TaskLeaseLost
 from .agents import ChiefArchitect, CriticMaster, DataAnalyst, DeepScout, LeadWriter
 from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
 from .checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
-from .研究流式输出 import DisplayItem, stage_model_retry
+from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
 # 这是异常循环的兜底，不代替 Critic 管理的业务返工次数。
 RECURSION_LIMIT = 20
 RUNTIME_ONLY_KEYS = frozenset({
-    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event", "_emit_live_event",
+    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event", "_emit_live_event", "_stage_item",
 })
 PHASE_AGENTS = {
     "init": "architect", "planning": "architect",
@@ -146,7 +146,6 @@ def make_node(
         attempts = work.setdefault("node_attempts", {})
         attempts[node_name] = int(attempts.get(node_name, 0) or 0) + 1
         node_iteration = int(work.get("iteration") or 0)
-        task_attempt = current_task_attempt()
         work.update({
             "_task_id": task_id, "_user_id": user_id, "_session_id": session_id,
             "_node": node_name, "_attempt": attempts[node_name],
@@ -154,14 +153,23 @@ def make_node(
         })
 
         async def run_stage(state: Dict[str, Any]) -> Dict[str, Any]:
-            # 只是进度观察；不得在节点提交前发送 checkpoint_saved 或完成事件。
-            state["_emit_event"]({
-                "type": "phase", "phase": "planning" if phase == "init" else phase,
-                "content": PHASE_LABELS[phase], "node": node_name,
-                "iteration": node_iteration, "attempt": state["_attempt"], "task_attempt": task_attempt,
-                "timestamp": datetime.now().isoformat(),
-                "progress": progress_counts(state),
-            })
+            item = DisplayItem.stage(state, task_id, node_name)
+            state["_stage_item"] = item
+            metadata = {
+                "phase": "planning" if phase == "init" else phase, "node": node_name,
+                "title": PHASE_LABELS[phase], "iteration": node_iteration,
+                "attempt": state["_attempt"], "progress": progress_counts(state),
+            }
+            if node_name in {"write", "edit", "revise"}:
+                metadata["sections"] = list(section_metadata(state).values())
+            item.emit(state, "item_started", **metadata)
+
+            async def retry(attempt, error):
+                nonlocal item
+                item = item.next_attempt(state, str(error), model_attempt=attempt)
+                state["_stage_item"] = item
+                item.emit(state, "item_started", **metadata)
+
             scope = HistoryScope(
                 store=history_store, task_id=task_id, session_id=session_id,
                 user_id=user_id, node=node_name,
@@ -169,43 +177,34 @@ def make_node(
                 fencing_token=history_fencing_token,
                 context_policy=state.get("context_policy"),
             ) if history_store is not None else None
-            with bind_agent_history(scope):
-                if phase not in {"analyzing", "reviewing"}:
-                    return await action(state)
-                item = DisplayItem.root(state, "phase", node_name)
-                item.emit(state, "item_started", title=PHASE_LABELS[phase])
-                async def retry(attempt, error):
-                    nonlocal item
-                    item = item.next_attempt(state, str(error), model_attempt=attempt)
-                    item.emit(state, "item_started", title=PHASE_LABELS[phase])
-
-                marker = stage_model_retry.set(retry)
-                try:
+            marker = stage_model_retry.set(retry if phase in {"analyzing", "reviewing"} else None)
+            try:
+                with bind_agent_history(scope):
                     result = await action(state)
-                except Exception as exc:
-                    item.emit(state, "item_failed", reason=str(exc))
-                    raise
-                finally:
-                    stage_model_retry.reset(marker)
-                item.emit(state, "item_completed")
-                return result
+                if not isinstance(result, dict):
+                    raise TypeError(f"{node_name} 节点未返回研究状态")
+                if phase in {"writing", "revising"} and not str(result.get("final_report") or "").strip():
+                    raise RuntimeError(f"{node_name} 节点未产生报告")
+            finally:
+                stage_model_retry.reset(marker)
+            return result
 
-        result = await execute_stage(run_stage, work, phase)
-        if not isinstance(result, dict):
-            raise TypeError(f"{node_name} 节点未返回研究状态")
-        if phase in {"writing", "revising"} and not str(
-            result.get("final_report") or ""
-        ).strip():
-            raise RuntimeError(f"{node_name} 节点未产生报告")
-        if any("payload" in intent["event"] for intent in completed_events):
-            await drain_progress(work)
+        try:
+            result = await execute_stage(run_stage, work, phase)
+        except (ResearchCancelledError, TaskLeaseLost):
+            raise
+        except Exception as exc:
+            if stage := work.get("_stage_item"):
+                stage.emit(work, "item_failed", reason=str(exc))
+            raise
+        await drain_progress(work)
         packed = pack_state(result)
-        packed[EVENTS_CHANNEL] = completed_events + [event_intent({
-            "type": "node_completed", "node": node_name,
-            "item_id": node_item_id(task_id, node_name, node_iteration, work["_attempt"], task_attempt),
-            "iteration": int(result.get("iteration", 0) or 0),
-            "attempt": work["_attempt"], "task_attempt": task_attempt, "progress": progress_counts(result),
-        })]
+        stage = work["_stage_item"]
+        packed[EVENTS_CHANNEL] = completed_events + [event_intent(stage.event(
+            "item_completed", node=node_name, title=PHASE_LABELS[phase],
+            phase="planning" if phase == "init" else phase,
+            iteration=node_iteration, attempt=work["_attempt"], progress=progress_counts(result),
+        ))]
         return packed
 
     return node
@@ -239,7 +238,7 @@ def route_after_write(state: GraphState) -> str:
     return "review" if enabled else "finish"
 
 
-def finish(state: GraphState) -> GraphState:
+def finish(state: GraphState, *, task_id: str = "") -> GraphState:
     """只提交执行终态，完成事件由服务层完成幂等交付后发送。"""
     work = deepcopy(state["research"])
     from .report_constraints import check_body_length
@@ -272,11 +271,12 @@ def finish(state: GraphState) -> GraphState:
     work["completion_reason"] = reason
     work.setdefault("citation_verification", citation_verification_status())
     packed = pack_state(work)
-    packed[EVENTS_CHANNEL] = [event_intent({
-        "type": "node_completed", "node": "finish", "status": "completed",
-        "iteration": int(work.get("iteration") or 0), "task_attempt": current_task_attempt(),
-        "completion_reason": reason,
-    })]
+    stage = DisplayItem.stage(work, task_id, "finish")
+    packed[EVENTS_CHANNEL] = [event_intent(stage.event(
+        "item_completed", node="finish", phase="completed", title="收尾",
+        iteration=int(work.get("iteration") or 0), attempt=1, progress=progress_counts(work),
+        completion_reason=reason,
+    ))]
     return packed
 
 
@@ -324,7 +324,7 @@ def build_graph(
     builder.add_node("review", wrap(agents["critic"].process, "reviewing", "review"))
     builder.add_node("re_research", wrap(agents["scout"].process, "re_researching", "re_research"))
     builder.add_node("revise", wrap(agents["writer"].process, "revising", "revise"))
-    builder.add_node("finish", finish)
+    builder.add_node("finish", partial(finish, task_id=task_id))
     builder.add_conditional_edges(START, route_entry, {"replan": "plan", "edit": "edit", "augment": "supplement"})
     builder.add_conditional_edges("edit", route_after_write, {"review": "review", "finish": "finish"})
     builder.add_edge("supplement", "analyze")

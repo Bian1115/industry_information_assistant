@@ -277,7 +277,7 @@ async def test_模型重试和业务重试各开新块(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", [True, False])
-async def test_章节失败只有一次终止通知(transport):
+async def test_每次章节尝试都有独立失败通知(transport):
     state, source = material()
     await extract_source(Model([encode([proposal()])]), state, source)
     events = []
@@ -292,7 +292,8 @@ async def test_章节失败只有一次终止通知(transport):
     agent.call_llm = response
     with pytest.raises(APIConnectionError if transport else ValueError):
         await agent._write_section(state, state["outline"][0])
-    assert [row["type"] for row in events if row.get("item_type") == "section"].count("item_failed") == 1
+    failures = [row for row in events if row.get("item_type") == "section" and row["type"] == "item_failed"]
+    assert len(failures) == len({row["item_id"] for row in failures}) == (1 if transport else 2)
     assert not any(row["type"] == "content_completed" for row in events)
     assert state["draft_sections"] == {}
 
@@ -427,7 +428,7 @@ async def test_图从队列取得回执且信封字段由生产者给出():
         (row.item_id, row.parent_item_id, "evidence", 1) for row in fact_starts]
     assert all(row.payload["task_attempt"] == 1 for row in done)
     assert all(row.payload["fact"]["source_id"] == "source_1" for row in done)
-    node = next(row for row in events if row.event_type == "phase")
+    node = next(row for row in events if row.event_type == "item_started" and row.item_type == "stage")
     batch = next(row for row in events if row.item_type == "webpage_batch" and row.event_type == "item_started")
     assert batch.parent_item_id == node.item_id
     assert all(row.parent_item_id == batch.item_id for row in fact_starts)
@@ -716,7 +717,7 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
             # 让两个并发进度写入者和章节事务争用同一任务行。
             extra = [asyncio.create_task(asyncio.to_thread(recorder.record, {
                 "type": "item_completed", "item_id": f"并发事件:{n}", "parent_item_id": None,
-                "item_type": "phase", "attempt": 1, "payload": {},
+                "item_type": "stage", "attempt": 1, "payload": {},
             }, progress=True)) for n in range(4)]
             stream = graph.astream(pack_state(initial), graph_config(task.id), stream_mode="custom", durability="sync")
             try:
@@ -737,14 +738,15 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
         assert len([row for row in events if (row.item_id or "").startswith("并发事件:")]) == 4
         if invalid:
             assert calls == 2 and not results
-            assert len([row for row in events if row.item_type == "section" and row.event_type == "item_failed"]) == 1
+            assert len([row for row in events if row.item_type == "section" and row.event_type == "item_failed"]) == 2
             assert events[-1].payload["error_code"] == "task_execution_failed"
         else:
             assert calls == 1 and len(results) == 1
             result = results[0]
-            legacy = next(row for row in events if row.event_type == "section_content")
-            assert result.payload["content"] == legacy.payload["content"]["content"] == "采纳正文"
-            assert result.payload["persistence"] == legacy.payload["persistence"]
+            saved = next(row for row in events if row.event_type == "item_completed" and row.item_type == "section")
+            assert result.payload["content"] == saved.payload["content"] == "采纳正文"
+            assert result.item_id == saved.item_id and result.seq < saved.seq
+            assert result.payload["persistence"] == saved.payload["persistence"]
             reference = result.payload["persistence"]
             assert reference["kind"] == "task_result"
             async with pool.connection() as conn:

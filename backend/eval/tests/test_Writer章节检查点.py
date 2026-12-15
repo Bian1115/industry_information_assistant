@@ -99,7 +99,7 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
                      if channel == "__return__" and isinstance(value, dict) and value.get("version") == 1]
         self.assertEqual({v["section_id"] for v in artifacts}, {"sec_1", "sec_2"})
         self.assertTrue(all(v["citation_verification"] == "not_evaluated" for v in artifacts))
-        self.assertTrue(all(sum(e["event"]["type"] == "section_content" for e in v["checkpoint_events"]) == 1
+        self.assertTrue(all(sum((e["event"]["type"], e["event"]["item_type"]) == ("item_completed", "section") for e in v["checkpoint_events"]) == 1
                             for v in artifacts))
 
         resumed = graph_for(saver, scenario.writer())
@@ -115,11 +115,8 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(result["section_claims"][key][0]["claim"] == claim()["claim"] for key in result["draft_sections"]))
         self.assertTrue(all("evidence_ids" in result["section_claims"][key][0] for key in result["draft_sections"]))
         self.assertEqual([ref["url"] for ref in result["references"]], [URL])
-        restored = [e["content"]["section_id"] for e in events
-                    if e["type"] == "section_content" and e["content"].get("restored")]
-        # 章节完成事件随 task 返回值持久化，恢复不能再生成新编号的 restored 事件。
-        self.assertEqual(restored, [])
-        self.assertFalse(any(e["type"] == "section_content" for e in events))
+        # 章节完成随任务产物持久化。恢复使用原有产物，不能从实时流再次宣布保存。
+        self.assertFalse(any(e["type"] == "item_completed" and e.get("item_type") == "section" for e in events))
 
     async def test_failed_synthesis_reuses_all_generated_sections_before_one_verification(self):
         saver = InMemorySaver()

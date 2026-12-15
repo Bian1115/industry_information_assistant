@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -74,41 +75,30 @@ def node_item_id(task_id, node, iteration, node_attempt, task_attempt):
     return make_item_id("node", str(task_id), node, iteration, node_attempt, task_attempt)
 
 
+def task_event(task_id, attempt, event_type, **payload):
+    return {
+        "type": event_type, "item_id": f"task:{task_id}", "parent_item_id": None,
+        "item_type": "task", "attempt": attempt,
+        "payload": {**payload, "task_attempt": attempt},
+    }
+
+
 def make_research_event(raw_event: Dict[str, Any], *, task_id: str, seq: int,
-                        intent_id: str) -> ResearchEventEnvelope:
-    """把图产生的业务观察转换为唯一的对外协议；不解析旧 SSE 格式。"""
-    raw = dict(raw_event)
-    event_type = raw.pop("type")
-    raw.pop("timestamp", None)
-    raw.pop("task_id", None)
-    if "payload" in raw:
-        item_id, parent, item_type = raw["item_id"], raw["parent_item_id"], raw["item_type"]
-        attempt, payload = raw["attempt"], raw["payload"]
-    else:
-        node = raw.get("node")
-        iteration = int(raw.get("iteration", 0) or 0)
-        attempt = max(1, int(raw.get("attempt", 1) or 1))
-        task_attempt = int(raw.get("task_attempt", 1) or 1)
-        # Task.id 是 UUID，同一任务的开始、续跑、终态和聊天项共用这个根编号。
-        root = f"task:{task_id}"
-        node_id = node_item_id(task_id, node, iteration, attempt, task_attempt) if node else root
-        item_id, parent, item_type = node_id, root if node else None, "node" if node else "task"
-        content = raw.get("content")
-        detail = content if isinstance(content, dict) else {}
-        if event_type in {"research_step", "phase_skipped", "outline", "outline_revision"} and node:
-            item_id, parent, item_type = make_item_id("phase", node_id), node_id, "phase"
-        elif event_type in {"section_content", "source_recovery"} and detail.get("section_id"):
-            item_id = make_item_id("section", node_id, detail["section_id"], attempt, task_attempt)
-            parent, item_type = node_id, "section"
-        elif event_type == "report_draft" and node:
-            item_id, parent, item_type = make_item_id("report", node_id), node_id, "report"
-        elif event_type == "research_progress" and detail.get("document_id"):
-            item_id = make_item_id("webpage", node_id, detail["document_id"], attempt, task_attempt)
-            parent, item_type = node_id, "webpage"
-        item_id = raw.pop("item_id", item_id)
-        parent = raw.pop("parent_item_id", parent)
-        item_type = raw.pop("item_type", item_type)
-        payload = raw
+                        intent_id: str, strict: bool | None = None) -> ResearchEventEnvelope:
+    """校验发送方声明的显示对象，运行时仅对缺失对象字段做任务级回退。"""
+    event_type = raw_event["type"]
+    attempt, payload = raw_event["attempt"], raw_event["payload"]
+    missing = [key for key in ("item_id", "item_type") if not raw_event.get(key)]
+    if "parent_item_id" not in raw_event:
+        missing.append("parent_item_id")
+    if missing:
+        message = f"事件 {event_type} 缺少对象字段 {missing}，task={task_id}"
+        strict = "PYTEST_CURRENT_TEST" in os.environ if strict is None else strict
+        if strict:
+            raise ResearchEventPersistenceError(message)
+        logger.error(message)
+        raw_event = task_event(task_id, attempt, event_type, **payload)
+    item_id, parent, item_type = (raw_event[key] for key in ("item_id", "parent_item_id", "item_type"))
     event = ResearchEventEnvelope(
         task_id=str(task_id), seq=seq, intent_id=str(intent_id), event_type=event_type,
         item_id=item_id, parent_item_id=parent, item_type=item_type, attempt=attempt,
@@ -200,8 +190,8 @@ def finish_task(lease, *, reason, error_code):
 
 def terminal_in_session(db, task, recorder, *, reason, error_code, cancelled=False):
     intent = str(uuid.uuid5(task.id, f'task_failed:{task.attempt}'))
-    recorder.record_in_session(db, {'type': 'task_failed', 'attempt': task.attempt,
-        'reason': reason, 'message': reason, 'error_code': error_code}, intent)
+    recorder.record_in_session(db, task_event(task.id, task.attempt, 'task_failed',
+        reason=reason, message=reason, error_code=error_code), intent)
     validate_task_lease(db, task, recorder.lease)
     task.status = 'cancelled' if cancelled else 'failed'
     task.error_code, task.error_message = error_code, reason

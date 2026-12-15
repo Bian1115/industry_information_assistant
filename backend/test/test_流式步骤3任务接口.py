@@ -28,6 +28,7 @@ from service import 任务事件订阅 as subscription
 from service import 任务执行器 as worker
 from service import 聊天任务执行 as chat
 from service.research_events import ResearchEventRecorder, finish_task, lock_task
+from service.research_events import task_event
 
 KEY = 'stream-step3-test-key-0123456789abcdef0123456789'
 
@@ -140,14 +141,15 @@ def claim():
 def emit(task, text):
     recorder = ResearchEventRecorder(task_id=task.id, session_id=task.session_id, user_id=task.user_id, lease=task.lease)
     return recorder.record({'type': 'content_delta', 'attempt': task.attempt, 'item_type': 'answer',
-                            'item_id': f'chat:{task.id}:answer', 'content': text})
+                            'item_id': f'chat:{task.id}:answer', 'parent_item_id': f'task:{task.id}',
+                            'payload': {'content': text}})
 
 
 def complete(factory, task):
     with factory() as db:
         row = lock_task(db, task.id)
         recorder = ResearchEventRecorder(task_id=task.id, session_id=task.session_id, user_id=task.user_id, lease=task.lease)
-        recorder.record_in_session(db, {'type': 'task_completed', 'attempt': task.attempt, 'answer': '完成'})
+        recorder.record_in_session(db, task_event(task.id, task.attempt, 'task_completed', answer='完成'))
         row.status, row.owner_id, row.lease_until = 'completed', None, None
         db.commit()
 

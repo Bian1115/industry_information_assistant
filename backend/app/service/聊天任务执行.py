@@ -11,7 +11,7 @@ from models.knowledge import KnowledgeBase
 from models.user import User
 from service import ChatService, DocumentService, ServiceConfig, WebSearchService
 from service.retrieval_service import hybrid_retrieve
-from service.research_events import ResearchEventRecorder, lock_task, validate_task_lease
+from service.research_events import ResearchEventRecorder, lock_task, task_event, validate_task_lease
 from service.任务执行上下文 import database_work
 from service.任务提交服务 import validated_input
 from service.research_control import ResearchCancelledError
@@ -101,7 +101,7 @@ def _documents(task, payload, service):
 def _item(task, kind, event_type, **payload):
     return {'type': event_type, 'attempt': task.attempt, 'item_type': kind,
             'item_id': f'chat:{task.id}:attempt:{task.attempt}:{kind}',
-            'parent_item_id': f'task:{task.id}', **payload}
+            'parent_item_id': f'task:{task.id}', 'payload': {**payload, 'task_attempt': task.attempt}}
 
 
 def commit_chat_result(task, execution, recorder, answer, thinking, documents):
@@ -132,8 +132,8 @@ def commit_chat_result(task, execution, recorder, answer, thinking, documents):
         for kind, content in [('answer', answer), ('thinking', thinking)]:
             recorder.record_in_session(db, _item(task, kind, 'content_completed', content=content),
                 str(uuid5(UUID(task.id), f'content_completed:{task.attempt}:{kind}')))
-        envelope = recorder.record_in_session(db, {'type': 'task_completed', 'attempt': task.attempt,
-            'answer': answer, 'thinking': thinking, 'references': documents, 'message_id': str(message.id)}, intent)
+        envelope = recorder.record_in_session(db, task_event(task.id, task.attempt, 'task_completed',
+            answer=answer, thinking=thinking, references=documents, message_id=str(message.id)), intent)
         validate_task_lease(db, row, task.lease)
         execution.check()
         row.status = 'completed'

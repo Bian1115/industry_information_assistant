@@ -43,8 +43,6 @@ class Model:
     def _output_limit(self):
         return 500
 
-    def add_message(self, *args):
-        pass
 
     async def call_llm(self, system, prompt, *, on_delta, on_retry, **kwargs):
         self.prompts.append(json.loads(prompt))

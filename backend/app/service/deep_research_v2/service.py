@@ -20,6 +20,7 @@ from service.research_control import (
     release_cancellation_token,
 )
 from service.research_events import (
+    task_event,
     DEFAULT_LEASE_SECONDS,
     ResearchEventEnvelope,
     ResearchEventPersistenceError,
@@ -176,7 +177,17 @@ class DeepResearchV2Service:
                 saved = delivery_snapshot.values["research"].get("critic_enabled", True)
                 if saved != critic_enabled:
                     raise ValueError("恢复运行须沿用已保存的Critic开关；更改开关请新建运行")
+            async def record_start(graph_input=None):
+                domains = (graph_input or {}).get("research", {}).get("allowed_domains")
+                if domains is None:
+                    domains = await self._resumed_domains(graph, config)
+                return await database_work(recorder.record, task_event(
+                    task_id, task.attempt, "item_started", query=query, session_id=session_id,
+                    graph_version=GRAPH_VERSION, allowed_domains=list(domains), resumed=resume,
+                ))
+
             if delivery_snapshot is not None and _snapshot_resume_state(delivery_snapshot)["delivery_ready"]:
+                yield await record_start()
                 # 图已完成：仅补做幂等交付，不进入 astream 或重新执行 Agent。
                 await drain_execution(execution)
                 execution.check()
@@ -193,18 +204,7 @@ class DeepResearchV2Service:
                     agent_compression=agent_compression,
                     user_id=user_id, task_id=task_id,
                 )
-                start_event = await database_work(recorder.record, {
-                    "type": "research_resumed" if resume else "research_start",
-                    "attempt": task.attempt,
-                    "query": query,
-                    "task_id": task_id,
-                    "session_id": session_id,
-                    "graph_version": GRAPH_VERSION,
-                    "allowed_domains": list(
-                        (graph_input or {}).get("research", {}).get("allowed_domains")
-                        or await self._resumed_domains(graph, config)
-                    ),
-                })
+                start_event = await record_start(graph_input)
                 yield start_event
 
                 with trace_context(

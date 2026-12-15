@@ -23,6 +23,7 @@ from langgraph.graph import StateGraph, START, END
 
 from models.task import Task, TaskEvent
 from models import User, ChatSession
+from service.deep_research_v2.研究流式输出 import DisplayItem
 from service.research_events import TaskLease, TaskLeaseLost, ResearchEventRecorder
 from service.deep_research_v2 import checkpointer as module
 from service.deep_research_v2.checkpointer import LeaseFencedPostgresSaver, build_pool, checkpoint_database_url
@@ -106,6 +107,11 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
                 "FROM tasks WHERE id=%s", (self.task_id,))).fetchone()
             return row
 
+    def saved_event(self, kind="stage", node="research", **payload):
+        stage = DisplayItem.stage({}, self.task_id, node)
+        item = stage if kind == "stage" else stage.child(kind, "第一章")
+        return item.event("item_completed", node=node, **payload)
+
     async def reject_events(self):
         async with self.pool.connection() as conn:
             await conn.execute("CREATE FUNCTION 拒绝事件() RETURNS trigger LANGUAGE plpgsql AS $$ "
@@ -118,7 +124,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DROP TRIGGER 拒绝事件 ON task_events")
 
     async def test_checkpoint_event_failure_rolls_back_snapshot_blobs_and_seq(self):
-        intent = event_intent({"type": "node_completed", "node": "research"})
+        intent = event_intent(self.saved_event())
         cp = self.checkpoint([intent])
         await self.reject_events()
         with self.assertRaisesRegex(Exception, "注入事件写入失败"):
@@ -133,7 +139,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.notifications), 1)
 
     async def test_retry_and_later_snapshot_reuse_original_id_and_seq(self):
-        intent = event_intent({"type": "node_completed", "node": "research"})
+        intent = event_intent(self.saved_event())
         cp = self.checkpoint([intent])
         config = await self.save(cp)
         await self.save(cp)
@@ -145,7 +151,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
     async def test_chapter_event_failure_rolls_back_task_result_and_seq(self):
         config = await self.save(self.checkpoint())
-        intent = event_intent({"type": "section_content", "content": {"section_id": "第一章", "content": "正文"}})
+        intent = event_intent(self.saved_event("section", section_id="第一章", content="正文"))
         artifact = {"version": 1, "input_hash": "固定输入", "content": "正文", "checkpoint_events": [intent]}
         await self.reject_events()
         with self.assertRaisesRegex(Exception, "注入事件写入失败"):
@@ -163,7 +169,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
     async def test_node_pending_writes_do_not_announce_checkpoint_completion(self):
         config = await self.save(self.checkpoint())
-        intent = event_intent({"type": "node_completed", "node": "research"})
+        intent = event_intent(self.saved_event())
         await self.saver.aput_writes(config, [("checkpoint_events", [intent])], "节点任务")
         self.assertEqual(await read_committed(self.pool, self.lease, 0), [])
         cp = self.checkpoint([intent])
@@ -172,9 +178,9 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
     async def test_changed_task_candidate_does_not_publish_events_for_unsaved_result(self):
         config = await self.save(self.checkpoint())
-        first = {"content": "原正文", "checkpoint_events": [event_intent({"type": "section_content", "content": "原正文"})]}
+        first = {"content": "原正文", "checkpoint_events": [event_intent(self.saved_event("section", content="原正文"))]}
         await self.saver.aput_writes(config, [("__return__", first)], "章节任务")
-        changed = {"content": "新正文", "checkpoint_events": [event_intent({"type": "section_content", "content": "新正文"})]}
+        changed = {"content": "新正文", "checkpoint_events": [event_intent(self.saved_event("section", content="新正文"))]}
         with self.assertRaisesRegex(Exception, "章节任务结果已存在"):
             await self.saver.aput_writes(config, [("__return__", changed)], "章节任务")
         self.assertEqual((await self.counts())["events"], 1)
@@ -182,7 +188,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
     async def test_changed_task_body_with_same_events_is_also_rejected(self):
         config = await self.save(self.checkpoint())
-        first = {"content": "原正文", "checkpoint_events": [event_intent({"type": "section_content", "content": "原正文"})]}
+        first = {"content": "原正文", "checkpoint_events": [event_intent(self.saved_event("section", content="原正文"))]}
         await self.saver.aput_writes(config, [("__return__", first)], "章节任务")
         with self.assertRaisesRegex(Exception, "章节任务结果已存在"):
             await self.saver.aput_writes(config, [("__return__", {**first, "content": "另一正文"})], "章节任务")
@@ -198,16 +204,16 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
                 raise TaskLeaseLost("注入提交前租约失效")
 
         with patch.object(module, "require_lease", expire), self.assertRaises(TaskLeaseLost):
-            await self.save(self.checkpoint([event_intent({"type": "node_completed"})]))
+            await self.save(self.checkpoint([event_intent(self.saved_event())]))
         self.assertEqual((await self.counts())["checkpoints"], 0)
         self.assertEqual((await self.counts())["events"], 0)
         self.assertEqual((await self.counts())["next_event_seq"], 0)
         self.assertEqual(self.notifications, [])
 
     async def test_reusing_event_id_with_changed_content_rejects_new_snapshot(self):
-        intent = event_intent({"type": "node_completed", "node": "research"})
+        intent = event_intent(self.saved_event())
         await self.save(self.checkpoint([intent]))
-        changed = {**intent, "event": {"type": "node_completed", "node": "write"}}
+        changed = {**intent, "event": self.saved_event(node="write")}
         with self.assertRaisesRegex(Exception, "意图.*冲突"):
             await self.save(self.checkpoint([changed]))
         self.assertEqual((await self.counts())["checkpoints"], 1)
@@ -222,7 +228,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
         async def stream():
             try:
-                await self.save(self.checkpoint([event_intent({"type": "node_completed"})]))
+                await self.save(self.checkpoint([event_intent(self.saved_event())]))
                 await asyncio.Event().wait()
                 yield {}
             finally:
@@ -240,7 +246,6 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
         async def scout(work):
             calls["research"] += 1
-            work["_emit_event"]({"type": "research_step", "content": {"step_type": "research", "status": "completed"}})
             return work
 
         async def analyze(work):
@@ -263,10 +268,10 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaisesRegex(RuntimeError, "后继节点"):
             await collect(pack_state({"node_attempts": {}}))
-        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "node_completed"]
+        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "item_completed" and e.item_type == "stage"]
         await collect(None)
         after = [e for e in await read_committed(self.pool, self.lease, 0)
-                 if e.event_type == "node_completed" and e.payload["node"] == "research"]
+                 if e.event_type == "item_completed" and e.item_type == "stage" and e.payload["node"] == "research"]
         self.assertEqual(calls, {"research": 1, "analyze": 2})
         self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after])
 
@@ -281,13 +286,13 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaisesRegex(RuntimeError, "sec_3"):
             await collect(pack_state(initial_state()))
-        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "section_content"]
+        before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "item_completed" and e.item_type == "section"]
         self.assertEqual(len(before), 2)
         await collect(None)
         all_events = []
         while batch := await read_committed(self.pool, self.lease, all_events[-1].seq if all_events else 0):
             all_events.extend(batch)
-        after = [e for e in all_events if e.event_type == "section_content"]
+        after = [e for e in all_events if e.event_type == "item_completed" and e.item_type == "section"]
         self.assertEqual(len(after), 3)
         self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after[:2]])
         self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 2, "synthesis": 1})

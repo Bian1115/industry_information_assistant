@@ -30,32 +30,18 @@ function fixture({ mode = 'research', loading = false, disease = '', reject = fa
   const calls = []
   const scopePrompts = []
   const context = {
-    id: 'session-existing',
-    chat: { list: [{ role: 'assistant', content: '上一轮已完成的报告', runId: 'previous-run' }] },
+    sessionId: 'session-existing', Error,
+    chat: { list: [{ role: 'assistant', content: '上一轮已完成的报告', runId: 'previous-run', loading }] },
     ChatRole: { User: 'user', Assistant: 'assistant' },
     ChatType: { Normal: 'normal', Deepsearch: 'deepsearch' },
-    loadingRef: { current: loading },
     deviceState: { executionMode: mode, selectedKbIds: [], searchModes: ['web'] },
-    scopeRef: { current: { disease } },
-    researchStopRequestedRef: { current: false },
-    activeResearchRunRef: { current: null },
-    currentSessionIdRef: { current: 'session-existing' },
+    mounted: { current: true },
+    loadingHistory: { current: false },
     crypto: { randomUUID }, createChatId: randomUUID,
-    scrollToBottom() {}, setCurrentChatItem() {}, setResearchRunId() {},
-    setResearchStatus() {}, setResearchError() {}, resetResearchDetails() {},
-    setResearchBundle() {},
-    setPendingResearchQuestion: value => scopePrompts.push(value),
-    setScopeEditorOpen: value => scopePrompts.push(value),
-    subscriptionsRef: { current: new Set() },
-    currentRunIdRef: { current: null },
-    researchProtocolRef: { current: null },
-    initialResearchProtocolState: {},
-    setConnectionNotice() {},
-    // 订阅边界：本测试只验证到达提交接口，订阅立即结束，不声称验证 SSE 或模型输出。
-    subscribeTask: options => {
-      setTimeout(() => options.onEnd('closed'))
-      return { close() {}, lastSeq: () => 0 }
-    },
+    scrollToBottom() {}, setSelected() {},
+    activeTask: items => items.find(item => item.researchStatus === 'running'),
+    isActiveTask: item => item.researchStatus === 'queued',
+    connect(target) { target.researchStatus = 'completed' },
     api: { session: {
       submitTask: async (sessionId, params) => {
         calls.push({ method: params.task_type, sessionId, payload: params })
@@ -117,5 +103,5 @@ test('第二轮请求失败后保留错误反馈并解除加载', async () => {
   const target = f.context.chat.list.at(-1)
   assert.equal(target.researchStatus, 'failed')
   assert.equal(target.loading, false)
-  assert.match(target.content, /请求中断/)
+  assert.match(target.error, /测试网络失败/)
 })

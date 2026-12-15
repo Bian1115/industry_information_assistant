@@ -96,12 +96,12 @@ class WriterLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(ORIGINAL, synthesis_prompt)
         self.assertNotIn("fact_001", synthesis_prompt)
         self.assertIn('"source_claim_ids"', synthesis_prompt)
-        for kind in ("section_content", "report_draft"):
-            event = next(event for event in emitted if event["type"] == kind)
-            self.assertTrue(event["content"]["claims"])
+        for kind in ("section", "report"):
+            event = next(event for event in emitted if event["type"] == "item_completed" and event.get("item_type") == kind)
+            self.assertTrue(event["payload"]["claims"])
         saved = json.loads(json.dumps(pack_state(state), ensure_ascii=False))
         self.assertEqual(saved["research"]["claims"], state["claims"])
-        complete = build_complete_event(state, task_id="run", checkpoint_id="checkpoint")
+        complete = build_complete_event(state, task_id="run", checkpoint_id="checkpoint", attempt=1)["payload"]
         self.assertEqual(complete["claims"], state["claims"])
         self.assertEqual(complete["citation_verification"]["status"], "not_executed")
 

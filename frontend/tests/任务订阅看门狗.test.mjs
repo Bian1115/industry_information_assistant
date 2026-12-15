@@ -19,7 +19,7 @@ class FakeEventSource {
   addEventListener(type, fn) { this.listeners[type] = fn }
   close() { this.closed = true; this.readyState = 2 }
   emit(seq, event_type = 'content_delta') {
-    this.onmessage({ data: JSON.stringify({ seq, event_type, payload: {} }) })
+    this.onmessage({ data: JSON.stringify({ task_id: 't', seq, event_type, payload: {} }) })
   }
   heartbeat() { this.listeners.heartbeat?.({ data: '' }) }
 }
@@ -32,7 +32,7 @@ const source = compile(await readFile(new URL('../src/pages/chat/任务订阅.ts
 const { subscribeTask } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
 test('45 秒没有任何消息时提示重连，并从最后序号重新订阅', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   sources.length = 0
   const states = []
   const events = []
@@ -64,7 +64,7 @@ test('45 秒没有任何消息时提示重连，并从最后序号重新订阅',
 })
 
 test('收到终态事件后看门狗停止', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   sources.length = 0
   const ends = []
   subscribeTask({ sessionId: 's', taskId: 't', onEvent: () => {}, onEnd: r => ends.push(r) })

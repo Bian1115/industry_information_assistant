@@ -13,7 +13,6 @@ DeepResearch V2.0 - 首席笔杆 Agent (LeadWriter)
 
 import json
 import re
-import uuid
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
@@ -34,7 +33,7 @@ from ..writer_claims import (
     normalize_claims, bind_claim,
 )
 from .base import BaseAgent
-from ..研究流式输出 import DisplayItem, IncompleteModelOutput, StreamingOutput, MODEL_REQUEST_ERRORS
+from ..研究流式输出 import DisplayItem, IncompleteModelOutput, StreamingOutput, MODEL_REQUEST_ERRORS, section_metadata
 from ..流式JSON提取 import ElementClosed, TextDelta
 from service.agent_context import isolated_agent_input
 from ..outline_evidence import BEGIN, END, evidence_prompt
@@ -324,28 +323,13 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             )
             if message not in state["errors"]:
                 state["errors"].append(message)
-            self.add_message(state, "warning", {
+            DisplayItem.root(state, "notice", "no_sources").emit(state, "item_completed", **{
                 "agent": self.name,
-                "content": message,
+                "message": message,
                 "error_code": "insufficient_evidence",
             })
             raise InsufficientEvidenceError(message)
 
-        # 发送 research_step 开始事件
-        # 注意: step_type 必须是 "writing" 以匹配 graph.py 发送的 phase 事件
-        self.add_message(state, "research_step", {
-            "step_id": f"step_writing_{uuid.uuid4().hex[:8]}",
-            "step_type": "writing",
-            "title": "内容生成",
-            "subtitle": "撰写研究报告",
-            "status": "running",
-            "stats": {"sections_count": len(state["outline"]), "word_count": 0}
-        })
-
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": "开始撰写深度研究报告..."
-        })
 
         # 逐章节撰写
         self._writing_budget(state)
@@ -357,18 +341,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         await self._synthesize_report(state)
 
         # 发送 research_step 完成事件
-        word_count = len(state.get("final_report", ""))
-        self.add_message(state, "research_step", {
-            "step_type": "writing",
-            "title": "内容生成",
-            "subtitle": "撰写研究报告",
-            "status": "completed",
-            "stats": {
-                "sections_count": len(state["outline"]),
-                "word_count": word_count,
-                "references_count": len(state.get("references", []))
-            }
-        })
 
         # 更新阶段
         state["phase"] = ResearchPhase.REVIEWING.value
@@ -421,7 +393,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             emit = work.get("_emit_event")
 
             def capture(event):
-                if requires_commit(event) or event.get("type") == "observation":
+                if requires_commit(event):
                     events.append(event_intent(event))
                 elif emit is not None:
                     emit(event)
@@ -470,11 +442,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             "max_chars": self.max_section_chars})
         self.logger.info(f"Writing section: {section.get('title')}")
 
-        self.add_message(state, "action", {
-            "agent": self.name,
-            "tool": "writing_section",
-            "section": section.get("title")
-        })
 
         # 仅为历史检查点的原句绑定保留事实 ID；不把事实摘要重新注入写作。
         related_facts = [f for f in fact_views(state, verified_only=True) if section_id in f.get("related_sections", [])]
@@ -555,9 +522,11 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 entry = stream.start((), title=stream.title, section_id=section_id, announce=False)
                 await entry.buffer.append(event.text)
 
+        metadata = section_metadata(state)[section_id]
         draft = StreamingOutput(
-            state, DisplayItem.root(state, "section", section_id), section.get("title") or section_id,
+            state, DisplayItem.root(state, "section", section_id), metadata["title"],
             observe, text_paths=(("content",),),
+            section_id=section_id, index=metadata["index"],
         )
         result = {}
         problem = "未返回有效正文"
@@ -580,6 +549,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             except IncompleteModelOutput as exc:
                 problem = str(exc)
             if attempt == 0:
+                draft.fail(problem)
                 await draft.retry(problem)
         else:
             message = f"章节写作失败：{section.get('title')} {problem}"
@@ -601,23 +571,9 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 state, self._draft_content(state)
             )
 
-            draft.item.emit(state, "content_completed", content=section_content,
-                            section_id=section_id, title=section.get("title"))
-            # 发送章节内容到"过程报告" - 包含完整内容用于流式显示
-            self.add_message(state, "section_content", {
-                "agent": self.name,
-                "section_id": section_id,
-                "section_title": section.get("title"),
-                "content": section_content,  # 完整章节内容
-                "word_count": len(section_content),
-                "claims": state["section_claims"][section_id],
-            })
-
-            # 发送观察消息（显示在左侧步骤流程）
-            self.add_message(state, "observation", {
-                "agent": self.name,
-                "content": f"章节「{section.get('title')}」撰写完成\n字数: {len(section_content)}"
-            })
+            draft.item.emit(state, "content_completed", content=section_content, **metadata)
+            draft.item.emit(state, "item_completed", content=section_content, **metadata,
+                            word_count=len(section_content), claims=state["section_claims"][section_id])
 
     def _read_claims(self, result: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not isinstance(result.get("claims"), list):
@@ -633,7 +589,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 or ""
             ).strip()
         return str(conclusion or "").strip()
-
 
 
     @staticmethod
@@ -672,10 +627,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         state["citation_repair"] = {"status": "not_executed", "reason": "新报告尚未执行引用失败处理"}
         if (state.get("citation_verification_config") or {}).get("report_claims"):
             state["citation_verification"]["reason"] = "本版报告尚未执行引用核验"
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": "正在整合各章节，生成完整研究报告..."
-        })
 
         budget = self._writing_budget(state)
         claim_index = build_synthesis_claim_index(state)
@@ -798,9 +749,9 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 )
                 if message not in state["errors"]:
                     state["errors"].append(message)
-                self.add_message(state, "warning", {
+                DisplayItem.root(state, "notice", "report_gate").emit(state, "item_completed", **{
                     "agent": self.name,
-                    "content": message,
+                    "message": message,
                     "error_code": "report_gate_failed",
                     "gate": report_gate,
                 })
@@ -819,8 +770,8 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                                     {"source_claim_index": claim_index})
         state["quality_gates"]["report"]["citation_verification"] = verification["status"]
         if verification["status"] in {"rejected", "incomplete", "error"}:
-            self.add_message(state, "warning", {
-                "agent": self.name, "content": "可选引用核验发现待复核项，详见核验审计结果",
+            DisplayItem.root(state, "notice", "citation_verification").emit(state, "item_completed", **{
+                "agent": self.name, "message": "可选引用核验发现待复核项，详见核验审计结果",
                 "citation_verification": verification,
             })
         self.logger.info(
@@ -839,8 +790,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 entry.item.emit(state, "content_completed", content=content)
             synthesis.item.emit(state, "item_completed", **final_parts)
 
-        # 发送报告完成事件 - 包含完整报告内容用于前端流式显示
-        self.add_message(state, "report_draft", {
+        DisplayItem.root(state, "report", "draft").emit(state, "item_completed", **{
             "agent": self.name,
             "content": state["final_report"],  # 完整报告内容
             "executive_summary": state.get("report_synthesis", {}).get("executive_summary", executive_summary),
@@ -1065,16 +1015,16 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         identity = sha256(render({"template": TEMPLATE_VERSION, "prompt": prompt,
                                  "model": self._model_identity(), "max_tokens": self.max_tokens}).encode()).hexdigest()
 
-        titles = {section["id"]: section.get("title") or section["id"] for section in work["outline"]}
+        sections = section_metadata(work)
 
         async def observe(stream, event):
             path = event.path[:2]
             if isinstance(event, ElementClosed) and event.path[-1] == "section_id":
                 section_id = event.value
-                if isinstance(section_id, str) and section_id in titles:
+                if isinstance(section_id, str) and section_id in sections:
                     stream.metadata[path] = section_id
                     item = stream.item.child("section", (section_id, path[1]))
-                    entry = stream.start(path, item, title=titles[section_id], section_id=section_id)
+                    entry = stream.start(path, item, **sections[section_id])
                     await entry.buffer.append("".join(stream.pending.pop(path, [])))
             elif isinstance(event, TextDelta):
                 if path in stream.items:
@@ -1110,7 +1060,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     section_id = row["section_id"]
                     if section_id not in items:
                         item = revision.item.child("section", (section_id, index))
-                        item.emit(work, "item_started", title=titles[section_id], section_id=section_id)
+                        item.emit(work, "item_started", **sections[section_id])
                         items[section_id] = asdict(item)
                 return {"version": TEMPLATE_VERSION, "input_hash": payload["identity"],
                         "result": result, "display_items": items, "revision_item": asdict(revision.item)}
@@ -1140,10 +1090,11 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             raise ValueError("修订期间原稿发生变化，拒绝覆盖新版本")
         proposal["phase"] = ResearchPhase.REVIEWING.value
         for section_id in sorted(changed):
-            DisplayItem(**artifact["display_items"][section_id]).emit(
-                proposal, "content_completed", content=proposal["draft_sections"][section_id],
-                section_id=section_id, title=titles[section_id],
-            )
+            item = DisplayItem(**artifact["display_items"][section_id])
+            content = proposal["draft_sections"][section_id]
+            item.emit(proposal, "content_completed", content=content, **sections[section_id])
+            item.emit(proposal, "item_completed", content=content, **sections[section_id],
+                      word_count=len(content), claims=proposal.get("section_claims", {}).get(section_id, []))
         DisplayItem(**artifact["revision_item"]).emit(proposal, "item_completed", sections=sorted(changed))
         proposal.pop("_emit_live_event", None)
         if original_emit is None:
@@ -1154,8 +1105,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         if original_emit is not None:
             for event in pending_events:
                 original_emit(event)
-        self.add_message(state, "revision_complete", {"agent": self.name, "changes_count": len(changed),
-                         "changed_sections": changed, "issue_responses": state["writer_feedback_responses"]})
         return state
 
     @staticmethod

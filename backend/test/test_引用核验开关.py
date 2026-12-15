@@ -195,7 +195,7 @@ class VerificationTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTest
             result = await verify_stage_citations(state, "report_claims")
         saved = json.loads(json.dumps(pack_state(state)))
         self.assertEqual(saved["research"]["citation_verification"], result)
-        event = build_complete_event(saved["research"], task_id="run", checkpoint_id="check")
+        event = build_complete_event(saved["research"], task_id="run", checkpoint_id="check", attempt=1)["payload"]
         self.assertEqual(event["citation_verification"], result)
         self.assertFalse(event["citation_verification_config"]["scout_facts"])
 
@@ -231,9 +231,7 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         scout = DeepScout.__new__(DeepScout)
         scout.name, scout.logger = "DeepScout", logging.getLogger("test.citation.scout")
         scout._bind_source_scope = lambda value: []
-        scout.add_message = Mock()
         scout._execute_search = AsyncMock(return_value=[])
-        scout._emit_search_results_event = Mock()
         with patch("service.nli_verifier.verify_claims", side_effect=supported_engine) as engine:
             await scout.process(state)
         self.assertEqual(engine.await_count, 0)
@@ -258,9 +256,7 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
             scout = DeepScout.__new__(DeepScout)
             scout.name, scout.logger = "DeepScout", logging.getLogger("test.citation.scout")
             scout._bind_source_scope = lambda value: []
-            scout.add_message = Mock()
             scout._research_section = AsyncMock()
-            scout._emit_search_results_event = Mock()
             with patch("service.nli_verifier.verify_claims", side_effect=supported_engine) as engine:
                 await scout.process(state)
             self.assertEqual(engine.await_count, 0)
@@ -281,8 +277,8 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         result = state["citation_verification"]
         self.assertEqual(result["status"], "passed")
         self.assertNotEqual(result["input_sha256"], "old")
-        event = next(e for e in emitted if e["type"] == "report_draft")
-        self.assertEqual(event["content"]["citation_verification"], result)
+        event = next(e for e in emitted if e["type"] == "item_completed" and e.get("item_type") == "report")
+        self.assertEqual(event["payload"]["citation_verification"], result)
 
     async def test_critic_keeps_actual_independent_verification(self):
         state = make_state()
@@ -291,7 +287,6 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         state["citation_verification"] = copy.deepcopy(audit)
         critic = CriticMaster.__new__(CriticMaster)
         critic.name, critic.logger = "CriticMaster", logging.getLogger("test.citation.critic")
-        critic.add_message = Mock()
         critic._review_content = AsyncMock(return_value={"issues": [], "overall_assessment": {"quality_score": 8, "verdict": "pass"}})
         with patch("service.deep_research_v2.agents.critic.deterministic_critic_issues", return_value=[]):
             await critic.process(state)

@@ -108,9 +108,10 @@ async def offline(output):
     from service.deep_research_v2.agents.writer import LeadWriter
     from service.deep_research_v2.checkpoint_events import committed_stream
     from service.deep_research_v2.graph import build_graph, graph_config, pack_state
+    from service.deep_research_v2.delivery import build_complete_event, checkpoint_id_of
     from service.deep_research_v2.outline_evidence import extract_source
     from service.deep_research_v2.state import create_initial_state
-    from service.research_events import ResearchEventRecorder
+    from service.research_events import ResearchEventRecorder, task_event
     from service.任务事件订阅 import event_stream, parse_start
     from service import 任务事件订阅 as subscription
     from service.web_document import index_document
@@ -150,9 +151,6 @@ async def offline(output):
         def _output_limit(self):
             return 500
 
-        def add_message(self, *args):
-            pass
-
         async def call_llm(self, system, prompt, **kwargs):
             return await stream({"facts": [{"content": body, "sentence_ids": ["s000001"],
                 "related_sections": [section["id"] for section in outline]}]}, kwargs["on_delta"])
@@ -182,10 +180,15 @@ async def offline(output):
     try:
         with patch("service.qwen_token_counter.get_qwen_token_counter",
                    lambda: SimpleNamespace(count_messages=lambda messages: 300)):
-            events = [row.to_wire() async for row in committed_stream(source_stream, recorder, graph_saver, after_seq=0)]
+            started = recorder.record(task_event(task_id, 1, "item_started", query=state["query"]))
+            events = [started.to_wire()]
+            events.extend([row.to_wire() async for row in committed_stream(source_stream, recorder, graph_saver,
+                                                                           after_seq=started.seq)])
         snapshot = await graph.aget_state(cfg)
         assert snapshot.values["research"]["final_report"]
-        events.append(recorder.record({"type": "task_completed"}).to_wire())
+        events.append(recorder.record(build_complete_event(
+            snapshot.values["research"], task_id=task_id, checkpoint_id=checkpoint_id_of(snapshot), attempt=1,
+        )).to_wire())
     finally:
         await architect.client.close()
         await writer.client.close()
@@ -347,6 +350,9 @@ async def real_run(args, output, checkpoint_url):
             assert [sample["事件"]["seq"] for sample in samples] == ids
             result = summarize(samples, sizes, reconnect, model=MODEL)
             save(output, "验收指标.json", result)
+            if args.页面 and args.保留页面秒数 > 0:
+                print(f"研究已完成，页面再保留 {args.保留页面秒数:g} 秒用于历史补发验收。", flush=True)
+                await asyncio.sleep(args.保留页面秒数)
     finally:
         server.should_exit = True
         await running
@@ -371,6 +377,7 @@ def parser():
     args.add_argument("--限定网站", action="append", default=[])
     args.add_argument("--超时", type=float, default=7200)
     args.add_argument("--端口", type=int, default=0)
+    args.add_argument("--保留页面秒数", type=float, default=0, help="研究完成后保留页面和临时库的时长")
     args.add_argument("--页面", type=Path, help="现有前端的构建目录，供本次研究中途刷新")
     args.add_argument("--临时库子进程", action="store_true", help=argparse.SUPPRESS)
     return args

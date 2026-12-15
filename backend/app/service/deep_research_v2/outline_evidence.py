@@ -518,10 +518,6 @@ async def extract_source(agent, state, source, *, page_item=None):
     try:
         for number in range(1, len(batches) + 1):
             primary = remaining.pop(0)
-            agent.add_message(state, "research_progress", {
-                "stage": "evidence_extraction", "document_id": source["document_id"],
-                "batch": number, "batch_count": len(batches),
-            })
             await call_extraction_batch(agent, state, source, primary, rows=rows, model=model, output=output,
                                         number=number, table_context=table_context, size=size, budget=budget, page_item=page_item)
         source["extraction_status"] = "completed"

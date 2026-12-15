@@ -24,12 +24,10 @@ _progress_sink = ContextVar("research_progress_sink", default=None)
 
 
 def requires_commit(event: dict) -> bool:
-    if event.get("type") == "content_completed" and event.get("item_type") == "section":
-        return True
-    content = event.get("content")
-    return event.get("type") in {"section_content", "report_draft", "node_completed"} or (
-        event.get("type") == "research_step" and isinstance(content, dict)
-        and content.get("status") == "completed"
+    kind, event_type = event.get("item_type"), event.get("type")
+    return (
+        event_type == "item_completed" and kind in {"stage", "section", "report"}
+        or event_type == "content_completed" and kind == "section"
     )
 
 

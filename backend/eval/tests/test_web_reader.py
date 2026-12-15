@@ -285,7 +285,7 @@ class WriterEvidenceGateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InsufficientEvidenceError):
             await writer._write_report(state)
         self.assertEqual(
-            emitted[0]["content"]["error_code"],
+            emitted[0]["payload"]["error_code"],
             "insufficient_evidence",
         )
 

@@ -29,6 +29,7 @@ from service.research_control import (
 from config.llm_config import get_config
 from service.deep_research_v2.state import GRAPH_VERSION
 from service.任务执行器 import claim_next_task
+from service.research_events import task_event
 from service.research_events import (
     ResearchEventPersistenceError,
     ResearchEventRecorder,
@@ -341,18 +342,20 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
             turn_id=None,
             persist=False,
         )
-        first = recorder.record({"type": "research_start", "query": "市场"})
-        second = recorder.record({"type": "phase", "phase": "researching"})
+        from service.deep_research_v2.研究流式输出 import DisplayItem
+        first = recorder.record(task_event("run-1", 1, "item_started", query="市场"))
+        stage = DisplayItem.stage({}, "run-1", "research")
+        second = recorder.record(stage.event("item_started", phase="researching"))
 
         self.assertEqual([first.seq, second.seq], [1, 2])
-        self.assertEqual(first.to_wire()["payload"], {"query": "市场"})
+        self.assertEqual(first.to_wire()["payload"], {"query": "市场", "task_attempt": 1})
         self.assertNotIn("query", first.to_wire())
         stored = types.SimpleNamespace(**{**first.model_dump(),
             "created_at": datetime.fromisoformat(first.created_at)})
         replayed = list(replay_events([stored]))
-        self.assertEqual(replayed[0]["event_type"], "research_start")
+        self.assertEqual(replayed[0]["event_type"], "item_started")
         self.assertEqual(replayed[0]["seq"], 1)
-        self.assertEqual(replayed[0]["payload"], {"query": "市场"})
+        self.assertEqual(replayed[0]["payload"], {"query": "市场", "task_attempt": 1})
 
     async def test_service_transcript_snapshot_without_real_llm(self):
         from service.deep_research_v2 import service as module
@@ -366,7 +369,8 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
         graph=types.SimpleNamespace(aget_state=AsyncMock(return_value=snapshot))
         with patch.object(module,'build_graph',return_value=graph), patch.object(module,'create_agents',return_value={}), patch.object(module,'make_commit_result',return_value=lambda s:'完成'), offline_graph(service,{}),bind_execution(execution):
             events=[e async for e in service.execute_leased(task,execution)]
-        self.assertEqual(events,['完成'])
+        self.assertTrue(events[0].payload['resumed'])
+        self.assertEqual(events[1:], ['完成'])
 
     async def test_persistence_failure_closes_stream_without_sending_event(self):
         from service.deep_research_v2 import service as module
@@ -413,7 +417,7 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
         )
         with ThreadPoolExecutor(max_workers=8) as pool:
             envelopes = list(pool.map(
-                lambda index: recorder.record({"type": "phase", "index": index}),
+                lambda index: recorder.record(task_event(self.task_id, 1, "item_started", index=index)),
                 range(20),
             ))
 
@@ -444,7 +448,7 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
             lease=lease_a,
         )
         with self.assertRaises(TaskLeaseLost):
-            stale.record({"type": "phase", "phase": "stale"})
+            stale.record(task_event(self.task_id, 1, "item_started"))
 
         current = ResearchEventRecorder(
             session_id=self.session_id,
@@ -453,7 +457,7 @@ class ResearchEventPostgreSQLTests(unittest.TestCase):
             user_id=self.user_id,
             lease=lease_b,
         )
-        self.assertEqual(current.record({"type": "phase"}).seq, 1)
+        self.assertEqual(current.record(task_event(self.task_id, 1, "item_started")).seq, 1)
         self.assertTrue(release_task_lease(lease_b))
 
 

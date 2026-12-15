@@ -39,9 +39,8 @@ from service.research_control import (
     get_current_cancellation_token,
 )
 from ..state import ResearchState, AgentLog
-from ..progress import progress_counts
 from service.agent_history import current_history_scope, record_agent_message, content_hash
-from service.任务执行上下文 import current_execution, current_task_attempt
+from service.任务执行上下文 import current_execution
 
 try:
     from service.eval.tracer import (
@@ -738,38 +737,6 @@ class BaseAgent(ABC):
             return result
         else:
             return obj
-
-    def add_message(self, state: ResearchState, event_type: str, content: Any) -> None:
-        """Agent 统一的进度事件出口。
-
-        进度事件发往 LangGraph custom 流，由服务层落账本再推送 SSE。
-        完成通知由节点/章节包装器暂存，随 checkpoint/task 结果同事务提交。
-        ``_emit_event`` 是节点包装器为本次运行注入的函数引用，不持久化到
-        图状态；调用它只表示"已发出这条进度观察"，既不等于数据库已保存，
-        也不代表所在节点的检查点已提交。
-
-        Args:
-            state: 研究状态
-            event_type: 事件类型
-            content: 消息内容
-        """
-        message = {
-            "type": event_type,
-            "agent": self.name,
-            "node": state.get("_node", ""),
-            "iteration": int(state.get("iteration", 0) or 0),
-            "attempt": int(state.get("_attempt", 1) or 1),
-            "task_attempt": current_task_attempt(),
-            "timestamp": datetime.now().isoformat(),
-            "content": content,
-            "progress": progress_counts(state),
-        }
-        emit_event = state.get("_emit_event")
-        if emit_event is None:
-            # 单元测试和工具级定向测试会在没有图运行上下文时调用 Agent。
-            self.logger.debug("[事件] 当前运行未注入事件出口: %s", event_type)
-            return
-        emit_event(message)
 
     def add_log(
         self,

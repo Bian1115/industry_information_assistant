@@ -288,8 +288,8 @@ class TerminalDeliveryPayload(unittest.TestCase):
                 "facts": [{"source_url": "https://who.int/a", "content": "内容"}],
             },
             task_id="run-1",
-            checkpoint_id="cp-1",
-        )
+            checkpoint_id="cp-1", attempt=1,
+        )["payload"]
         self.assertEqual(payload["completion_reason"], "revision_limit")
         self.assertEqual(payload["quality_verdict"], "major_issues")
         self.assertEqual(payload["citation_verification"]["status"], "not_executed")

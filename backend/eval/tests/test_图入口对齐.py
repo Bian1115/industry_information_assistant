@@ -22,11 +22,11 @@ async def test_graph_failure_propagates_and_resume_does_not_replan(monkeypatch):
     monkeypatch.setattr(module,'create_agents',lambda *a:agents)
     def factory(**kw):
         return lambda state: kw['recorder'].record(build_complete_event(state.values['research'],
-            task_id=task.id,checkpoint_id=checkpoint_id_of(state)))
+            task_id=task.id, checkpoint_id=checkpoint_id_of(state), attempt=task.attempt))
     monkeypatch.setattr(module,'make_commit_result',factory)
     with offline_graph(service,agents),bind_execution(execution):
         with pytest.raises(RuntimeError,match='注入写作失败'):
             [e async for e in service.execute_leased(task,execution)]
         events=[e async for e in service.execute_leased(task,execution)]
-    assert events[0].event_type=='research_resumed' and events[-1].event_type=='task_completed'
+    assert events[0].event_type == 'item_started' and events[0].item_type == 'task' and events[0].payload['resumed'] and events[-1].event_type=='task_completed'
     assert len(agents['architect'].calls)==1 and calls['n']==2

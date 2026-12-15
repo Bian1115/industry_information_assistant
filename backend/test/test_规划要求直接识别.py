@@ -27,6 +27,8 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         output = minimal_plan()
         agent = architect(output)
         state = state_v2('研究A，2020年以来，不超过3000字，中文，不用表格')
+        events = []
+        state["_emit_event"] = events.append
         await agent._initial_planning(state)
         self.assertEqual(agent.call_llm.await_count, 1)
         self.assertEqual(state['active_constraints'], {'max_body_chars': 3000})
@@ -36,8 +38,9 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['key_entities'], [])
         self.assertEqual(state['hypotheses'][0]['status'], 'unverified')
         self.assertEqual(state['hypotheses'][0]['evidence_inconclusive'], [])
-        event = next(c.args[2] for c in agent.add_message.call_args_list if c.args[1] == 'outline')
-        self.assertEqual(event['research_questions'], state['research_questions'])
+        event = next(event["payload"] for event in events
+                     if (event["type"], event["item_type"]) == ("content_completed", "plan"))
+        self.assertEqual(event["outline"], state["outline"])
         self.assertNotIn('requirement_responses', event)
         self.assertTrue(all('requirement_responses' not in x for x in state['outline']))
         self.assertNotIn('explicit_requirements', state['research_contract'])

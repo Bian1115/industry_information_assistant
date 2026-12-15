@@ -1,18 +1,4 @@
-/**
- * 任务事件订阅：原生 EventSource，同源自动携带登录 Cookie。
- *
- * - 后端先补发已入库事件再推送新事件；SSE 的 id 即任务内序号。
- * - 浏览器自动重连时带 Last-Event-ID，后端只补发之后的事件；这里再按序号去重。
- * - 发现跳号（理论上不应出现）时关闭并从最后序号重新订阅。
- * - 收到 task_completed / task_failed 后关闭订阅。
- * - 后端或代理返回 5xx 时，原生 EventSource 会永久停止重连；这里改为探测任务地址：
- *   401/403/404 视为不可用并结束，其余（5xx、网络错误）每 3 秒重试，最多约 5 分钟。
- * - 看门狗：45 秒（3 个心跳周期）什么都没收到，视为连接已失效，提示重连并从最后序号重新订阅。
- *   用于后端被强制断开而代理（如 Vite 开发代理）没有把断开传给浏览器、或连接半开的情况。
- * - 300 秒空闲关闭和“重新连接”按钮属于步骤 5，这里不做。
- */
 import { taskStreamUrl } from '@/api/session'
-import type { ResearchEvent } from './research-events'
 
 export interface TaskEnvelope {
   task_id: string
@@ -29,146 +15,149 @@ export interface TaskEnvelope {
 }
 
 export type ConnectionState = 'connected' | 'reconnecting'
-export type EndReason = 'terminal' | 'unavailable' | 'closed'
+export type EndReason = 'terminal' | 'unavailable' | 'login' | 'idle' | 'closed'
 
 export interface TaskSubscription {
   close: () => void
   lastSeq: () => number
 }
 
-const TERMINAL = new Set(['task_completed', 'task_failed'])
-const RETRY_MS = 3000
-const MAX_RETRIES = 100
-const WATCHDOG_MS = 45000
-
-/** 判断订阅为何被浏览器关闭：任务确实不可访问，还是暂时连不上后端。 */
-async function taskReachable(url: string): Promise<'gone' | 'retry'> {
-  try {
-    const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    return [401, 403, 404].includes(response.status) ? 'gone' : 'retry'
-  } catch {
-    return 'retry'
-  }
-}
+export const isTerminal = (event: Pick<TaskEnvelope, 'event_type'>) =>
+  event.event_type === 'task_completed' || event.event_type === 'task_failed'
 
 export function subscribeTask(options: {
   sessionId: string
   taskId: string
   afterSeq?: number
+  idleMs?: number
+  watchdogMs?: number
+  retryMs?: number
   onEvent: (event: TaskEnvelope) => void | Promise<void>
   onConnection?: (state: ConnectionState) => void
   onEnd?: (reason: EndReason) => void
 }): TaskSubscription {
-  let last = options.afterSeq || 0
+  const { idleMs = 300000, watchdogMs = 45000, retryMs = 3000 } = options
+  let deadline = Date.now() + idleMs
+  let last = options.afterSeq ?? 0
   let source: EventSource | null = null
-  let ended = false
-  let retries = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let watchdog: ReturnType<typeof setTimeout> | undefined
-  const statusUrl = taskStreamUrl(options.sessionId, options.taskId).replace(/\/stream$/, '')
-  // 事件处理可能是异步的；串成一条链，保证按序号顺序处理。
-  let queue: Promise<void> = Promise.resolve()
+  let ending: EndReason | undefined
+  let idle: ReturnType<typeof setTimeout>
+  let retry: ReturnType<typeof setTimeout>
+  let watchdog: ReturnType<typeof setTimeout>
+  let probe: AbortController | undefined
+  let queue = Promise.resolve()
+  const streamUrl = taskStreamUrl(options.sessionId, options.taskId)
+  const statusUrl = streamUrl.replace(/\/stream(?:\?.*)?$/, '')
 
-  const finish = (reason: EndReason) => {
-    if (ended) return
-    ended = true
-    clearTimeout(timer)
+  function disconnect() {
+    clearTimeout(retry)
     clearTimeout(watchdog)
+    probe?.abort()
+    probe = undefined
     source?.close()
     source = null
-    queue = queue.then(() => options.onEnd?.(reason))
   }
 
-  // 每收到消息重新计时；超时说明连接已失效但浏览器没有察觉。
-  const arm = (current: EventSource) => {
+  function finish(reason: EndReason) {
+    if (ending) return
+    ending = reason
+    clearTimeout(idle)
+    disconnect()
+    void queue.then(() => options.onEnd?.(reason))
+  }
+
+  function active(current?: EventSource) {
+    if (ending || (current && source !== current)) return false
+    if (Date.now() < deadline) return true
+    finish('idle')
+    return false
+  }
+
+  function armIdle() {
+    clearTimeout(idle)
+    idle = setTimeout(() => { if (active()) armIdle() }, Math.max(0, deadline - Date.now()))
+  }
+
+  function armWatchdog(current: EventSource) {
     clearTimeout(watchdog)
-    watchdog = setTimeout(() => {
-      if (ended || source !== current) return
-      console.warn(`[任务订阅] ${WATCHDOG_MS / 1000} 秒未收到任何消息，从 ${last} 重新订阅`)
-      options.onConnection?.('reconnecting')
-      open()
-    }, WATCHDOG_MS)
+    watchdog = setTimeout(() => { if (active(current)) reconnect() }, watchdogMs)
   }
 
-  const open = () => {
-    source?.close()
-    clearTimeout(timer)
+  function touch(current: EventSource) {
+    deadline = Date.now() + idleMs
+    armIdle()
+    armWatchdog(current)
+    options.onConnection?.('connected')
+  }
+
+  function reconnect() {
+    options.onConnection?.('reconnecting')
+    open()
+  }
+
+  async function checkStatus(current: EventSource) {
+    const controller = new AbortController()
+    probe = controller
+    try {
+      const response = await fetch(statusUrl, {
+        credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: controller.signal,
+      })
+      if (!active(current)) return
+      if (response.status === 401) return finish('login')
+      if (response.status === 403 || response.status === 404) return finish('unavailable')
+      if (response.ok) {
+        const task = await response.json()
+        if (!active(current)) return
+        if (['completed', 'failed', 'cancelled'].includes(task.status)
+          && Number.isInteger(task.last_seq) && task.last_seq <= last) return finish('terminal')
+      }
+    } catch {
+      // 网络或服务暂时不可用，沿用该订阅原有的空闲截止时间。
+    }
+    if (active(current)) retry = setTimeout(() => { if (active(current)) open() }, retryMs)
+  }
+
+  function open() {
+    if (!active()) return
+    disconnect()
     const current = new EventSource(taskStreamUrl(options.sessionId, options.taskId, last), { withCredentials: true })
     source = current
-    arm(current)
+    armWatchdog(current)
     current.onopen = () => {
-      retries = 0
-      arm(current)
-      options.onConnection?.('connected')
+      if (active(current)) options.onConnection?.('connected')
     }
     current.addEventListener('heartbeat', () => {
-      if (ended || source !== current) return
-      arm(current)
-      options.onConnection?.('connected')
+      if (active(current)) touch(current)
     })
     current.onmessage = (message: MessageEvent<string>) => {
-      if (ended || source !== current) return
-      arm(current)
+      if (!active(current)) return
       let event: TaskEnvelope
       try {
         event = JSON.parse(message.data)
       } catch {
-        console.warn('[任务订阅] 无法解析事件', message.data)
+        console.warn('[任务订阅] 无法解析任务事件')
         return
       }
+      if (event?.task_id !== options.taskId || !Number.isInteger(event.seq) || !event.event_type) return
+      touch(current)
       if (event.seq <= last) return
-      if (event.seq > last + 1) {
-        console.warn(`[任务订阅] 序号跳号 ${last} → ${event.seq}，从 ${last} 重新订阅`)
-        open()
-        return
-      }
+      if (event.seq !== last + 1) return reconnect()
       last = event.seq
-      queue = queue.then(() => options.onEvent(event)).catch(error => console.error('[任务订阅] 事件处理失败', error))
-      if (TERMINAL.has(event.event_type)) finish('terminal')
+      queue = queue.then(async () => {
+        if (ending !== 'closed') await options.onEvent(event)
+      }).catch(error => console.error('[任务订阅] 事件处理失败', error))
+      if (isTerminal(event)) finish('terminal')
     }
     current.onerror = () => {
-      if (ended || source !== current) return
+      if (!active(current)) return
       options.onConnection?.('reconnecting')
-      if (current.readyState !== EventSource.CLOSED) return
-      // CLOSED：收到非 200 或非事件流，浏览器不会再自动重连，由这里判断是否重试。
+      if (probe) return
       current.close()
-      void taskReachable(statusUrl).then(result => {
-        if (ended || source !== current) return
-        if (result === 'gone' || ++retries > MAX_RETRIES) finish('unavailable')
-        else timer = setTimeout(() => { if (!ended && source === current) open() }, RETRY_MS)
-      })
+      void checkStatus(current)
     }
   }
 
+  armIdle()
   open()
-  return {
-    close: () => finish('closed'),
-    lastSeq: () => last,
-  }
-}
-
-/**
- * 把任务事件转成现有研究页面处理函数使用的结构。
- * 仅为步骤 3 保证页面可用；步骤 5 按对象重做显示时删除。
- */
-export function toResearchEvent(event: TaskEnvelope, sessionId: string): ResearchEvent {
-  const data = { ...event.payload }
-  let type = event.event_type
-  if (type === 'task_completed') type = 'research_complete'
-  if (type === 'task_failed') {
-    type = data.error_code === 'cancelled' ? 'research_cancelled' : 'error'
-    data.content = data.reason || data.message || '研究执行失败'
-    data.message = data.content
-  }
-  return {
-    version: 1,
-    event_id: event.intent_id,
-    type,
-    session_id: sessionId,
-    run_id: event.task_id,
-    turn_id: null,
-    seq: event.seq,
-    timestamp: event.created_at,
-    data,
-  }
+  return { close: () => finish('closed'), lastSeq: () => last }
 }

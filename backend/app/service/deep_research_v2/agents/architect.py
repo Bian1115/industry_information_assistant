@@ -13,9 +13,7 @@ DeepResearch V2.0 - 总架构师 Agent (ChiefArchitect)
 
 import json
 from copy import deepcopy
-import uuid
 from typing import Dict, Any, List
-from datetime import datetime
 
 from ..研究流式输出 import DisplayItem, StreamingOutput
 from ..流式JSON提取 import ElementClosed, TextDelta
@@ -246,22 +244,6 @@ class ChiefArchitect(BaseAgent):
             raise ValueError('Architect旧追问契约更新已停用，请先在会话层构建并提交本轮任务')
         self.logger.info(f"Starting initial planning for: {state['query'][:50]}...")
 
-        # 发送 research_step 开始事件
-        self.add_message(state, "research_step", {
-            "step_id": f"step_planning_{uuid.uuid4().hex[:8]}",
-            "step_type": "planning",
-            "title": "研究计划",
-            "subtitle": "分析问题，制定大纲",
-            "status": "running",
-            "stats": {}
-        })
-
-        # 发送状态消息
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": "正在分析研究问题，构建知识图谱和研究大纲..."
-        })
-
         # 模型直接读取原话、课题与上下文；程序只校验基础输出结构。
         template = self.PLANNING_PROMPT
         base_prompt = template.format(
@@ -415,26 +397,8 @@ class ChiefArchitect(BaseAgent):
         self.logger.info(f"Processed outline: {len(processed_outline)} sections")
 
         plan.item.emit(state, "content_completed", outline=processed_outline)
-        # 发送大纲事件
-        self.add_message(state, "outline", {
-            "outline": processed_outline,
-            "research_questions": state["research_questions"],
-        })
-
         # 更新阶段
         state["phase"] = ResearchPhase.PLANNING.value
-
-        # 发送 research_step 完成事件
-        self.add_message(state, "research_step", {
-            "step_type": "planning",
-            "title": "研究计划",
-            "subtitle": "分析问题，制定大纲",
-            "status": "completed",
-            "stats": {
-                "sections_count": len(processed_outline),
-                "questions_count": len(state["research_questions"])
-            }
-        })
 
         self.logger.info(f"Planning completed. Generated {len(outline)} sections.")
 
@@ -507,10 +471,10 @@ class ChiefArchitect(BaseAgent):
                 return state
 
             state["outline"] = revised_outline
-            self.add_message(state, "outline_revision", {
-                "reason": result.get("revision_reason"),
-                "new_outline": revised_outline
-            })
+            plan = DisplayItem.root(state, "plan", "revision")
+            plan.emit(state, "item_started", title="修订研究计划", revision=True)
+            plan.emit(state, "content_completed", outline=revised_outline, revision=True,
+                      reason=result.get("revision_reason"))
             self.logger.info(f"Outline revised: {result.get('revision_reason')}")
 
         return state

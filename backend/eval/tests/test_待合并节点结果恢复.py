@@ -127,7 +127,7 @@ class SavedResultGraphIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state.next, ())
                 delivered.append(state)
                 return kwargs['recorder'].record(build_complete_event(
-                    state.values['research'], task_id=RUN, checkpoint_id=checkpoint_id_of(state)))
+                    state.values['research'], task_id=RUN, checkpoint_id=checkpoint_id_of(state), attempt=1))
             return commit
 
         async def collect(service, *, resume):
@@ -163,8 +163,9 @@ class SavedResultGraphIntegration(unittest.IsolatedAsyncioTestCase):
             # 新服务、新Agent实例复用序列化检查点；不能依赖旧Agent中的计算缓存。
             resumed = await collect(DeepResearchV2Service(checkpointer=saver), resume=True)
             events = resumed
-            self.assertEqual(events[0]['event_type'], 'research_resumed')
-            self.assertEqual([e['payload']['phase'] for e in events if e['event_type'] == 'phase'], resumed_phases)
+            self.assertEqual((events[0]['event_type'], events[0]['item_type']), ('item_started', 'task'))
+            self.assertTrue(events[0]['payload']['resumed'])
+            self.assertEqual([e['payload']['phase'] for e in events if e['event_type'] == 'item_started' and e['item_type'] == 'stage'], resumed_phases)
             self.assertEqual(events[-1]['event_type'], 'task_completed')
             self.assertEqual(events[-1]['payload']['completion_reason'], 'passed')
             self.assertEqual(len(delivered), 1)

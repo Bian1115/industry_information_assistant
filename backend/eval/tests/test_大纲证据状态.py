@@ -114,7 +114,6 @@ def test_extraction_full_page_and_token_batches(monkeypatch):
         name='DeepScout'
         def __init__(self):self.seen=[]
         def _output_limit(self):return 16000
-        def add_message(self,*a):pass
         async def call_llm(self,system,prompt,**kwargs):
             assert kwargs['model_override']=='qwen3.7-plus'
             rows=json.loads(prompt)['sentences'];self.seen.extend(r['id'] for r in rows)
@@ -150,7 +149,6 @@ async def test_submitted_extraction_batch_is_reused_after_node_failure():
         name = 'DeepScout'
         calls=0
         def _output_limit(self): return 100
-        def add_message(self, *args): pass
         async def call_llm(self,*args,**kwargs):
             self.calls += 1
             return json.dumps({'facts':[proposal()]})

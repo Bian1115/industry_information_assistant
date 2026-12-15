@@ -146,6 +146,7 @@ def protected_snapshot(ids, old_token, output):
 async def stale_probes(task, execution, pool, output, *, guard):
     """在被接管的 A 进程内，分别验证本地停止门禁与未停止上下文的数据库令牌门禁。"""
     from service.任务执行上下文 import bind_execution
+    from service.research_events import task_event
     from service.research_events import ResearchEventRecorder, renew_task_lease
     from service.deep_research_v2.checkpointer import LeaseFencedPostgresSaver
     from service.deep_research_v2.budget_ledger import PostgresRuntimeBudget
@@ -164,7 +165,7 @@ async def stale_probes(task, execution, pool, output, *, guard):
     async def history_write():return await history.append(scope,'LeadWriter','llm_output',{'content':'旧执行器'},str(uuid4()))
     async def budget():return await PostgresRuntimeBudget(pool,task.lease).complete('旧尝试','旧请求',{'total_tokens':1})
     checks={
-        '事件':lambda:recorder.record({'type':'thought','content':'旧执行器'}),
+        '事件':lambda:recorder.record(task_event(recorder.task_id, 1, 'item_started', message='旧执行器')),
         '检查点':checkpoint,
         '回答':lambda:commit_chat_result(task,execution,recorder,'旧执行器','',[]),
         '续租':lambda:renew_task_lease(task.lease),

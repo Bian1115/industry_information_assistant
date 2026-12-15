@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import ts from 'typescript'
 
-const compiled = ts.transpileModule(await readFile(new URL('../src/pages/chat/research-events.ts', import.meta.url), 'utf8'), {
+const compiled = ts.transpileModule(await readFile(new URL('../src/pages/chat/component/研究过程/审核结果.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 }).outputText
 const { formatResearchReview } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)

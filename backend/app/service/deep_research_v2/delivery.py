@@ -80,6 +80,7 @@ def build_complete_event(
     *,
     task_id: str,
     checkpoint_id: str,
+    attempt: int,
 ) -> Dict[str, Any]:
     """组装完成事件载荷。
 
@@ -87,9 +88,8 @@ def build_complete_event(
     报告审核结论（quality_verdict）、以及引用核验是否执行过
     （citation_verification 默认 not_executed，开启后返回真实审计）。任何一项都不能替代另一项。
     """
-    return {
-        "type": "task_completed",
-        "task_id": task_id,
+    from service.research_events import task_event
+    return task_event(task_id, attempt, "task_completed", **{
         "checkpoint_id": checkpoint_id,
         "graph_version": research.get("graph_version") or GRAPH_VERSION,
         "final_report": str(research.get("final_report") or ""),
@@ -122,7 +122,7 @@ def build_complete_event(
         "execution_plan": research.get("execution_plan", "replan"),
         "session_task": research.get("session_task", {}),
         "session_task_metrics": research.get("session_task_metrics", {}),
-    }
+    })
 
 
 def make_commit_result(
@@ -154,9 +154,6 @@ def make_commit_result(
         if research.get("status") != "completed" or not report:
             raise ResearchDeliveryError("图未产生完整交付结果，拒绝交付")
 
-        payload = build_complete_event(
-            research, task_id=task_id, checkpoint_id=checkpoint_id
-        )
         from service.research_events import lock_task, validate_task_lease
         from core.ownership import require_owned_task
         from core.time_utils import utc_now
@@ -183,7 +180,8 @@ def make_commit_result(
             check_execution(task_id, lease.fencing_token, terminal=False)
             if task.cancel_requested_at is not None:
                 raise ResearchCancelledError('已取消')
-            payload['attempt'] = task.attempt
+            event = build_complete_event(research, task_id=task_id, checkpoint_id=checkpoint_id, attempt=task.attempt)
+            payload = event["payload"]
             from service.session_task_service import outline_sections
             message = get_conversation_service().stage_assistant_message(
                 db, session_id=str(task.session_id), user_id=str(task.user_id), turn_id=str(task.turn_id),
@@ -195,7 +193,7 @@ def make_commit_result(
             )
             if str(message.task_id) != str(task.id) or message.content.strip() != report:
                 raise ResearchDeliveryError("同轮回答已存在且与任务报告不同")
-            envelope = recorder.record_in_session(db, payload, intent_id=intent_id)
+            envelope = recorder.record_in_session(db, event, intent_id=intent_id)
             validate_task_lease(db, task, lease)
             task.status = "completed"
             task.owner_id = task.lease_until = None

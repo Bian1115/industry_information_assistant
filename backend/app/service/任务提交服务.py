@@ -264,6 +264,8 @@ async def read_state(user_id, session_id, task_id, checkpointer):
             with _factory()() as db:
                 _owned(db, user_id, session_id, task_id)
                 row = db.query(TaskEvent).filter(TaskEvent.task_id == UUID(str(task_id)),
+                    TaskEvent.item_type == 'stage',
+                    TaskEvent.event_type.in_(('item_started', 'item_completed')),
                     TaskEvent.payload.has_key('progress')).order_by(TaskEvent.seq.desc()).first()
                 return row.payload if row else None
         payload = await database_work(latest)

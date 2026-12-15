@@ -10,6 +10,7 @@ from sqlalchemy import select
 from service import 任务执行器 as worker
 from service.任务执行上下文 import bind_execution
 from service.research_events import TaskLeaseLost, release_task_lease, finish_task
+from service.research_events import task_event
 from service.config import ServiceConfig
 from 阶段4测试数据 import claimed
 from test_空库基线迁移 import migrated_database
@@ -263,7 +264,7 @@ def test_all_stale_storage_paths_reject_current_task_token(submission,tmp_path,m
             second=worker.claim_next_task('research','新进程-2')
             assert second.lease.fencing_token==first.lease.fencing_token+1
             with bind_execution(execution):
-                with pytest.raises(TaskLeaseLost):recorder.record({'type':'thought','content':'旧执行器'})
+                with pytest.raises(TaskLeaseLost):recorder.record(task_event(recorder.task_id, 1, 'item_started', message='旧执行器'))
                 assert not worker.renew_task_lease(first.lease)
                 cp=empty_checkpoint();cp['channel_values']={'research':{}};cp['channel_versions']={'research':'1'}
                 with pytest.raises(TaskLeaseLost):

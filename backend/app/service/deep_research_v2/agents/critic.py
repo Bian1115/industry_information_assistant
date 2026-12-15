@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from service.agent_context import isolated_agent_input
+from ..研究流式输出 import DisplayItem
 from .base import BaseAgent
 from ..state import ResearchState, ResearchPhase, citation_verification_status
 from ..quality_pipeline import deterministic_critic_issues
@@ -32,9 +33,6 @@ class CriticMaster(BaseAgent):
     async def process(self, state: ResearchState) -> ResearchState:
         if state["phase"] != ResearchPhase.REVIEWING.value:
             return state
-        self.add_message(state, "thought", {
-            "agent": self.name, "content": "开始按可读性、全面性、深度审核完整报告...",
-        })
         result = await self._review_content(state)
         validate_critic_issues(result)
         # 来源范围等确定性约束仍形成 critical 问题，但不得改变三维均分。
@@ -62,7 +60,7 @@ class CriticMaster(BaseAgent):
         state.setdefault("citation_verification", citation_verification_status())
         state["pending_research_tasks"] = []
 
-        self.add_message(state, "review", {
+        DisplayItem.root(state, "review", "report").emit(state, "item_completed", **{
             "agent": self.name, "verdict": state["quality_verdict"],
             "quality_score": state["quality_score"],
             "quality_score_status": state["quality_score_status"],
@@ -80,8 +78,8 @@ class CriticMaster(BaseAgent):
             state["phase"] = ResearchPhase.COMPLETED.value
         elif state["iteration"] >= state["max_iterations"]:
             state["phase"] = ResearchPhase.COMPLETED.value
-            self.add_message(state, "warning", {
-                "agent": self.name, "content": "已达最大迭代次数，审核未通过，部分问题可能未解决",
+            DisplayItem.root(state, "notice", "revision_limit").emit(state, "item_completed", **{
+                "agent": self.name, "message": "已达最大迭代次数，审核未通过，部分问题可能未解决",
             })
         else:
             state["revision_original_sections"] = {}

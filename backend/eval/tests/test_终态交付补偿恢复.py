@@ -27,5 +27,7 @@ async def test_terminal_delivery_without_agent_calls(monkeypatch, fail):
             with pytest.raises(ResearchDeliveryError):
                 [e async for e in service.execute_leased(task,execution)]
         else:
-            assert [e async for e in service.execute_leased(task,execution)]==['完成事件']
+            events = [e async for e in service.execute_leased(task, execution)]
+            assert events[0].item_type == 'task' and events[0].payload['resumed']
+            assert events[1:] == ['完成事件']
     commit.assert_called_once_with(state); graph.astream.assert_not_called()

@@ -1,0 +1,3011 @@
+{
+  "替身完整研究": [
+    {
+      "task_id": "替身完整研究",
+      "seq": 1,
+      "intent_id": "8afba5b6-814a-48fd-b8b7-e21a7809c37e",
+      "event_type": "item_started",
+      "item_id": "task:替身完整研究",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "query": "比较公司营业收入",
+        "resumed": false,
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.024009+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 2,
+      "intent_id": "a62ca291-b5ce-4306-a55b-612bb04a4ba6",
+      "event_type": "item_started",
+      "item_id": "stage:aeceee371d938df5bf4ad3cf6db1054d67eee53550bda404a97db8eecc3b69e8",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "planning",
+        "node": "plan",
+        "title": "开始规划研究",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 0,
+          "facts": 0,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:bf888cf813c0047dc5fd4bdba29e17870176e71975f391880a5189df789cd548"
+      },
+      "created_at": "2026-12-15T10:27:04.026807+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 3,
+      "intent_id": "0e13eb0b-b77f-4a04-8c6b-828f11c73090",
+      "event_type": "item_started",
+      "item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "parent_item_id": "stage:aeceee371d938df5bf4ad3cf6db1054d67eee53550bda404a97db8eecc3b69e8",
+      "item_type": "plan",
+      "attempt": 1,
+      "payload": {
+        "title": "研究计划",
+        "task_attempt": 1,
+        "logical_id": "plan:78d475d3fff6ebcf590f0600e49ee4c98a20251c2edbaecee178f7dc19e52f60"
+      },
+      "created_at": "2026-12-15T10:27:04.026832+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 4,
+      "intent_id": "5db9bf1c-a6e3-4e36-9c11-0988381f981f",
+      "event_type": "item_started",
+      "item_id": "plan_section:eee2348f2fe45c5fb49d0a2f8db970a9086b038d91e59af7c42c81d37b29ecfd",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 1",
+        "index": 1,
+        "task_attempt": 1,
+        "logical_id": "plan_section:ee69d60c4becb0ab8fd7dbfc9f5397d47f3ab45280666a07e4d5d91ade88e2f9"
+      },
+      "created_at": "2026-12-15T10:27:04.026846+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 5,
+      "intent_id": "de8c1e1f-2e0d-4b20-9d1b-2785c1b10210",
+      "event_type": "content_delta",
+      "item_id": "plan_section:eee2348f2fe45c5fb49d0a2f8db970a9086b038d91e59af7c42c81d37b29ecfd",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "text": "研究项目 1",
+        "task_attempt": 1,
+        "logical_id": "plan_section:ee69d60c4becb0ab8fd7dbfc9f5397d47f3ab45280666a07e4d5d91ade88e2f9"
+      },
+      "created_at": "2026-12-15T10:27:04.027218+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 6,
+      "intent_id": "17ee2be9-42de-4d51-a0bd-02a585eb740f",
+      "event_type": "content_completed",
+      "item_id": "plan_section:eee2348f2fe45c5fb49d0a2f8db970a9086b038d91e59af7c42c81d37b29ecfd",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "content": "研究项目 1",
+        "title": "章节 1",
+        "section": {
+          "id": "sec_1",
+          "title": "章节 1",
+          "description": "研究项目 1",
+          "search_queries": [
+            "检索 1"
+          ]
+        },
+        "task_attempt": 1,
+        "logical_id": "plan_section:ee69d60c4becb0ab8fd7dbfc9f5397d47f3ab45280666a07e4d5d91ade88e2f9"
+      },
+      "created_at": "2026-12-15T10:27:04.027230+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 7,
+      "intent_id": "91f666d6-18cf-4cca-9bed-1e594488a8f2",
+      "event_type": "item_started",
+      "item_id": "plan_section:180664763027093687981aa2511f472f2faf0840fbea186b8c7612e6bbcaf39c",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 2",
+        "index": 2,
+        "task_attempt": 1,
+        "logical_id": "plan_section:f970b4c3e58c8ce90aac9bb7ebeaa1c4044ecd271ef91fd14e5d30f78934178c"
+      },
+      "created_at": "2026-12-15T10:27:04.027240+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 8,
+      "intent_id": "b608eb38-ab11-4a1c-a6e1-1d871ed55055",
+      "event_type": "content_delta",
+      "item_id": "plan_section:180664763027093687981aa2511f472f2faf0840fbea186b8c7612e6bbcaf39c",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "text": "研究项目 2",
+        "task_attempt": 1,
+        "logical_id": "plan_section:f970b4c3e58c8ce90aac9bb7ebeaa1c4044ecd271ef91fd14e5d30f78934178c"
+      },
+      "created_at": "2026-12-15T10:27:04.027392+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 9,
+      "intent_id": "fb257040-b48d-4da4-9d5b-ee0242cd9175",
+      "event_type": "content_completed",
+      "item_id": "plan_section:180664763027093687981aa2511f472f2faf0840fbea186b8c7612e6bbcaf39c",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "content": "研究项目 2",
+        "title": "章节 2",
+        "section": {
+          "id": "sec_2",
+          "title": "章节 2",
+          "description": "研究项目 2",
+          "search_queries": [
+            "检索 2"
+          ]
+        },
+        "task_attempt": 1,
+        "logical_id": "plan_section:f970b4c3e58c8ce90aac9bb7ebeaa1c4044ecd271ef91fd14e5d30f78934178c"
+      },
+      "created_at": "2026-12-15T10:27:04.027403+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 10,
+      "intent_id": "906de409-289c-4e2d-b3b2-c35dcd3e18ae",
+      "event_type": "item_started",
+      "item_id": "plan_section:c8fcf18e0e49d2d3eff26fc9ba256db6606075f4f8c59153f60588499a8d3575",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 3",
+        "index": 3,
+        "task_attempt": 1,
+        "logical_id": "plan_section:77218057827acd08174fba5d222bd0696229e30d84d274634085f03161a631a5"
+      },
+      "created_at": "2026-12-15T10:27:04.027411+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 11,
+      "intent_id": "44cf67db-b9e1-423b-b8a2-3697827fd072",
+      "event_type": "content_delta",
+      "item_id": "plan_section:c8fcf18e0e49d2d3eff26fc9ba256db6606075f4f8c59153f60588499a8d3575",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "text": "研究项目 3",
+        "task_attempt": 1,
+        "logical_id": "plan_section:77218057827acd08174fba5d222bd0696229e30d84d274634085f03161a631a5"
+      },
+      "created_at": "2026-12-15T10:27:04.027469+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 12,
+      "intent_id": "2957856a-d50f-4fdf-9567-35f8ef5cb7a4",
+      "event_type": "content_completed",
+      "item_id": "plan_section:c8fcf18e0e49d2d3eff26fc9ba256db6606075f4f8c59153f60588499a8d3575",
+      "parent_item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "item_type": "plan_section",
+      "attempt": 1,
+      "payload": {
+        "content": "研究项目 3",
+        "title": "章节 3",
+        "section": {
+          "id": "sec_3",
+          "title": "章节 3",
+          "description": "研究项目 3",
+          "search_queries": [
+            "检索 3"
+          ]
+        },
+        "task_attempt": 1,
+        "logical_id": "plan_section:77218057827acd08174fba5d222bd0696229e30d84d274634085f03161a631a5"
+      },
+      "created_at": "2026-12-15T10:27:04.027477+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 13,
+      "intent_id": "8142cd7b-a2b7-450b-9993-a692996502f7",
+      "event_type": "content_completed",
+      "item_id": "plan:6de09e60dd54295af9b6a6ec6312af7f50abb2c05adec8c4f0e170a2b6966407",
+      "parent_item_id": "stage:aeceee371d938df5bf4ad3cf6db1054d67eee53550bda404a97db8eecc3b69e8",
+      "item_type": "plan",
+      "attempt": 1,
+      "payload": {
+        "outline": [
+          {
+            "id": "sec_1",
+            "title": "章节 1",
+            "description": "研究项目 1",
+            "section_type": "mixed",
+            "requires_data": false,
+            "requires_chart": false,
+            "priority": 1,
+            "search_queries": [
+              "检索 1"
+            ],
+            "requirement_ids": [],
+            "status": "pending"
+          },
+          {
+            "id": "sec_2",
+            "title": "章节 2",
+            "description": "研究项目 2",
+            "section_type": "mixed",
+            "requires_data": false,
+            "requires_chart": false,
+            "priority": 2,
+            "search_queries": [
+              "检索 2"
+            ],
+            "requirement_ids": [],
+            "status": "pending"
+          },
+          {
+            "id": "sec_3",
+            "title": "章节 3",
+            "description": "研究项目 3",
+            "section_type": "mixed",
+            "requires_data": false,
+            "requires_chart": false,
+            "priority": 3,
+            "search_queries": [
+              "检索 3"
+            ],
+            "requirement_ids": [],
+            "status": "pending"
+          }
+        ],
+        "task_attempt": 1,
+        "logical_id": "plan:78d475d3fff6ebcf590f0600e49ee4c98a20251c2edbaecee178f7dc19e52f60"
+      },
+      "created_at": "2026-12-15T10:27:04.027485+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 14,
+      "intent_id": "5b4dcecf-372f-4947-a492-db589923aac7",
+      "event_type": "item_completed",
+      "item_id": "stage:aeceee371d938df5bf4ad3cf6db1054d67eee53550bda404a97db8eecc3b69e8",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "plan",
+        "title": "开始规划研究",
+        "phase": "planning",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 0,
+          "facts": 0,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:bf888cf813c0047dc5fd4bdba29e17870176e71975f391880a5189df789cd548",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.027743+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 15,
+      "intent_id": "ed390877-bec5-453e-80f6-396b33e8aa3f",
+      "event_type": "item_started",
+      "item_id": "stage:0c5b04886124de8c8de7c27c16579b8f88069134ba5f5725664e9eb134080c7a",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "researching",
+        "node": "research",
+        "title": "开始深度搜索",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 0,
+          "facts": 0,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:e205b1d03ff61cb88aceb14134650aae1d2ad57403177dc9eeabd1a91ab41ead"
+      },
+      "created_at": "2026-12-15T10:27:04.028603+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 16,
+      "intent_id": "4c34399b-d1a7-480d-a77a-599a7fccb753",
+      "event_type": "item_started",
+      "item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "parent_item_id": "stage:0c5b04886124de8c8de7c27c16579b8f88069134ba5f5725664e9eb134080c7a",
+      "item_type": "round",
+      "attempt": 1,
+      "payload": {
+        "title": "信息检索",
+        "round": 1,
+        "task_attempt": 1,
+        "logical_id": "round:af6b4d547ceee00fdb10bcceb34dd0f1db69f4b1647ccafdf5620b4ce89d1ad9"
+      },
+      "created_at": "2026-12-15T10:27:04.028615+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 17,
+      "intent_id": "c73d027e-ecca-4e6d-9925-014e3965dda0",
+      "event_type": "item_started",
+      "item_id": "search:96399d9dc1d927a447e3c43580a77fcbe2fb8144f5e95765dce9f8b2d15c46fb",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "title": "检索资料",
+        "query": "章节 1",
+        "task_attempt": 1,
+        "logical_id": "search:3f7db3db3484c0bd42131dc1f372768be56867378b0e3045d6bdbc85993dddec"
+      },
+      "created_at": "2026-12-15T10:27:04.028861+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 18,
+      "intent_id": "f6cb1fe3-f86d-4497-a3dc-796cbefe8de2",
+      "event_type": "item_completed",
+      "item_id": "search:96399d9dc1d927a447e3c43580a77fcbe2fb8144f5e95765dce9f8b2d15c46fb",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "stats": {
+          "results_count": 0
+        },
+        "queries_used": 0,
+        "task_attempt": 1,
+        "logical_id": "search:3f7db3db3484c0bd42131dc1f372768be56867378b0e3045d6bdbc85993dddec"
+      },
+      "created_at": "2026-12-15T10:27:04.028872+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 19,
+      "intent_id": "16b7c2fe-a95b-45d9-a3b8-06ab6af040ce",
+      "event_type": "item_started",
+      "item_id": "webpage:9d20e7a54d07253434749d100c6bdff3c747da9af760bb9dcc2b9bf31ba306c0",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "webpage",
+      "attempt": 1,
+      "payload": {
+        "url": "https://example.com/report",
+        "title": "年度报告",
+        "task_attempt": 1,
+        "logical_id": "webpage:c165a8808c81a0633712173dd6de7ca546b7ab622b634616710cf9984d3939d6"
+      },
+      "created_at": "2026-12-15T10:27:04.028881+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 20,
+      "intent_id": "7249a7e7-5433-48fd-9e0d-c6f5aee7c6c9",
+      "event_type": "item_completed",
+      "item_id": "webpage:9d20e7a54d07253434749d100c6bdff3c747da9af760bb9dcc2b9bf31ba306c0",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "webpage",
+      "attempt": 1,
+      "payload": {
+        "document_id": "doc_f18ac1e28f50fd49ca8c43ca",
+        "title": "年度报告",
+        "url": "https://example.com/report",
+        "task_attempt": 1,
+        "logical_id": "webpage:c165a8808c81a0633712173dd6de7ca546b7ab622b634616710cf9984d3939d6"
+      },
+      "created_at": "2026-12-15T10:27:04.028888+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 21,
+      "intent_id": "6aed111f-e91e-4b3d-9cf4-5646115c5157",
+      "event_type": "item_started",
+      "item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "parent_item_id": "webpage:9d20e7a54d07253434749d100c6bdff3c747da9af760bb9dcc2b9bf31ba306c0",
+      "item_type": "webpage_batch",
+      "attempt": 1,
+      "payload": {
+        "title": "年度报告",
+        "task_attempt": 1,
+        "logical_id": "webpage_batch:f20a563aaf0b20bef7db07ec07bf5405a47814e2d20139389daadba7e2f8ef44"
+      },
+      "created_at": "2026-12-15T10:27:04.028896+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 22,
+      "intent_id": "1b710fd5-df05-4315-a65d-5f076fea666e",
+      "event_type": "item_started",
+      "item_id": "evidence:56a6da6797e22bceee9f91b877207f04a7af4817ee795abec1480dfccc37d470",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "title": "证据",
+        "index": 1,
+        "display_id": "evidence:56a6da6797e22bceee9f91b877207f04a7af4817ee795abec1480dfccc37d470",
+        "task_attempt": 1,
+        "logical_id": "evidence:d8a08c106488c8aa834d11541785da771616c79e5d11edd54766127dd8c5ec54"
+      },
+      "created_at": "2026-12-15T10:27:04.028903+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 23,
+      "intent_id": "330ce1d4-91da-413d-a389-ffbfb4555cca",
+      "event_type": "content_delta",
+      "item_id": "evidence:56a6da6797e22bceee9f91b877207f04a7af4817ee795abec1480dfccc37d470",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "报告中的营收数字",
+        "task_attempt": 1,
+        "logical_id": "evidence:d8a08c106488c8aa834d11541785da771616c79e5d11edd54766127dd8c5ec54"
+      },
+      "created_at": "2026-12-15T10:27:04.029043+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 24,
+      "intent_id": "ede8a3c6-9add-4806-a514-64c5cb354274",
+      "event_type": "content_completed",
+      "item_id": "evidence:56a6da6797e22bceee9f91b877207f04a7af4817ee795abec1480dfccc37d470",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "content": "报告中的营收数字",
+        "evidence_id": "fact_c700a90aaf96481e729b2339",
+        "display_id": "evidence:56a6da6797e22bceee9f91b877207f04a7af4817ee795abec1480dfccc37d470",
+        "duplicate": false,
+        "quotes": [
+          {
+            "id": "s000001",
+            "block_id": "p000001",
+            "start": 0,
+            "end": 16,
+            "text": "甲公司2025年营业收入十亿元。"
+          }
+        ],
+        "source_title": "年度报告",
+        "source_url": "https://example.com/report",
+        "fact": {
+          "id": "fact_c700a90aaf96481e729b2339",
+          "content": "报告中的营收数字",
+          "source_id": "source_fixture",
+          "document_id": "doc_f18ac1e28f50fd49ca8c43ca",
+          "content_sha256": "59b77a681dea9c14704efb0e7fa44e372712e4aa2ee6d5829ae52ba4e0e940a6",
+          "source_url": "https://example.com/report",
+          "source_title": "年度报告",
+          "related_sections": [
+            "sec_1",
+            "sec_2",
+            "sec_3"
+          ],
+          "requirement_ids": [],
+          "supporting_quotes": [
+            {
+              "id": "s000001",
+              "block_id": "p000001",
+              "start": 0,
+              "end": 16,
+              "text": "甲公司2025年营业收入十亿元。"
+            }
+          ],
+          "quote_sha256": "d28294fd3d8cc965121fb44fbdddfee356e30ac558a45aea37cb08a2f8906c19",
+          "sentence_ids": [
+            "s000001"
+          ],
+          "selected_sentence_ids": [
+            "s000001"
+          ],
+          "scope": {},
+          "extraction_status": "located",
+          "support_status": "not_checked",
+          "provenance": {
+            "model": "qwen3.7-plus",
+            "prompt_version": "outline-extraction-v2",
+            "task_id": "替身完整研究",
+            "batch": 1,
+            "split_path": "",
+            "extracted_at": "2026-12-15T10:27:04.028640+00:00"
+          },
+          "credibility_score": 0.8,
+          "extracted_at": "2026-12-15T10:27:04.028640+00:00",
+          "metadata": {}
+        },
+        "batch_version": "2",
+        "input_hash": "4528d41f0a0243171440dd50e1ea1f78f64ff0c0ffb71d749ca9725734ac38da",
+        "root_hash": "79b8f6bc834f1945af4e058ec18ef8c9e1c44a4b398fb05a75f07e6d2fa59c51",
+        "split_path": "",
+        "task_attempt": 1,
+        "logical_id": "evidence:d8a08c106488c8aa834d11541785da771616c79e5d11edd54766127dd8c5ec54"
+      },
+      "created_at": "2026-12-15T10:27:04.029049+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 25,
+      "intent_id": "158f1ab0-16f1-4d75-9250-a6b94ffa1c2a",
+      "event_type": "item_started",
+      "item_id": "evidence:664f88fb02a69ad186f56173afa66c60e74fff92b66c0ce074fef371d8f12969",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "title": "证据",
+        "index": 2,
+        "display_id": "evidence:664f88fb02a69ad186f56173afa66c60e74fff92b66c0ce074fef371d8f12969",
+        "task_attempt": 1,
+        "logical_id": "evidence:dfc0146ebda19739ca8252a8930600d8ebb4850d8faefa72f47b97d342531e18"
+      },
+      "created_at": "2026-12-15T10:27:04.029301+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 26,
+      "intent_id": "9cc13fe3-ff87-4394-877a-1239d654e225",
+      "event_type": "content_delta",
+      "item_id": "evidence:664f88fb02a69ad186f56173afa66c60e74fff92b66c0ce074fef371d8f12969",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "报告中的营收数字",
+        "task_attempt": 1,
+        "logical_id": "evidence:dfc0146ebda19739ca8252a8930600d8ebb4850d8faefa72f47b97d342531e18"
+      },
+      "created_at": "2026-12-15T10:27:04.029361+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 27,
+      "intent_id": "e16f202d-7489-41c9-8751-5fea3c5ebd86",
+      "event_type": "content_completed",
+      "item_id": "evidence:664f88fb02a69ad186f56173afa66c60e74fff92b66c0ce074fef371d8f12969",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "content": "报告中的营收数字",
+        "evidence_id": "fact_c700a90aaf96481e729b2339",
+        "display_id": "evidence:664f88fb02a69ad186f56173afa66c60e74fff92b66c0ce074fef371d8f12969",
+        "duplicate": true,
+        "quotes": [
+          {
+            "id": "s000001",
+            "block_id": "p000001",
+            "start": 0,
+            "end": 16,
+            "text": "甲公司2025年营业收入十亿元。"
+          }
+        ],
+        "source_title": "年度报告",
+        "source_url": "https://example.com/report",
+        "fact": {
+          "id": "fact_c700a90aaf96481e729b2339",
+          "content": "报告中的营收数字",
+          "source_id": "source_fixture",
+          "document_id": "doc_f18ac1e28f50fd49ca8c43ca",
+          "content_sha256": "59b77a681dea9c14704efb0e7fa44e372712e4aa2ee6d5829ae52ba4e0e940a6",
+          "source_url": "https://example.com/report",
+          "source_title": "年度报告",
+          "related_sections": [
+            "sec_1",
+            "sec_2",
+            "sec_3"
+          ],
+          "requirement_ids": [],
+          "supporting_quotes": [
+            {
+              "id": "s000001",
+              "block_id": "p000001",
+              "start": 0,
+              "end": 16,
+              "text": "甲公司2025年营业收入十亿元。"
+            }
+          ],
+          "quote_sha256": "d28294fd3d8cc965121fb44fbdddfee356e30ac558a45aea37cb08a2f8906c19",
+          "sentence_ids": [
+            "s000001"
+          ],
+          "selected_sentence_ids": [
+            "s000001"
+          ],
+          "scope": {},
+          "extraction_status": "located",
+          "support_status": "not_checked",
+          "provenance": {
+            "model": "qwen3.7-plus",
+            "prompt_version": "outline-extraction-v2",
+            "task_id": "替身完整研究",
+            "batch": 1,
+            "split_path": "",
+            "extracted_at": "2026-12-15T10:27:04.028640+00:00"
+          },
+          "credibility_score": 0.8,
+          "extracted_at": "2026-12-15T10:27:04.028640+00:00",
+          "metadata": {}
+        },
+        "batch_version": "2",
+        "input_hash": "4528d41f0a0243171440dd50e1ea1f78f64ff0c0ffb71d749ca9725734ac38da",
+        "root_hash": "79b8f6bc834f1945af4e058ec18ef8c9e1c44a4b398fb05a75f07e6d2fa59c51",
+        "split_path": "",
+        "task_attempt": 1,
+        "logical_id": "evidence:dfc0146ebda19739ca8252a8930600d8ebb4850d8faefa72f47b97d342531e18"
+      },
+      "created_at": "2026-12-15T10:27:04.029367+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 28,
+      "intent_id": "c60deaf7-41f8-42e8-9e2a-288f52e9f06d",
+      "event_type": "item_started",
+      "item_id": "evidence:1f2042c7b2170f608dd351a68de248993e575ddad7bd75ce675782954f26f762",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "title": "证据",
+        "index": 3,
+        "display_id": "evidence:1f2042c7b2170f608dd351a68de248993e575ddad7bd75ce675782954f26f762",
+        "task_attempt": 1,
+        "logical_id": "evidence:5c8501dc19ae7e4add346ad764402fd19b85390ad5e156f693c5a76a0d8813e4"
+      },
+      "created_at": "2026-12-15T10:27:04.029592+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 29,
+      "intent_id": "ebe888f6-8ed6-41a3-9e10-ce5c3722e93f",
+      "event_type": "content_delta",
+      "item_id": "evidence:1f2042c7b2170f608dd351a68de248993e575ddad7bd75ce675782954f26f762",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "报告中的营收数字",
+        "task_attempt": 1,
+        "logical_id": "evidence:5c8501dc19ae7e4add346ad764402fd19b85390ad5e156f693c5a76a0d8813e4"
+      },
+      "created_at": "2026-12-15T10:27:04.029649+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 30,
+      "intent_id": "3f9a8d0d-308f-49ae-9554-a7bb978e162b",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:1f2042c7b2170f608dd351a68de248993e575ddad7bd75ce675782954f26f762",
+      "parent_item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "sentence_not_found",
+        "reason_text": "未找到对应原文",
+        "display_id": "evidence:1f2042c7b2170f608dd351a68de248993e575ddad7bd75ce675782954f26f762",
+        "task_attempt": 1,
+        "logical_id": "evidence:5c8501dc19ae7e4add346ad764402fd19b85390ad5e156f693c5a76a0d8813e4"
+      },
+      "created_at": "2026-12-15T10:27:04.029655+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 31,
+      "intent_id": "2f649a72-b2e3-443b-bbb6-224f8f192b1f",
+      "event_type": "item_completed",
+      "item_id": "webpage_batch:588b029d7f63ad87240e5f520ebaf175f3696aa1bc9e8c38d62a9d7ac269b6d2",
+      "parent_item_id": "webpage:9d20e7a54d07253434749d100c6bdff3c747da9af760bb9dcc2b9bf31ba306c0",
+      "item_type": "webpage_batch",
+      "attempt": 1,
+      "payload": {
+        "stats": {
+          "accepted": 2,
+          "duplicates": 1,
+          "rejected": [
+            "sentence_not_found"
+          ]
+        },
+        "task_attempt": 1,
+        "logical_id": "webpage_batch:f20a563aaf0b20bef7db07ec07bf5405a47814e2d20139389daadba7e2f8ef44"
+      },
+      "created_at": "2026-12-15T10:27:04.029786+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 32,
+      "intent_id": "6f86c902-ffdc-4277-a1a5-a9ecc2e79fee",
+      "event_type": "item_started",
+      "item_id": "search:7db7df4e84c8a423c46e1d776b1ef4d4ff55a391b5b12a1f90d77fa63d32c3ff",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "title": "检索资料",
+        "query": "章节 2",
+        "task_attempt": 1,
+        "logical_id": "search:7f5ff01aab87d37415b19fd39932d86cc653933f94a99be86d5892b7241996e5"
+      },
+      "created_at": "2026-12-15T10:27:04.030024+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 33,
+      "intent_id": "dead0345-be04-4962-a8c8-58dc4c511c8b",
+      "event_type": "item_completed",
+      "item_id": "search:7db7df4e84c8a423c46e1d776b1ef4d4ff55a391b5b12a1f90d77fa63d32c3ff",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "stats": {
+          "results_count": 0
+        },
+        "queries_used": 0,
+        "task_attempt": 1,
+        "logical_id": "search:7f5ff01aab87d37415b19fd39932d86cc653933f94a99be86d5892b7241996e5"
+      },
+      "created_at": "2026-12-15T10:27:04.030035+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 34,
+      "intent_id": "3140ff05-5680-4c4d-82f5-a1cbeb2a85d9",
+      "event_type": "item_started",
+      "item_id": "search:51d73e13a4554f00bb5a96a2eea818f4fdf773e5035114c323bd9eb493738fe9",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "title": "检索资料",
+        "query": "章节 3",
+        "task_attempt": 1,
+        "logical_id": "search:25ef428c479190ac10694b7310e0c3fcaa830791d8f5cecfe31a75452a0ee0b8"
+      },
+      "created_at": "2026-12-15T10:27:04.030203+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 35,
+      "intent_id": "21902e95-6046-4dd2-9d1e-318cf68be648",
+      "event_type": "item_completed",
+      "item_id": "search:51d73e13a4554f00bb5a96a2eea818f4fdf773e5035114c323bd9eb493738fe9",
+      "parent_item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "item_type": "search",
+      "attempt": 1,
+      "payload": {
+        "stats": {
+          "results_count": 0
+        },
+        "queries_used": 0,
+        "task_attempt": 1,
+        "logical_id": "search:25ef428c479190ac10694b7310e0c3fcaa830791d8f5cecfe31a75452a0ee0b8"
+      },
+      "created_at": "2026-12-15T10:27:04.030212+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 36,
+      "intent_id": "11c37edd-47f9-4d3b-bdbc-c639a5545e98",
+      "event_type": "item_completed",
+      "item_id": "round:cf49a6d0ed364edd9120d993980e23214f1eb421bfe19f1fb6bebe7bcb71b549",
+      "parent_item_id": "stage:0c5b04886124de8c8de7c27c16579b8f88069134ba5f5725664e9eb134080c7a",
+      "item_type": "round",
+      "attempt": 1,
+      "payload": {
+        "stats": {
+          "pages_read": 1,
+          "evidence_saved": 1
+        },
+        "task_attempt": 1,
+        "logical_id": "round:af6b4d547ceee00fdb10bcceb34dd0f1db69f4b1647ccafdf5620b4ce89d1ad9"
+      },
+      "created_at": "2026-12-15T10:27:04.030220+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 37,
+      "intent_id": "88846b61-c221-4b9a-8943-120a256491a0",
+      "event_type": "item_completed",
+      "item_id": "stage:0c5b04886124de8c8de7c27c16579b8f88069134ba5f5725664e9eb134080c7a",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "research",
+        "title": "开始深度搜索",
+        "phase": "researching",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:e205b1d03ff61cb88aceb14134650aae1d2ad57403177dc9eeabd1a91ab41ead",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.030483+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 38,
+      "intent_id": "6e2f8332-c981-446d-94a1-a3e7b2bb28f8",
+      "event_type": "item_started",
+      "item_id": "stage:a2d641b83cf3172c765d7de6f84e6badeb0012511aac9e5b3eea41ec376288ae",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "analyzing",
+        "node": "analyze",
+        "title": "开始数据分析",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:c192d402313b50e89c45d0bf131b00ff712b9b6c8df9e47c410de32273f9aa24"
+      },
+      "created_at": "2026-12-15T10:27:04.030799+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 39,
+      "intent_id": "e1f528f5-bdb9-4d00-a638-a6802e9c81f8",
+      "event_type": "item_completed",
+      "item_id": "stage:a2d641b83cf3172c765d7de6f84e6badeb0012511aac9e5b3eea41ec376288ae",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "analyze",
+        "title": "开始数据分析",
+        "phase": "analyzing",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:c192d402313b50e89c45d0bf131b00ff712b9b6c8df9e47c410de32273f9aa24",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.031045+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 40,
+      "intent_id": "10c5c1a3-56de-49a9-95a2-ce27e3843de4",
+      "event_type": "item_started",
+      "item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "writing",
+        "node": "write",
+        "title": "开始撰写报告",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "sections": [
+          {
+            "section_id": "sec_1",
+            "index": 1,
+            "title": "章节 1"
+          },
+          {
+            "section_id": "sec_2",
+            "index": 2,
+            "title": "章节 2"
+          },
+          {
+            "section_id": "sec_3",
+            "index": 3,
+            "title": "章节 3"
+          }
+        ],
+        "task_attempt": 1,
+        "logical_id": "node:fa154f8e729f94f4426387fac79aadb9ed497b9fc5ce0dce1a4cf4859e8e2b96"
+      },
+      "created_at": "2026-12-15T10:27:04.033028+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 41,
+      "intent_id": "b6432dbb-ad16-4558-bfa1-b76dd7ef2731",
+      "event_type": "item_started",
+      "item_id": "section:f5df575e6b6b52b20886f95b529801c492b8c9cc689111cfcf44feeb6bd8b00a",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 1",
+        "section_id": "sec_1",
+        "index": 1,
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033495+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 42,
+      "intent_id": "2a5579f2-aeb3-4ff0-921c-8a9a2b00fdf3",
+      "event_type": "content_delta",
+      "item_id": "section:f5df575e6b6b52b20886f95b529801c492b8c9cc689111cfcf44feeb6bd8b00a",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "text": "第一次没有闭合",
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033702+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 43,
+      "intent_id": "51132def-3d5a-415f-88bc-b8273cad85d0",
+      "event_type": "item_failed",
+      "item_id": "section:f5df575e6b6b52b20886f95b529801c492b8c9cc689111cfcf44feeb6bd8b00a",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "reason": "未返回有效正文",
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033712+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 44,
+      "intent_id": "30f6b720-b919-4c95-bf9c-969c97ae41dc",
+      "event_type": "retrying",
+      "item_id": "section:f5df575e6b6b52b20886f95b529801c492b8c9cc689111cfcf44feeb6bd8b00a",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "reason": "未返回有效正文",
+        "attempt": 2,
+        "next_item_id": "section:2abc94350a8dbc1c0231715784c1d742e0bf48215898d15da15d98cf12fe590b",
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033720+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 45,
+      "intent_id": "2b69a8ae-3db7-4e31-a50a-64a2c488eb88",
+      "event_type": "item_started",
+      "item_id": "section:2abc94350a8dbc1c0231715784c1d742e0bf48215898d15da15d98cf12fe590b",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 2,
+      "payload": {
+        "title": "章节 1",
+        "section_id": "sec_1",
+        "index": 1,
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033727+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 46,
+      "intent_id": "b8b374b8-45a6-4619-a105-3901d3096911",
+      "event_type": "content_delta",
+      "item_id": "section:2abc94350a8dbc1c0231715784c1d742e0bf48215898d15da15d98cf12fe590b",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 2,
+      "payload": {
+        "text": "新正文。[年度报告](https://example.com/report)[清除外链](https://unknown.invalid/a)",
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31"
+      },
+      "created_at": "2026-12-15T10:27:04.033787+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 47,
+      "intent_id": "60458ddb-0a35-42cd-8521-3cea6a64a220",
+      "event_type": "content_completed",
+      "item_id": "section:2abc94350a8dbc1c0231715784c1d742e0bf48215898d15da15d98cf12fe590b",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 2,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_1",
+        "index": 1,
+        "title": "章节 1",
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.033913+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 48,
+      "intent_id": "48fc3ed8-c346-418f-8609-1cbb024677ac",
+      "event_type": "item_completed",
+      "item_id": "section:2abc94350a8dbc1c0231715784c1d742e0bf48215898d15da15d98cf12fe590b",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 2,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_1",
+        "index": 1,
+        "title": "章节 1",
+        "word_count": 26,
+        "claims": [],
+        "task_attempt": 1,
+        "logical_id": "section:c326326ac8aef12a2bdbe512533520d44f9097ad0da46354c6e5c5bef2603a31",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.033919+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 49,
+      "intent_id": "35fe4f7b-a85e-4283-9497-ca5576a9ba3a",
+      "event_type": "item_started",
+      "item_id": "section:56c0bda1dd5322f99b16dd1dc5e37fad913abf424904288c541a3a53f0cbdb6e",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 2",
+        "section_id": "sec_2",
+        "index": 2,
+        "task_attempt": 1,
+        "logical_id": "section:5cbad00ed799913a97dc0220507bcdaecda53d3aa503d79d31ed097a61d1b5ef"
+      },
+      "created_at": "2026-12-15T10:27:04.034788+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 50,
+      "intent_id": "fdfabcdb-c0e5-4801-828c-ef91eec8c68a",
+      "event_type": "content_delta",
+      "item_id": "section:56c0bda1dd5322f99b16dd1dc5e37fad913abf424904288c541a3a53f0cbdb6e",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "text": "新正文。[年度报告](https://example.com/report)[清除外链](https://unknown.invalid/a)",
+        "task_attempt": 1,
+        "logical_id": "section:5cbad00ed799913a97dc0220507bcdaecda53d3aa503d79d31ed097a61d1b5ef"
+      },
+      "created_at": "2026-12-15T10:27:04.034850+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 51,
+      "intent_id": "9aa5a6fe-eea7-4822-8e52-335c7c24a2b6",
+      "event_type": "content_completed",
+      "item_id": "section:56c0bda1dd5322f99b16dd1dc5e37fad913abf424904288c541a3a53f0cbdb6e",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_2",
+        "index": 2,
+        "title": "章节 2",
+        "task_attempt": 1,
+        "logical_id": "section:5cbad00ed799913a97dc0220507bcdaecda53d3aa503d79d31ed097a61d1b5ef",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.034971+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 52,
+      "intent_id": "9f4c9680-45bb-449b-b743-85f32491fa53",
+      "event_type": "item_completed",
+      "item_id": "section:56c0bda1dd5322f99b16dd1dc5e37fad913abf424904288c541a3a53f0cbdb6e",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_2",
+        "index": 2,
+        "title": "章节 2",
+        "word_count": 26,
+        "claims": [],
+        "task_attempt": 1,
+        "logical_id": "section:5cbad00ed799913a97dc0220507bcdaecda53d3aa503d79d31ed097a61d1b5ef",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.034979+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 53,
+      "intent_id": "6c4e0caf-9522-4b7b-a6d0-b388ea4dce67",
+      "event_type": "item_started",
+      "item_id": "section:5c6886ad0effdd30b686f5f61cdd8b0bc1265ba437fc6c72532f5782a25d10b8",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "title": "章节 3",
+        "section_id": "sec_3",
+        "index": 3,
+        "task_attempt": 1,
+        "logical_id": "section:d6cdf8fdfc49eb1a7501988b7b0f9809c963d50ccbddfc6cb40f0501ce862e2e"
+      },
+      "created_at": "2026-12-15T10:27:04.035819+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 54,
+      "intent_id": "2adb4db7-034b-46d2-91a5-055180336d13",
+      "event_type": "content_delta",
+      "item_id": "section:5c6886ad0effdd30b686f5f61cdd8b0bc1265ba437fc6c72532f5782a25d10b8",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "text": "新正文。[年度报告](https://example.com/report)[清除外链](https://unknown.invalid/a)",
+        "task_attempt": 1,
+        "logical_id": "section:d6cdf8fdfc49eb1a7501988b7b0f9809c963d50ccbddfc6cb40f0501ce862e2e"
+      },
+      "created_at": "2026-12-15T10:27:04.035879+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 55,
+      "intent_id": "023525b9-278e-4976-9f92-688fe1c5da52",
+      "event_type": "content_completed",
+      "item_id": "section:5c6886ad0effdd30b686f5f61cdd8b0bc1265ba437fc6c72532f5782a25d10b8",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_3",
+        "index": 3,
+        "title": "章节 3",
+        "task_attempt": 1,
+        "logical_id": "section:d6cdf8fdfc49eb1a7501988b7b0f9809c963d50ccbddfc6cb40f0501ce862e2e",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.035999+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 56,
+      "intent_id": "9fa0aec2-281e-4bfa-b970-1661bddeb504",
+      "event_type": "item_completed",
+      "item_id": "section:5c6886ad0effdd30b686f5f61cdd8b0bc1265ba437fc6c72532f5782a25d10b8",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "新正文。年度报告（来源待核验）清除外链（来源待核验）",
+        "section_id": "sec_3",
+        "index": 3,
+        "title": "章节 3",
+        "word_count": 26,
+        "claims": [],
+        "task_attempt": 1,
+        "logical_id": "section:d6cdf8fdfc49eb1a7501988b7b0f9809c963d50ccbddfc6cb40f0501ce862e2e",
+        "persistence": {
+          "kind": "task_result"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.036006+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 57,
+      "intent_id": "7d956e8d-e432-4a58-a48d-b99d266c21ab",
+      "event_type": "item_started",
+      "item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "整合报告",
+        "task_attempt": 1,
+        "logical_id": "synthesis:2fc280511d5f46b7bc21d497905ef2922e62660d3bec2f49e003a3184ccaf086"
+      },
+      "created_at": "2026-12-15T10:27:04.036369+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 58,
+      "intent_id": "748f5c95-c1ac-4d0c-9e9d-5175e0d5aa97",
+      "event_type": "item_started",
+      "item_id": "synthesis:bf412a46ed828e45cd5c4493fe23bc2c7b734c34d0a60473367aae7997633526",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "执行摘要",
+        "task_attempt": 1,
+        "logical_id": "synthesis:106b8561cd7b0b76b11bb65d92f1c3f3a0a2408f311ed2d379b2d6cf683b81f5"
+      },
+      "created_at": "2026-12-15T10:27:04.036380+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 59,
+      "intent_id": "0bcd9c46-b160-4383-af73-43319ee82c2c",
+      "event_type": "content_delta",
+      "item_id": "synthesis:bf412a46ed828e45cd5c4493fe23bc2c7b734c34d0a60473367aae7997633526",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "甲公司收入十亿元",
+        "task_attempt": 1,
+        "logical_id": "synthesis:106b8561cd7b0b76b11bb65d92f1c3f3a0a2408f311ed2d379b2d6cf683b81f5"
+      },
+      "created_at": "2026-12-15T10:27:04.036521+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 60,
+      "intent_id": "781574c7-f55a-4fdd-ad27-1163d89b7ce5",
+      "event_type": "item_started",
+      "item_id": "synthesis:33b4ade4a62dd4ebe3e3c19d68873703949a175115d4a8dc08d76b203fa826d6",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "结论 1",
+        "task_attempt": 1,
+        "logical_id": "synthesis:166ecc7e8cd8860ad1542b3c2d38925d9fd979d5cbaf830ad5ee16788b533e95"
+      },
+      "created_at": "2026-12-15T10:27:04.036532+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 61,
+      "intent_id": "f9de4588-6b07-4a44-bd48-4c785644d453",
+      "event_type": "content_delta",
+      "item_id": "synthesis:33b4ade4a62dd4ebe3e3c19d68873703949a175115d4a8dc08d76b203fa826d6",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "以年度报告为准",
+        "task_attempt": 1,
+        "logical_id": "synthesis:166ecc7e8cd8860ad1542b3c2d38925d9fd979d5cbaf830ad5ee16788b533e95"
+      },
+      "created_at": "2026-12-15T10:27:04.037981+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 62,
+      "intent_id": "18505175-5e51-40b4-97b3-c22d27061d49",
+      "event_type": "item_started",
+      "item_id": "synthesis:87a1169c3057c3d0bc5108c7dae7ee40732aafd1698fbd0f35fcd06039dd4976",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "展望",
+        "task_attempt": 1,
+        "logical_id": "synthesis:6edb9951ff07ef17318a7b3eaf483aa6e3ee176cae9972cd52506d6b920483cb"
+      },
+      "created_at": "2026-12-15T10:27:04.037998+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 63,
+      "intent_id": "7c345016-217d-4627-8eb4-81b2f20a57c9",
+      "event_type": "content_delta",
+      "item_id": "synthesis:87a1169c3057c3d0bc5108c7dae7ee40732aafd1698fbd0f35fcd06039dd4976",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:6edb9951ff07ef17318a7b3eaf483aa6e3ee176cae9972cd52506d6b920483cb"
+      },
+      "created_at": "2026-12-15T10:27:04.038063+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 64,
+      "intent_id": "09c00ed1-7007-4573-88d5-8291fbd19acf",
+      "event_type": "item_started",
+      "item_id": "citation_check:2aee20f0e62cc8d8b6a52cfa70c449daf11f1b9facf3b733a26600f6e0c81403",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "citation_check",
+      "attempt": 1,
+      "payload": {
+        "title": "核验引用",
+        "task_attempt": 1,
+        "logical_id": "citation_check:086c26d4940faa9090660b2467ca2de1410268981fda95104505c7f8abb76ea1"
+      },
+      "created_at": "2026-12-15T10:27:04.038073+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 65,
+      "intent_id": "f8fcec33-ae85-4cb3-8435-299a3c8ad06a",
+      "event_type": "item_completed",
+      "item_id": "citation_check:2aee20f0e62cc8d8b6a52cfa70c449daf11f1b9facf3b733a26600f6e0c81403",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "citation_check",
+      "attempt": 1,
+      "payload": {
+        "status": "not_executed",
+        "repair_status": "audit_only",
+        "task_attempt": 1,
+        "logical_id": "citation_check:086c26d4940faa9090660b2467ca2de1410268981fda95104505c7f8abb76ea1"
+      },
+      "created_at": "2026-12-15T10:27:04.038081+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 66,
+      "intent_id": "56b0ee7a-469a-490a-8bf4-d9510a92db3e",
+      "event_type": "content_completed",
+      "item_id": "synthesis:bf412a46ed828e45cd5c4493fe23bc2c7b734c34d0a60473367aae7997633526",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "甲公司收入十亿元",
+        "task_attempt": 1,
+        "logical_id": "synthesis:106b8561cd7b0b76b11bb65d92f1c3f3a0a2408f311ed2d379b2d6cf683b81f5"
+      },
+      "created_at": "2026-12-15T10:27:04.038089+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 67,
+      "intent_id": "b088c4ca-7a65-4ac1-a3e3-7d8711a71dfd",
+      "event_type": "content_completed",
+      "item_id": "synthesis:33b4ade4a62dd4ebe3e3c19d68873703949a175115d4a8dc08d76b203fa826d6",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "以年度报告为准",
+        "task_attempt": 1,
+        "logical_id": "synthesis:166ecc7e8cd8860ad1542b3c2d38925d9fd979d5cbaf830ad5ee16788b533e95"
+      },
+      "created_at": "2026-12-15T10:27:04.038097+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 68,
+      "intent_id": "b3b32cfe-de87-4209-b74f-7f063638cc1c",
+      "event_type": "content_completed",
+      "item_id": "synthesis:87a1169c3057c3d0bc5108c7dae7ee40732aafd1698fbd0f35fcd06039dd4976",
+      "parent_item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:6edb9951ff07ef17318a7b3eaf483aa6e3ee176cae9972cd52506d6b920483cb"
+      },
+      "created_at": "2026-12-15T10:27:04.038104+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 69,
+      "intent_id": "c2ad8527-1ad3-4b55-b3cb-0d8e8c379cc8",
+      "event_type": "item_completed",
+      "item_id": "synthesis:80551f42390f5dbcc6e7a579e70ce8e9d215b95d91f487b64aac197c82f9a1be",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "executive_summary": "甲公司收入十亿元",
+        "conclusions": [
+          {
+            "text": "以年度报告为准"
+          }
+        ],
+        "outlook": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:2fc280511d5f46b7bc21d497905ef2922e62660d3bec2f49e003a3184ccaf086"
+      },
+      "created_at": "2026-12-15T10:27:04.038111+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 70,
+      "intent_id": "c7cced2c-efd6-4ba0-b244-ba12edbcc985",
+      "event_type": "item_completed",
+      "item_id": "report:d5f5ec8c35a96ca57a5329effe83879682ed4b0e142d216ecb742d223960cfa9",
+      "parent_item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "item_type": "report",
+      "attempt": 1,
+      "payload": {
+        "agent": "LeadWriter",
+        "content": "## 执行摘要\n\n甲公司收入十亿元\n\n---\n\n## 1 章节 1\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 2 章节 2\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 3 章节 3\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n---\n\n## 结论与展望\n\n### 核心结论\n\n1. 以年度报告为准\n\n### 未来展望\n\n后续跟踪下一年度",
+        "executive_summary": "甲公司收入十亿元",
+        "conclusions": [
+          "以年度报告为准"
+        ],
+        "claims": [],
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c"
+        },
+        "citation_repair": {
+          "policy": "audit",
+          "status": "audit_only",
+          "before_report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c",
+          "scope": "declared_claims_only",
+          "initial_verification": {
+            "status": "not_executed",
+            "reason": "引用核验开关关闭",
+            "all_claims_checked": false,
+            "declared_claims_checked": false,
+            "stage": "report_claims",
+            "report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c"
+          },
+          "edits": [],
+          "rewrite_calls": 0
+        },
+        "word_count": 196,
+        "references_count": 0,
+        "task_attempt": 1,
+        "logical_id": "report:b1e7a855ca7e6dafd0f904d706f6df04aa8685d8930d261343b6db11acdbc938",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.038584+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 71,
+      "intent_id": "cf42a247-6706-4bbb-9383-be71331550a4",
+      "event_type": "item_completed",
+      "item_id": "stage:729e341b0fd1d9320dbdf04d12cbffae3a750410b326057ea50786709e84ac46",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "write",
+        "title": "开始撰写报告",
+        "phase": "writing",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:fa154f8e729f94f4426387fac79aadb9ed497b9fc5ce0dce1a4cf4859e8e2b96",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.038596+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 72,
+      "intent_id": "bbc6c176-a9ed-47c1-9470-166fca9b618a",
+      "event_type": "item_started",
+      "item_id": "stage:2e14f5cd9213baad568b1f0b38b814fd87a1a9d930363786ec2d3d52381f9ef4",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "reviewing",
+        "node": "review",
+        "title": "审核报告",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:5bf73a2e689cca3935bcd972a9c8ae9624601b8d2b5e7fef6371512a7ffb7526"
+      },
+      "created_at": "2026-12-15T10:27:04.038989+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 73,
+      "intent_id": "f9908474-23e8-48b9-8b33-c28fd10ca64d",
+      "event_type": "item_completed",
+      "item_id": "review:1e4e61185a93858c01d9a7dc0611b663892648ecc279621e00519d3e11679c91",
+      "parent_item_id": "stage:2e14f5cd9213baad568b1f0b38b814fd87a1a9d930363786ec2d3d52381f9ef4",
+      "item_type": "review",
+      "attempt": 1,
+      "payload": {
+        "agent": "CriticMaster",
+        "verdict": "pass",
+        "quality_score": 80.0,
+        "quality_score_status": "derived_from_dimensions",
+        "quality_score_basis": "report_review_3d_100_v1",
+        "quality_dimension_scores": {
+          "readability": 80,
+          "comprehensiveness": 75,
+          "depth": 85
+        },
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c"
+        },
+        "issues_count": 0,
+        "issues": [],
+        "critical_issues": 0,
+        "major_issues": 0,
+        "summary": "替身审核",
+        "strength_points": [],
+        "task_attempt": 1,
+        "logical_id": "review:ed44d9666c9cab83ea7ba8b8aedaea9ed4b71eed93d63274cdee2153ab4895cf"
+      },
+      "created_at": "2026-12-15T10:27:04.039001+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 74,
+      "intent_id": "f63fee81-6290-4809-9dd0-a6261e870c2a",
+      "event_type": "item_completed",
+      "item_id": "stage:2e14f5cd9213baad568b1f0b38b814fd87a1a9d930363786ec2d3d52381f9ef4",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "review",
+        "title": "审核报告",
+        "phase": "reviewing",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:5bf73a2e689cca3935bcd972a9c8ae9624601b8d2b5e7fef6371512a7ffb7526",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.039413+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 75,
+      "intent_id": "1b7a6af6-f454-4d79-a6b2-ce732fbf4730",
+      "event_type": "item_completed",
+      "item_id": "stage:e7b6c8a5ff74822c11208ba99afcb3f1fc2f83ad8712fac2b468bde0ea7bf189",
+      "parent_item_id": "task:替身完整研究",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "finish",
+        "phase": "completed",
+        "title": "收尾",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "completion_reason": "passed",
+        "task_attempt": 1,
+        "logical_id": "node:1de538502d202f1d8a2eabee48f16d250ca7b2eb8f6357e2b16a5bd3c11f2f42",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.039910+00:00"
+    },
+    {
+      "task_id": "替身完整研究",
+      "seq": 76,
+      "intent_id": "15aca73c-07c8-40e3-ac3f-70864e45f5e1",
+      "event_type": "task_completed",
+      "item_id": "task:替身完整研究",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "checkpoint_id": "1f1f8721-231a-61ee-8006-b7932e70330b",
+        "graph_version": "outline-evidence-v1-review-3d",
+        "final_report": "## 执行摘要\n\n甲公司收入十亿元\n\n---\n\n## 1 章节 1\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 2 章节 2\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 3 章节 3\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n---\n\n## 结论与展望\n\n### 核心结论\n\n1. 以年度报告为准\n\n### 未来展望\n\n后续跟踪下一年度",
+        "references": [],
+        "completion_reason": "passed",
+        "quality_score": 80.0,
+        "quality_score_status": "derived_from_dimensions",
+        "quality_score_basis": "report_review_3d_100_v1",
+        "quality_dimension_scores": {
+          "readability": 80,
+          "comprehensiveness": 75,
+          "depth": 85
+        },
+        "quality_verdict": "pass",
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c"
+        },
+        "unresolved_issues": 0,
+        "critic_feedback": [],
+        "writer_revision_records": [],
+        "writer_feedback_responses": [],
+        "citation_verification_config": {
+          "scout_facts": false,
+          "report_claims": false
+        },
+        "scout_citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false
+        },
+        "citation_repair": {
+          "policy": "audit",
+          "status": "audit_only",
+          "before_report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c",
+          "scope": "declared_claims_only",
+          "initial_verification": {
+            "status": "not_executed",
+            "reason": "引用核验开关关闭",
+            "all_claims_checked": false,
+            "declared_claims_checked": false,
+            "stage": "report_claims",
+            "report_sha256": "d9cf27cb16785b3f682a94820613c3bc6a92273a7d3a090f20339550b90ee52c"
+          },
+          "edits": [],
+          "rewrite_calls": 0
+        },
+        "iterations": 0,
+        "facts_count": 1,
+        "allowed_domains": [],
+        "claims": [],
+        "verified_citation_bindings": [],
+        "retrieved_citation_bindings": [],
+        "citation_retrieval_status": {},
+        "evidence_extraction_metrics": [
+          {
+            "document_id": "doc_f18ac1e28f50fd49ca8c43ca",
+            "model": "qwen3.7-plus",
+            "prompt_version": "outline-extraction-v2",
+            "batch": 1,
+            "split_path": "",
+            "input_budget": 65536,
+            "status": "completed",
+            "input_tokens": 300,
+            "proposed": 3,
+            "accepted": 2,
+            "duplicates": 1,
+            "rejected": [
+              "sentence_not_found"
+            ]
+          }
+        ],
+        "research_contract": {
+          "version": 1,
+          "query": "比较公司营业收入",
+          "active_constraints": {},
+          "original_query": "比较公司营业收入"
+        },
+        "execution_plan": "replan",
+        "session_task": {},
+        "session_task_metrics": {},
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.040179+00:00"
+    }
+  ],
+  "替身用户编辑": [
+    {
+      "task_id": "替身用户编辑",
+      "seq": 1,
+      "intent_id": "2391a6e3-2032-4279-b4e4-1c2d77ac89f5",
+      "event_type": "item_started",
+      "item_id": "task:替身用户编辑",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "query": "将第二章改写",
+        "resumed": false,
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.049539+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 2,
+      "intent_id": "6b431b7a-61af-411e-ac9d-af8ae5aed3b5",
+      "event_type": "item_started",
+      "item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "parent_item_id": "task:替身用户编辑",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "writing",
+        "node": "edit",
+        "title": "开始撰写报告",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "sections": [
+          {
+            "section_id": "sec_1",
+            "index": 1,
+            "title": "章节 1"
+          },
+          {
+            "section_id": "sec_2",
+            "index": 2,
+            "title": "章节 2"
+          },
+          {
+            "section_id": "sec_3",
+            "index": 3,
+            "title": "章节 3"
+          }
+        ],
+        "task_attempt": 1,
+        "logical_id": "node:15344618e4dbc876cfd24c6a2a65411a045a0d1e2a9a4c063c177ef00e1006b1"
+      },
+      "created_at": "2026-12-15T10:27:04.051407+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 3,
+      "intent_id": "1f359fdd-3272-455e-83bc-90a72277c2f3",
+      "event_type": "item_started",
+      "item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "revision",
+      "attempt": 1,
+      "payload": {
+        "title": "返工章节",
+        "task_attempt": 1,
+        "logical_id": "revision:77b39d61b18d7a9a5ab481c90ae167b9f828d69b47668599546db972399235e9"
+      },
+      "created_at": "2026-12-15T10:27:04.051856+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 4,
+      "intent_id": "f4fc1262-b0f1-4a86-a7cd-b549d04873de",
+      "event_type": "item_started",
+      "item_id": "section:a9bab17aeecef111bf35c342a7a1650e5e439c686cced7fe28cb9f27c7bd0234",
+      "parent_item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "section_id": "sec_2",
+        "index": 2,
+        "title": "章节 2",
+        "task_attempt": 1,
+        "logical_id": "section:9c15b51355f18001241762a3cf152df7bd3127b7b9aac48d69079927335fa7e0"
+      },
+      "created_at": "2026-12-15T10:27:04.051867+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 5,
+      "intent_id": "79eed256-12b0-4a17-9b5b-16e206e8b8e7",
+      "event_type": "content_delta",
+      "item_id": "section:a9bab17aeecef111bf35c342a7a1650e5e439c686cced7fe28cb9f27c7bd0234",
+      "parent_item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "text": "编辑后正文。[年度报告](https://example.com/report)",
+        "task_attempt": 1,
+        "logical_id": "section:9c15b51355f18001241762a3cf152df7bd3127b7b9aac48d69079927335fa7e0"
+      },
+      "created_at": "2026-12-15T10:27:04.051929+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 6,
+      "intent_id": "1c87ac11-9cf6-4cd6-9d55-8392a4968026",
+      "event_type": "item_started",
+      "item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "整合报告",
+        "task_attempt": 1,
+        "logical_id": "synthesis:e65c40f691e289044503a8fe941397023d1d053e1f6fd3a33bde1b6d3a7db7b7"
+      },
+      "created_at": "2026-12-15T10:27:04.052400+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 7,
+      "intent_id": "f22c61e6-ad88-45b8-b8ea-9eab301758f6",
+      "event_type": "item_started",
+      "item_id": "synthesis:af8afdc790efd12753eaea51fcf8616b2f1d45c07d78607ca151a66aa4e951d6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "执行摘要",
+        "task_attempt": 1,
+        "logical_id": "synthesis:fa64f7e5f2bf2b3437a79ac183bb158eb8d93691b6dd8fdcb3f7a996cdae5900"
+      },
+      "created_at": "2026-12-15T10:27:04.052410+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 8,
+      "intent_id": "ca797420-e40a-4b27-8f87-a7c2133acfd4",
+      "event_type": "content_delta",
+      "item_id": "synthesis:af8afdc790efd12753eaea51fcf8616b2f1d45c07d78607ca151a66aa4e951d6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "甲公司收入十亿元",
+        "task_attempt": 1,
+        "logical_id": "synthesis:fa64f7e5f2bf2b3437a79ac183bb158eb8d93691b6dd8fdcb3f7a996cdae5900"
+      },
+      "created_at": "2026-12-15T10:27:04.052540+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 9,
+      "intent_id": "5bf25d03-4db9-491e-a569-bde3bdd2216b",
+      "event_type": "item_started",
+      "item_id": "synthesis:1187d00ecaef0b036b843a6c5bea1a8397bc6c3a212b3a7f8ac94505abc336b6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "结论 1",
+        "task_attempt": 1,
+        "logical_id": "synthesis:d594a5631dff07881d0a3b5837a3f020b7d555edc5ad3f0630cead9251805de5"
+      },
+      "created_at": "2026-12-15T10:27:04.052550+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 10,
+      "intent_id": "e9dfc14a-8f0d-48f2-addf-b39585453b8a",
+      "event_type": "content_delta",
+      "item_id": "synthesis:1187d00ecaef0b036b843a6c5bea1a8397bc6c3a212b3a7f8ac94505abc336b6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "以年度报告为准",
+        "task_attempt": 1,
+        "logical_id": "synthesis:d594a5631dff07881d0a3b5837a3f020b7d555edc5ad3f0630cead9251805de5"
+      },
+      "created_at": "2026-12-15T10:27:04.053005+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 11,
+      "intent_id": "23d0c561-5112-4abe-a72e-06929491bc75",
+      "event_type": "item_started",
+      "item_id": "synthesis:0038d027358cf3d71d90e19bd694b9c860f57f232f3bb844f2ed68ca5c3677a1",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "title": "展望",
+        "task_attempt": 1,
+        "logical_id": "synthesis:67d07ac8b1252b05dc440a48098b74d237f29e277b42ce77b89f229fa4148f5c"
+      },
+      "created_at": "2026-12-15T10:27:04.053015+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 12,
+      "intent_id": "73756d89-335a-4e52-906d-3231df149987",
+      "event_type": "content_delta",
+      "item_id": "synthesis:0038d027358cf3d71d90e19bd694b9c860f57f232f3bb844f2ed68ca5c3677a1",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "text": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:67d07ac8b1252b05dc440a48098b74d237f29e277b42ce77b89f229fa4148f5c"
+      },
+      "created_at": "2026-12-15T10:27:04.053076+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 13,
+      "intent_id": "4006cf57-99d8-4d12-a28f-a50eaf92eb05",
+      "event_type": "item_started",
+      "item_id": "citation_check:46c98eed653d86487d4ecc2c72275f9a1a486999d8bce9b311a3bbc23b610eeb",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "citation_check",
+      "attempt": 1,
+      "payload": {
+        "title": "核验引用",
+        "task_attempt": 1,
+        "logical_id": "citation_check:faaf718d23b05babca810c32e7c2a5ae04cdf04429336876f6e18c200152e695"
+      },
+      "created_at": "2026-12-15T10:27:04.053084+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 14,
+      "intent_id": "10fc8737-9707-4da2-a1fb-68c218339751",
+      "event_type": "item_completed",
+      "item_id": "citation_check:46c98eed653d86487d4ecc2c72275f9a1a486999d8bce9b311a3bbc23b610eeb",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "citation_check",
+      "attempt": 1,
+      "payload": {
+        "status": "not_executed",
+        "repair_status": "audit_only",
+        "task_attempt": 1,
+        "logical_id": "citation_check:faaf718d23b05babca810c32e7c2a5ae04cdf04429336876f6e18c200152e695"
+      },
+      "created_at": "2026-12-15T10:27:04.053091+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 15,
+      "intent_id": "6cbf5864-ba84-4c2c-bc0b-85a11c1d4877",
+      "event_type": "content_completed",
+      "item_id": "synthesis:af8afdc790efd12753eaea51fcf8616b2f1d45c07d78607ca151a66aa4e951d6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "甲公司收入十亿元",
+        "task_attempt": 1,
+        "logical_id": "synthesis:fa64f7e5f2bf2b3437a79ac183bb158eb8d93691b6dd8fdcb3f7a996cdae5900"
+      },
+      "created_at": "2026-12-15T10:27:04.053098+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 16,
+      "intent_id": "f0714ec4-ddbe-4225-a8c3-35ab7d7fdaa7",
+      "event_type": "content_completed",
+      "item_id": "synthesis:1187d00ecaef0b036b843a6c5bea1a8397bc6c3a212b3a7f8ac94505abc336b6",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "以年度报告为准",
+        "task_attempt": 1,
+        "logical_id": "synthesis:d594a5631dff07881d0a3b5837a3f020b7d555edc5ad3f0630cead9251805de5"
+      },
+      "created_at": "2026-12-15T10:27:04.053105+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 17,
+      "intent_id": "c4bd9946-c011-4228-b307-057d7add2ef5",
+      "event_type": "content_completed",
+      "item_id": "synthesis:0038d027358cf3d71d90e19bd694b9c860f57f232f3bb844f2ed68ca5c3677a1",
+      "parent_item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "content": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:67d07ac8b1252b05dc440a48098b74d237f29e277b42ce77b89f229fa4148f5c"
+      },
+      "created_at": "2026-12-15T10:27:04.053112+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 18,
+      "intent_id": "cd320fd8-df8b-4252-8394-fafddb46adde",
+      "event_type": "item_completed",
+      "item_id": "synthesis:f5fc2b1d77c9edbec9001389ecc3ead8b87eeb00f9dcd90760d015b7b5dafb0b",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "synthesis",
+      "attempt": 1,
+      "payload": {
+        "executive_summary": "甲公司收入十亿元",
+        "conclusions": [
+          {
+            "text": "以年度报告为准"
+          }
+        ],
+        "outlook": "后续跟踪下一年度",
+        "task_attempt": 1,
+        "logical_id": "synthesis:e65c40f691e289044503a8fe941397023d1d053e1f6fd3a33bde1b6d3a7db7b7"
+      },
+      "created_at": "2026-12-15T10:27:04.053119+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 19,
+      "intent_id": "8ed14787-2170-4358-a946-fda28efccf11",
+      "event_type": "item_completed",
+      "item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "revision",
+      "attempt": 1,
+      "payload": {
+        "sections": [
+          "sec_2"
+        ],
+        "task_attempt": 1,
+        "logical_id": "revision:77b39d61b18d7a9a5ab481c90ae167b9f828d69b47668599546db972399235e9"
+      },
+      "created_at": "2026-12-15T10:27:04.053126+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 20,
+      "intent_id": "fa4c24a7-f12c-44e4-9ca7-c0c0b10b6775",
+      "event_type": "item_completed",
+      "item_id": "report:1d33927410b3af178803d1083bf6a1ebdc1507452e6f62486c7ce90d09eb2c56",
+      "parent_item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "item_type": "report",
+      "attempt": 1,
+      "payload": {
+        "agent": "LeadWriter",
+        "content": "## 执行摘要\n\n甲公司收入十亿元\n\n---\n\n## 1 章节 1\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 2 章节 2\n\n编辑后正文。[年度报告](https://example.com/report)\n\n## 3 章节 3\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n---\n\n## 结论与展望\n\n### 核心结论\n\n1. 以年度报告为准\n\n### 未来展望\n\n后续跟踪下一年度",
+        "executive_summary": "甲公司收入十亿元",
+        "conclusions": [
+          "以年度报告为准"
+        ],
+        "claims": [],
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67"
+        },
+        "citation_repair": {
+          "policy": "audit",
+          "status": "audit_only",
+          "before_report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67",
+          "scope": "declared_claims_only",
+          "initial_verification": {
+            "status": "not_executed",
+            "reason": "引用核验开关关闭",
+            "all_claims_checked": false,
+            "declared_claims_checked": false,
+            "stage": "report_claims",
+            "report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67"
+          },
+          "edits": [],
+          "rewrite_calls": 0
+        },
+        "word_count": 210,
+        "references_count": 0,
+        "task_attempt": 1,
+        "logical_id": "report:5c816f81fbc9f575fd8d967db8dfc43820d9a2fe2da87283942ccbb78e8717c5",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.053549+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 21,
+      "intent_id": "63c47aff-dd2b-4a23-b610-1c3b5d3a2672",
+      "event_type": "content_completed",
+      "item_id": "section:a9bab17aeecef111bf35c342a7a1650e5e439c686cced7fe28cb9f27c7bd0234",
+      "parent_item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "编辑后正文。[年度报告](https://example.com/report)",
+        "section_id": "sec_2",
+        "index": 2,
+        "title": "章节 2",
+        "task_attempt": 1,
+        "logical_id": "section:9c15b51355f18001241762a3cf152df7bd3127b7b9aac48d69079927335fa7e0",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.053559+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 22,
+      "intent_id": "f92ab529-cd64-439b-b846-8a00c864361d",
+      "event_type": "item_completed",
+      "item_id": "section:a9bab17aeecef111bf35c342a7a1650e5e439c686cced7fe28cb9f27c7bd0234",
+      "parent_item_id": "revision:87502ed3c5fa6c17f06cf1720bd07a7c35bfb593e450aa4c456586d3b097c0f2",
+      "item_type": "section",
+      "attempt": 1,
+      "payload": {
+        "content": "编辑后正文。[年度报告](https://example.com/report)",
+        "section_id": "sec_2",
+        "index": 2,
+        "title": "章节 2",
+        "word_count": 40,
+        "claims": [],
+        "task_attempt": 1,
+        "logical_id": "section:9c15b51355f18001241762a3cf152df7bd3127b7b9aac48d69079927335fa7e0",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.053565+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 23,
+      "intent_id": "71f7fdce-6022-4bb4-bf64-8571922fcad6",
+      "event_type": "item_completed",
+      "item_id": "stage:47913d5ffb900760110a1313378ad5668d9d80ba5e9b4be549f9a352c72457d5",
+      "parent_item_id": "task:替身用户编辑",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "edit",
+        "title": "开始撰写报告",
+        "phase": "writing",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:15344618e4dbc876cfd24c6a2a65411a045a0d1e2a9a4c063c177ef00e1006b1",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.053570+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 24,
+      "intent_id": "de202fc2-471e-4cb9-988a-8feedfd56a10",
+      "event_type": "item_started",
+      "item_id": "stage:b6bc3bdd88ddfdffb08aad6e085029536d7d58e37194202124cfd6a53c65ed8c",
+      "parent_item_id": "task:替身用户编辑",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "phase": "reviewing",
+        "node": "review",
+        "title": "审核报告",
+        "iteration": 0,
+        "attempt": 2,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:32847012a9ff3e62707e565cd67f7ac66bcdd19996f0f3afa1834be847e2f3f4"
+      },
+      "created_at": "2026-12-15T10:27:04.053931+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 25,
+      "intent_id": "ee1059f3-f63b-4be0-8b22-ea05d30402a4",
+      "event_type": "item_completed",
+      "item_id": "review:dcc2218cf76f2c3423449807c0c21bf44c625d09e909dc23fc7544622721a294",
+      "parent_item_id": "stage:b6bc3bdd88ddfdffb08aad6e085029536d7d58e37194202124cfd6a53c65ed8c",
+      "item_type": "review",
+      "attempt": 1,
+      "payload": {
+        "agent": "CriticMaster",
+        "verdict": "pass",
+        "quality_score": 80.0,
+        "quality_score_status": "derived_from_dimensions",
+        "quality_score_basis": "report_review_3d_100_v1",
+        "quality_dimension_scores": {
+          "readability": 80,
+          "comprehensiveness": 75,
+          "depth": 85
+        },
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67"
+        },
+        "issues_count": 0,
+        "issues": [],
+        "critical_issues": 0,
+        "major_issues": 0,
+        "summary": "替身审核",
+        "strength_points": [],
+        "task_attempt": 1,
+        "logical_id": "review:a749953625167029cfd7763dee5ec618ee2259bbd8ea0933ef56bb6f97ed64ae"
+      },
+      "created_at": "2026-12-15T10:27:04.053942+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 26,
+      "intent_id": "faef76aa-fccb-4307-8a24-f1003ad776fe",
+      "event_type": "item_completed",
+      "item_id": "stage:b6bc3bdd88ddfdffb08aad6e085029536d7d58e37194202124cfd6a53c65ed8c",
+      "parent_item_id": "task:替身用户编辑",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "review",
+        "title": "审核报告",
+        "phase": "reviewing",
+        "iteration": 0,
+        "attempt": 2,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "task_attempt": 1,
+        "logical_id": "node:32847012a9ff3e62707e565cd67f7ac66bcdd19996f0f3afa1834be847e2f3f4",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.054334+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 27,
+      "intent_id": "cc29b7e7-e312-4bf0-b27e-ae1326f999d4",
+      "event_type": "item_completed",
+      "item_id": "stage:688962976e388fde55b2eb4d46b58fa23097f318887cec951b019b83c44bad4c",
+      "parent_item_id": "task:替身用户编辑",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "finish",
+        "phase": "completed",
+        "title": "收尾",
+        "iteration": 0,
+        "attempt": 1,
+        "progress": {
+          "queries": 0,
+          "sources": 1,
+          "facts": 1,
+          "references": 0
+        },
+        "completion_reason": "passed",
+        "task_attempt": 1,
+        "logical_id": "node:7650cd2c41822fbf9db11e1d84ff8e72c624da3bcd637b87605259e9ce702f36",
+        "persistence": {
+          "kind": "checkpoint"
+        }
+      },
+      "created_at": "2026-12-15T10:27:04.054855+00:00"
+    },
+    {
+      "task_id": "替身用户编辑",
+      "seq": 28,
+      "intent_id": "fc0fb492-f528-4197-9288-9b5b3eba69d3",
+      "event_type": "task_completed",
+      "item_id": "task:替身用户编辑",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "checkpoint_id": "1f1f8721-233e-69b8-8003-247512a3283e",
+        "graph_version": "outline-evidence-v1-review-3d",
+        "final_report": "## 执行摘要\n\n甲公司收入十亿元\n\n---\n\n## 1 章节 1\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n## 2 章节 2\n\n编辑后正文。[年度报告](https://example.com/report)\n\n## 3 章节 3\n\n新正文。年度报告（来源待核验）清除外链（来源待核验）\n\n---\n\n## 结论与展望\n\n### 核心结论\n\n1. 以年度报告为准\n\n### 未来展望\n\n后续跟踪下一年度",
+        "references": [],
+        "completion_reason": "passed",
+        "quality_score": 80.0,
+        "quality_score_status": "derived_from_dimensions",
+        "quality_score_basis": "report_review_3d_100_v1",
+        "quality_dimension_scores": {
+          "readability": 80,
+          "comprehensiveness": 75,
+          "depth": 85
+        },
+        "quality_verdict": "pass",
+        "citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false,
+          "stage": "report_claims",
+          "report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67"
+        },
+        "unresolved_issues": 0,
+        "critic_feedback": [],
+        "writer_revision_records": [],
+        "writer_feedback_responses": [
+          {
+            "issue_id": "user_edit",
+            "status": "addressed",
+            "locations": [
+              {
+                "section_id": "sec_2",
+                "revised_quote": "编辑后正文"
+              }
+            ],
+            "change_description": "调整第二章",
+            "evidence": [],
+            "evidence_summary": "沿用原文",
+            "remaining_gaps": "无",
+            "acceptance_check": "第二章正文已更新",
+            "iteration": 0,
+            "evidence_excerpts": [],
+            "content_hashes": {
+              "sec_2": "b9c207054188b1dbc0e57d0a7d1e372cb8c60727f848b3ae1c466af447dd869a"
+            }
+          }
+        ],
+        "citation_verification_config": {
+          "scout_facts": false,
+          "report_claims": false
+        },
+        "scout_citation_verification": {
+          "status": "not_executed",
+          "reason": "引用核验开关关闭",
+          "all_claims_checked": false,
+          "declared_claims_checked": false
+        },
+        "citation_repair": {
+          "policy": "audit",
+          "status": "audit_only",
+          "before_report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67",
+          "scope": "declared_claims_only",
+          "initial_verification": {
+            "status": "not_executed",
+            "reason": "引用核验开关关闭",
+            "all_claims_checked": false,
+            "declared_claims_checked": false,
+            "stage": "report_claims",
+            "report_sha256": "c1232fca5dcbb81820e09bc82f18e1df12a46b86b659ca910456f72ab76ced67"
+          },
+          "edits": [],
+          "rewrite_calls": 0
+        },
+        "iterations": 0,
+        "facts_count": 1,
+        "allowed_domains": [],
+        "claims": [],
+        "verified_citation_bindings": [],
+        "retrieved_citation_bindings": [],
+        "citation_retrieval_status": {},
+        "evidence_extraction_metrics": [
+          {
+            "document_id": "doc_f18ac1e28f50fd49ca8c43ca",
+            "model": "qwen3.7-plus",
+            "prompt_version": "outline-extraction-v2",
+            "batch": 1,
+            "split_path": "",
+            "input_budget": 65536,
+            "status": "completed",
+            "input_tokens": 300,
+            "proposed": 3,
+            "accepted": 2,
+            "duplicates": 1,
+            "rejected": [
+              "sentence_not_found"
+            ]
+          }
+        ],
+        "research_contract": {
+          "version": 1,
+          "query": "比较公司营业收入",
+          "active_constraints": {},
+          "original_query": "比较公司营业收入"
+        },
+        "execution_plan": "edit",
+        "session_task": {},
+        "session_task_metrics": {},
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.055103+00:00"
+    }
+  ],
+  "替身接管取消": [
+    {
+      "task_id": "替身接管取消",
+      "seq": 1,
+      "intent_id": "d4ae73e8-3f75-4e2d-964f-870c92b8fbe7",
+      "event_type": "item_started",
+      "item_id": "task:替身接管取消",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.055225+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 2,
+      "intent_id": "8fdad9f2-8666-4998-bfbd-a23c0c8452fc",
+      "event_type": "item_started",
+      "item_id": "stage:3a89629c29c5094d7e54bfde5dbf47f80aa30ed86ad218cc1d3cf6dcb107af9b",
+      "parent_item_id": "task:替身接管取消",
+      "item_type": "stage",
+      "attempt": 1,
+      "payload": {
+        "node": "research",
+        "title": "搜集",
+        "task_attempt": 1,
+        "logical_id": "node:eea0dea9203c5cf89b99cca55c2c1cb68902085f322f2d2da7b124f118c94877"
+      },
+      "created_at": "2026-12-15T10:27:04.055244+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 3,
+      "intent_id": "8e2d0e8c-368e-4d5d-973d-60b8eefeec0c",
+      "event_type": "item_started",
+      "item_id": "round:a48829638643503c2e9ff4495e60c048ec85bcbe4b0ceb3fca313d8db0f3c9b7",
+      "parent_item_id": "stage:3a89629c29c5094d7e54bfde5dbf47f80aa30ed86ad218cc1d3cf6dcb107af9b",
+      "item_type": "round",
+      "attempt": 1,
+      "payload": {
+        "round": 1,
+        "task_attempt": 1,
+        "logical_id": "round:a55d066ecd6c401a75508d41450a4cfd69cbecf76bcbad9f7fa41548d72f6986"
+      },
+      "created_at": "2026-12-15T10:27:04.055268+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 4,
+      "intent_id": "57008439-757a-4beb-8d5a-3f03d9d86ff1",
+      "event_type": "item_started",
+      "item_id": "webpage:3ff8e6fa26a8bf410817d1574644c443debc92318f079a13322f96a75c96e533",
+      "parent_item_id": "round:a48829638643503c2e9ff4495e60c048ec85bcbe4b0ceb3fca313d8db0f3c9b7",
+      "item_type": "webpage",
+      "attempt": 1,
+      "payload": {
+        "title": "测试网页",
+        "url": "https://example.com/report",
+        "task_attempt": 1,
+        "logical_id": "webpage:0498daec3f012d72ab533aa16741d648dd5f479f1ef7b28cb0fbf1dec77c72fc"
+      },
+      "created_at": "2026-12-15T10:27:04.055278+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 5,
+      "intent_id": "0ed16eb6-3de5-4047-acf7-dd1cead781cd",
+      "event_type": "item_started",
+      "item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "parent_item_id": "webpage:3ff8e6fa26a8bf410817d1574644c443debc92318f079a13322f96a75c96e533",
+      "item_type": "webpage_batch",
+      "attempt": 1,
+      "payload": {
+        "task_attempt": 1,
+        "logical_id": "webpage_batch:641dc3b20d3adc6802f1f7d756db41f1306225007c40e06820605304035bb5f5"
+      },
+      "created_at": "2026-12-15T10:27:04.055288+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 6,
+      "intent_id": "a772015b-26f9-4df2-bd67-c85635dbf209",
+      "event_type": "item_started",
+      "item_id": "evidence:3e808c35736bcca89b0424177bf164088389a780382daa324b8ba2e855b4e82a",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 1,
+        "task_attempt": 1,
+        "logical_id": "evidence:56a2973d902b9fd01b49127d7a490ef87aca54e64ec7dad4c45c234a6b397641"
+      },
+      "created_at": "2026-12-15T10:27:04.055302+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 7,
+      "intent_id": "b3b1cd80-82d2-4654-a198-0e8121c1fece",
+      "event_type": "content_delta",
+      "item_id": "evidence:3e808c35736bcca89b0424177bf164088389a780382daa324b8ba2e855b4e82a",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:56a2973d902b9fd01b49127d7a490ef87aca54e64ec7dad4c45c234a6b397641"
+      },
+      "created_at": "2026-12-15T10:27:04.055311+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 8,
+      "intent_id": "9f6cad29-da0a-4331-80f4-6bee35dcb960",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:3e808c35736bcca89b0424177bf164088389a780382daa324b8ba2e855b4e82a",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "sentence_not_found",
+        "reason_text": "未找到对应原文",
+        "display_id": "evidence:3e808c35736bcca89b0424177bf164088389a780382daa324b8ba2e855b4e82a",
+        "task_attempt": 1,
+        "logical_id": "evidence:56a2973d902b9fd01b49127d7a490ef87aca54e64ec7dad4c45c234a6b397641"
+      },
+      "created_at": "2026-12-15T10:27:04.055323+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 9,
+      "intent_id": "01205a9f-0b6e-4534-b76b-4a3c3cc2df1e",
+      "event_type": "item_started",
+      "item_id": "evidence:94f0119c3f5958140f33d0343cea8aebf3c577fbb8f0ebb3df81976334f31649",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 2,
+        "task_attempt": 1,
+        "logical_id": "evidence:2ccffa099fcce665ce8e45cb1016c845f1354a82c2338a648892455cd7f7e91b"
+      },
+      "created_at": "2026-12-15T10:27:04.055337+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 10,
+      "intent_id": "7c55452a-39e2-4a2e-9a69-85c86b5bd56a",
+      "event_type": "content_delta",
+      "item_id": "evidence:94f0119c3f5958140f33d0343cea8aebf3c577fbb8f0ebb3df81976334f31649",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:2ccffa099fcce665ce8e45cb1016c845f1354a82c2338a648892455cd7f7e91b"
+      },
+      "created_at": "2026-12-15T10:27:04.055345+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 11,
+      "intent_id": "03708245-08c1-493a-80ec-0c73d0963760",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:94f0119c3f5958140f33d0343cea8aebf3c577fbb8f0ebb3df81976334f31649",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "invalid_section",
+        "reason_text": "关联章节无效",
+        "display_id": "evidence:94f0119c3f5958140f33d0343cea8aebf3c577fbb8f0ebb3df81976334f31649",
+        "task_attempt": 1,
+        "logical_id": "evidence:2ccffa099fcce665ce8e45cb1016c845f1354a82c2338a648892455cd7f7e91b"
+      },
+      "created_at": "2026-12-15T10:27:04.055356+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 12,
+      "intent_id": "464ce22a-7804-4ff3-a5a1-d163ceec01d4",
+      "event_type": "item_started",
+      "item_id": "evidence:4233c27e15ebb317f752b4dea201f3904fe41cfb42b1d4a1ec22d6772633a918",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 3,
+        "task_attempt": 1,
+        "logical_id": "evidence:97a8eaa6f8bb76d6f5e4a2570da311685684f054202ac47b7ce1366fc037d475"
+      },
+      "created_at": "2026-12-15T10:27:04.055369+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 13,
+      "intent_id": "f745395a-c9a9-4c3f-add5-4a898cbb1811",
+      "event_type": "content_delta",
+      "item_id": "evidence:4233c27e15ebb317f752b4dea201f3904fe41cfb42b1d4a1ec22d6772633a918",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:97a8eaa6f8bb76d6f5e4a2570da311685684f054202ac47b7ce1366fc037d475"
+      },
+      "created_at": "2026-12-15T10:27:04.055378+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 14,
+      "intent_id": "1f8f4470-c74f-4d1f-9280-dd99d1b02b7e",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:4233c27e15ebb317f752b4dea201f3904fe41cfb42b1d4a1ec22d6772633a918",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "out_of_scope",
+        "reason_text": "来源不在允许的网站范围内",
+        "display_id": "evidence:4233c27e15ebb317f752b4dea201f3904fe41cfb42b1d4a1ec22d6772633a918",
+        "task_attempt": 1,
+        "logical_id": "evidence:97a8eaa6f8bb76d6f5e4a2570da311685684f054202ac47b7ce1366fc037d475"
+      },
+      "created_at": "2026-12-15T10:27:04.055388+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 15,
+      "intent_id": "20fd18bf-0350-4807-84b3-a475a550b9d9",
+      "event_type": "item_started",
+      "item_id": "evidence:cd35bc38ddb026a1dc5c2506653875a4c35b5a095e977e9d3f92c83ea72b819f",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 4,
+        "task_attempt": 1,
+        "logical_id": "evidence:199d88ff5ad75df9b00d500c0317734c5d84419e16a9bcf1c5ab47e05a19e2a7"
+      },
+      "created_at": "2026-12-15T10:27:04.055401+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 16,
+      "intent_id": "5b764fc6-a63f-4821-946c-275893e08c08",
+      "event_type": "content_delta",
+      "item_id": "evidence:cd35bc38ddb026a1dc5c2506653875a4c35b5a095e977e9d3f92c83ea72b819f",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:199d88ff5ad75df9b00d500c0317734c5d84419e16a9bcf1c5ab47e05a19e2a7"
+      },
+      "created_at": "2026-12-15T10:27:04.055409+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 17,
+      "intent_id": "920bf411-60d1-4504-8a16-a97088f86811",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:cd35bc38ddb026a1dc5c2506653875a4c35b5a095e977e9d3f92c83ea72b819f",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "truncated",
+        "reason_text": "未完成",
+        "display_id": "evidence:cd35bc38ddb026a1dc5c2506653875a4c35b5a095e977e9d3f92c83ea72b819f",
+        "task_attempt": 1,
+        "logical_id": "evidence:199d88ff5ad75df9b00d500c0317734c5d84419e16a9bcf1c5ab47e05a19e2a7"
+      },
+      "created_at": "2026-12-15T10:27:04.055420+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 18,
+      "intent_id": "a69d3219-633f-4636-979e-6b61632f191c",
+      "event_type": "item_started",
+      "item_id": "evidence:da799e7726e28419e34ab5652f63d41826e9fed150e9d60f4e49534f5c50615c",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 5,
+        "task_attempt": 1,
+        "logical_id": "evidence:453bf8af85fbe4690c0cc41a6b6aef0272ca8c8195deed9adafe7dc38accd597"
+      },
+      "created_at": "2026-12-15T10:27:04.055433+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 19,
+      "intent_id": "e2a616c5-ac55-4ae5-b663-ee1e12d8e3c9",
+      "event_type": "content_delta",
+      "item_id": "evidence:da799e7726e28419e34ab5652f63d41826e9fed150e9d60f4e49534f5c50615c",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:453bf8af85fbe4690c0cc41a6b6aef0272ca8c8195deed9adafe7dc38accd597"
+      },
+      "created_at": "2026-12-15T10:27:04.055441+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 20,
+      "intent_id": "1a65eb9d-05da-4125-a58c-50e344014ee9",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:da799e7726e28419e34ab5652f63d41826e9fed150e9d60f4e49534f5c50615c",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "invalid_requirement",
+        "reason_text": "关联要求无效",
+        "display_id": "evidence:da799e7726e28419e34ab5652f63d41826e9fed150e9d60f4e49534f5c50615c",
+        "task_attempt": 1,
+        "logical_id": "evidence:453bf8af85fbe4690c0cc41a6b6aef0272ca8c8195deed9adafe7dc38accd597"
+      },
+      "created_at": "2026-12-15T10:27:04.055452+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 21,
+      "intent_id": "6cd61c9a-3c56-4126-9856-a5f23abbf737",
+      "event_type": "item_started",
+      "item_id": "evidence:16af3b48df9f7d57abb05026a35078d9afce44091eb91e7c9381e9f0b1911587",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 6,
+        "task_attempt": 1,
+        "logical_id": "evidence:02c07b63ec1c21524fa3aa125fd0303919980a4012bee682de2aae3e418ac589"
+      },
+      "created_at": "2026-12-15T10:27:04.055464+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 22,
+      "intent_id": "d6b9ce54-a5be-4ceb-8791-5b3be9007809",
+      "event_type": "content_delta",
+      "item_id": "evidence:16af3b48df9f7d57abb05026a35078d9afce44091eb91e7c9381e9f0b1911587",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "text": "证据候选片段",
+        "task_attempt": 1,
+        "logical_id": "evidence:02c07b63ec1c21524fa3aa125fd0303919980a4012bee682de2aae3e418ac589"
+      },
+      "created_at": "2026-12-15T10:27:04.055473+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 23,
+      "intent_id": "38c6d0a3-b37b-4a4a-9430-2dad1c57453f",
+      "event_type": "evidence_rejected",
+      "item_id": "evidence:16af3b48df9f7d57abb05026a35078d9afce44091eb91e7c9381e9f0b1911587",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "reason_code": "invalid_format",
+        "reason_text": "格式不完整",
+        "display_id": "evidence:16af3b48df9f7d57abb05026a35078d9afce44091eb91e7c9381e9f0b1911587",
+        "task_attempt": 1,
+        "logical_id": "evidence:02c07b63ec1c21524fa3aa125fd0303919980a4012bee682de2aae3e418ac589"
+      },
+      "created_at": "2026-12-15T10:27:04.055483+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 24,
+      "intent_id": "8bc000b6-6a30-4123-9f40-d496cbb7c18c",
+      "event_type": "retrying",
+      "item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "parent_item_id": "webpage:3ff8e6fa26a8bf410817d1574644c443debc92318f079a13322f96a75c96e533",
+      "item_type": "webpage_batch",
+      "attempt": 1,
+      "payload": {
+        "attempt": 2,
+        "split_paths": [
+          "0",
+          "1"
+        ],
+        "retained_count": 1,
+        "task_attempt": 1,
+        "logical_id": "webpage_batch:641dc3b20d3adc6802f1f7d756db41f1306225007c40e06820605304035bb5f5"
+      },
+      "created_at": "2026-12-15T10:27:04.055493+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 25,
+      "intent_id": "9bf3b6fc-aec1-4c5b-9509-f2bf5119881f",
+      "event_type": "item_started",
+      "item_id": "evidence:1552081dd2c8dda027ee36b4f0baacf457f4bd9a0153b6d5e3c9691a88e54514",
+      "parent_item_id": "webpage_batch:923e8023c504bdc0b1dd435ee5912761d36961f6003db8aa8aa77735838cd9aa",
+      "item_type": "evidence",
+      "attempt": 1,
+      "payload": {
+        "index": 9,
+        "task_attempt": 1,
+        "logical_id": "evidence:6bf1945aeb2da2e7c80769c4a30cdb97f3e8aac4f9295f6951f78b99d17e06f5"
+      },
+      "created_at": "2026-12-15T10:27:04.055505+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 26,
+      "intent_id": "bacedcaf-147f-45f9-b69e-459957ad5e76",
+      "event_type": "retrying",
+      "item_id": "task:替身接管取消",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 2,
+      "payload": {
+        "from_attempt": 1,
+        "to_attempt": 2,
+        "task_attempt": 2
+      },
+      "created_at": "2026-12-15T10:27:04.055512+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 27,
+      "intent_id": "288a1d21-7e6d-4559-a429-4f0bff5e6f27",
+      "event_type": "item_started",
+      "item_id": "task:替身接管取消",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 2,
+      "payload": {
+        "resumed": true,
+        "task_attempt": 2
+      },
+      "created_at": "2026-12-15T10:27:04.055519+00:00"
+    },
+    {
+      "task_id": "替身接管取消",
+      "seq": 28,
+      "intent_id": "59a6f175-7c20-4446-8a21-8b31a05cad43",
+      "event_type": "task_failed",
+      "item_id": "task:替身接管取消",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 2,
+      "payload": {
+        "reason": "已取消",
+        "error_code": "cancelled",
+        "task_attempt": 2
+      },
+      "created_at": "2026-12-15T10:27:04.055525+00:00"
+    }
+  ],
+  "替身任务失败": [
+    {
+      "task_id": "替身任务失败",
+      "seq": 1,
+      "intent_id": "42df83af-7b11-4a87-9f37-2c3d58ce28e1",
+      "event_type": "item_started",
+      "item_id": "task:替身任务失败",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.055532+00:00"
+    },
+    {
+      "task_id": "替身任务失败",
+      "seq": 2,
+      "intent_id": "7e91fea4-fc28-45ff-bee9-3c2bda6e1517",
+      "event_type": "task_failed",
+      "item_id": "task:替身任务失败",
+      "parent_item_id": null,
+      "item_type": "task",
+      "attempt": 1,
+      "payload": {
+        "reason": "替身失败",
+        "error_code": "task_execution_failed",
+        "task_attempt": 1
+      },
+      "created_at": "2026-12-15T10:27:04.055538+00:00"
+    }
+  ]
+}

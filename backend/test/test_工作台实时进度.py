@@ -1,16 +1,13 @@
 """阶段中途可见计数、检查点隔离与旧进度淘汰。"""
 import asyncio
-import logging
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from eval.tests.test_单主链路图 import make_agents, passthrough_stage
 from langgraph.checkpoint.memory import InMemorySaver
 from service.deep_research_v2.graph import build_graph, graph_config, pack_state
-from service.deep_research_v2.agents.base import BaseAgent
 from service.deep_research_v2.state import create_initial_state
 from service.deep_research_v2.progress import pending_progress
 
@@ -36,14 +33,16 @@ class LiveGraphTests(unittest.IsolatedAsyncioTestCase):
         release = asyncio.Event()
         observed = asyncio.Event()
         events = []
-        fake = SimpleNamespace(name='DeepScout', logger=logging.getLogger(__name__))
 
         class Scout:
             async def process(self, state):
                 state['search_budget'] = {'queries': [{'query': 'q'}]}
                 state['raw_sources'] = [{'id': 's1', 'content': '正文'}]
                 state['facts'] = [{'id': 'f1'}]
-                BaseAgent.add_message(fake, state, 'research_progress', {})
+                page = state['_stage_item'].child('webpage', '测试原文')
+                page.emit(state, 'item_started', title='测试原文')
+                page.emit(state, 'item_completed', document_id='s1')
+                page.child('evidence', 'f1').emit(state, 'content_completed', evidence_id='f1', content='原文证据')
                 await release.wait()
                 return state
 
@@ -56,7 +55,7 @@ class LiveGraphTests(unittest.IsolatedAsyncioTestCase):
             async for event in graph.astream(pack_state(create_initial_state('q', 's', ['who.int'])),
                                              config=config, stream_mode='custom', durability='sync'):
                 events.append(event)
-                if event['type'] == 'research_progress':
+                if event.get('item_type') == 'evidence':
                     observed.set()
 
         task = asyncio.create_task(consume())
@@ -66,9 +65,11 @@ class LiveGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot.values['research']['facts'], [])
             self.assertEqual(snapshot.next, ('research',))
             state = {'pending_nodes': list(snapshot.next), 'draft': snapshot.values['research']}
-            live = next(e for e in events if e['type'] == 'research_progress')
+            live = next(e["payload"] for e in events
+                        if e["item_type"] == "stage" and e["payload"].get("node") == "research")
             self.assertEqual(pending_progress(state, live)['counts'], {
-                'queries': 1, 'sources': 1, 'facts': 1, 'references': 0})
+                'queries': 0, 'sources': 0, 'facts': 0, 'references': 0})
+            self.assertEqual(events[-1]["payload"]["evidence_id"], 'f1')
             # 事件保存的是数值快照，后续执行不会更改历史观察。
             release.set()
             await asyncio.wait_for(task, 5)

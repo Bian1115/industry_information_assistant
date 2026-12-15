@@ -234,7 +234,7 @@ class CurrentServiceIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(snapshot.next, ())
                 return kwargs["recorder"].record(build_complete_event(
                     snapshot.values["research"], task_id=kwargs["task_id"],
-                    checkpoint_id=checkpoint_id_of(snapshot)))
+                    checkpoint_id=checkpoint_id_of(snapshot), attempt=1))
             return commit
 
         service = service_module.DeepResearchV2Service(checkpointer=InMemorySaver())

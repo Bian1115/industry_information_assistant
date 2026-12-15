@@ -193,8 +193,8 @@ export interface ResearchRunState {
 export function getResearchRunState(sessionId: string, taskId: string) {
   return request.get<{ state: ResearchRunState }>(
     `/sessions/${sessionId}/tasks/${encodeURIComponent(taskId)}/research-state`,
-    // 页面资料读取与订阅是独立消费者，不能互相中止请求。
-    { loading: false, cancelRepeat: false },
+    // 资料读取独立于订阅，失败由工作台提示。
+    { loading: false, cancelRepeat: false, errorToast: false },
   )
 }
 

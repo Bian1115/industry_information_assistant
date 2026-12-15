@@ -11,7 +11,6 @@ DeepResearch V2.0 - 深度侦探 Agent (DeepScout)
 4. 知识入库 - 保存原文与章节关联，由 Writer 检索使用
 """
 
-import uuid
 import asyncio
 import hashlib
 import json
@@ -26,6 +25,7 @@ from datetime import datetime
 from .base import BaseAgent
 from ..研究流式输出 import DisplayItem
 from service.research_events import ResearchEventPersistenceError, TaskLeaseLost
+from service.research_control import ResearchCancelledError
 from ..issue_workflow import section_issues
 from service.web_reader_service import (
     WEB_READER_FAILURE_CATEGORIES,
@@ -126,9 +126,6 @@ class DeepScout(BaseAgent):
     - 信源评级：对来源进行可信度评分
     - 并行搜索：同时执行多个搜索任务
     """
-
-
-
 
 
     DEEP_READ_PROMPT = """你是一位专业的文档分析师，擅长从长文本中提取关键信息。
@@ -290,7 +287,7 @@ URL: {url}
         # 检索和读取共用本次运行的范围；空列表表示全网。
         from ..outline_evidence import remap_inherited_evidence
         await remap_inherited_evidence(self, state)
-        domains = self._bind_source_scope(state)
+        self._bind_source_scope(state)
 
         # 处理补充搜索阶段（审核后回退）
         if state["phase"] == ResearchPhase.RE_RESEARCHING.value:
@@ -310,70 +307,42 @@ URL: {url}
             return state
 
         round_item = self._round_item(state)
-        round_item.emit(state, "item_started", title="信息检索")
-        attempt_start = len(state.get("web_reader_attempts", []))
-        initial_facts = {fact["id"] for fact in state.get("facts", [])}
-        subtitle = "指定网站检索（" + "、".join(domains) + "）" if domains else "全网检索"
+        round_item.emit(state, "item_started", title="信息检索", round=int(state.get("iteration") or 0) + 1)
+        try:
+            attempt_start = len(state.get("web_reader_attempts", []))
+            initial_facts = {fact["id"] for fact in state.get("facts", [])}
 
-        # 发送 research_step 开始事件
-        self.add_message(state, "research_step", {
-            "step_id": f"step_searching_{uuid.uuid4().hex[:8]}",
-            "step_type": "searching",
-            "title": "信息检索",
-            "subtitle": subtitle,
-            "status": "running",
-            "stats": {"sections_count": len(pending_sections), "results_count": 0},
-            "allowed_domains": list(domains),
-        })
 
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": f"开始{'在 ' + str(len(domains)) + ' 个指定网站检索' if domains else '全网检索'}，共 {len(pending_sections)} 个章节待研究...",
-        })
+            # 分批研究所有待处理章节。旧逻辑只取 [:3]，大纲超过
+            # 3 章时后半部分永远没有专属检索素材，Writer 却仍会继续写，
+            # 最终表现为“引用很多，但关键章节无证据”。仍以 3 为并发上限，
+            # 但逐批执行到全部章节完成，避免一次性压垮搜索 API。
+            # Bocha 对短时突发请求会返回 429。这里用单章串行，
+            # 结合 _execute_search 里的全局速率锁与指数退避，优先保证
+            # 证据覆盖完整，而不是在限流时静默丢失整章素材。
+            batch_size = 1
+            for start in range(0, len(pending_sections), batch_size):
+                batch = pending_sections[start:start + batch_size]
+                await asyncio.gather(*(
+                    self._research_section(state, section) for section in batch
+                ))
 
-        # 分批研究所有待处理章节。旧逻辑只取 [:3]，大纲超过
-        # 3 章时后半部分永远没有专属检索素材，Writer 却仍会继续写，
-        # 最终表现为“引用很多，但关键章节无证据”。仍以 3 为并发上限，
-        # 但逐批执行到全部章节完成，避免一次性压垮搜索 API。
-        # Bocha 对短时突发请求会返回 429。这里用单章串行，
-        # 结合 _execute_search 里的全局速率锁与指数退避，优先保证
-        # 证据覆盖完整，而不是在限流时静默丢失整章素材。
-        batch_size = 1
-        for start in range(0, len(pending_sections), batch_size):
-            batch = pending_sections[start:start + batch_size]
-            await asyncio.gather(*(
-                self._research_section(state, section) for section in batch
-            ))
+            evidence_stats = bind_verified_evidence(state)
+            if evidence_stats["facts_removed"]:
+                self.logger.info(
+                    "证据门禁移除 %s 条仅由搜索摘要支持的事实",
+                    evidence_stats["facts_removed"],
+                )
+            self._update_evidence_coverage(state)
 
-        evidence_stats = bind_verified_evidence(state)
-        if evidence_stats["facts_removed"]:
-            self.logger.info(
-                "证据门禁移除 %s 条仅由搜索摘要支持的事实",
-                evidence_stats["facts_removed"],
-            )
-        self._update_evidence_coverage(state)
-        reader_stats = state.get("web_reader_stats", {})
 
-        # 发送 research_step 完成事件
-        self.add_message(state, "research_step", {
-            "step_type": "searching",
-            "title": "信息检索",
-            "subtitle": "全网深度搜索",
-            "status": "completed",
-            "stats": {
-                "results_count": len(state.get("raw_sources", [])),
-                "sources_count": len(state.get("raw_sources", [])),
-                "reader_urls_total": reader_stats.get("urls_total", 0),
-                "reader_invalid_urls": reader_stats.get("urls_invalid", 0),
-                "reader_invalid_ratio": reader_stats.get("invalid_ratio", 0.0),
-                "reader_failure_categories": reader_stats.get("failure_categories", {}),
-            }
-        })
+            round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
 
-        # 发送搜索结果事件供前端详情面板展示
-        round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
-        self._emit_search_results_event(state)
-
+        except (ResearchCancelledError, TaskLeaseLost, ResearchEventPersistenceError):
+            raise
+        except Exception as exc:
+            round_item.emit(state, "item_failed", reason=str(exc))
+            raise
         return state
 
     @staticmethod
@@ -511,106 +480,65 @@ URL: {url}
         self.logger.info(f"Starting supplementary research with {len(pending_queries)} queries")
 
         round_item = self._round_item(state)
-        round_item.emit(state, "item_started", title="补充搜索")
-        attempt_start = len(state.get("web_reader_attempts", []))
-        initial_facts = {fact["id"] for fact in state.get("facts", [])}
+        round_item.emit(state, "item_started", title="补充搜索", round=int(state.get("iteration") or 0) + 1)
+        try:
+            attempt_start = len(state.get("web_reader_attempts", []))
+            initial_facts = {fact["id"] for fact in state.get("facts", [])}
 
-        # 发送 research_step 开始事件
-        self.add_message(state, "research_step", {
-            "step_id": f"step_supplementary_{uuid.uuid4().hex[:8]}",
-            "step_type": "searching",
-            "title": "补充搜索",
-            "subtitle": "针对性信息补充",
-            "status": "running",
-            "stats": {"queries_count": len(pending_queries), "results_count": 0}
-        })
 
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": f"根据本次补证任务，开始补充搜索 {len(pending_queries)} 个问题..."
-        })
+            # 执行补充搜索
 
-        # 执行补充搜索
-        initial_source_ids = {source.get("document_id") for source in state.get("raw_sources", [])}
-
-        for index, (query, task) in enumerate(zip(pending_queries, research_tasks)):
-            # 按位置配对，避免两个任务用同一条检索词时把问题 ID 和章节串错。
-            target_sections = re.findall(
-                r"sec_[A-Za-z0-9_]+", str(task.get("target_section") or "")
-            )
-            target_section = target_sections[0] if target_sections else ""
-            self.add_message(state, "action", {
-                "agent": self.name,
-                "tool": "supplementary_search",
-                "query": query
-            })
-
-            # 执行搜索
-            display_key = ("supplementary", index)
-            results = await self._execute_search(query, count=8, state=state, display_key=display_key)
-            verified_results = []
-            if results:
-                await self._enrich_results_with_full_text(
-                    state, results, section_id=target_section, limit=6, display_key=display_key
+            for index, (query, task) in enumerate(zip(pending_queries, research_tasks)):
+                # 按位置配对，避免两个任务用同一条检索词时把问题 ID 和章节串错。
+                target_sections = re.findall(
+                    r"sec_[A-Za-z0-9_]+", str(task.get("target_section") or "")
                 )
-                verified_results = [
-                    result for result in results if result.get("reader_verified")
-                ]
-                if verified_results:
-                    await self._store_collected_sources(
-                        state, verified_results, target_sections,
-                        is_supplementary=True, critic_issue_id=task.get("issue_id"),
-                        **({"task_origin": task["origin"]} if task.get("origin") else {}),
+                target_section = target_sections[0] if target_sections else ""
+
+                # 执行搜索
+                display_key = ("supplementary", index)
+                results = await self._execute_search(query, count=8, state=state, display_key=display_key)
+                verified_results = []
+                if results:
+                    await self._enrich_results_with_full_text(
+                        state, results, section_id=target_section, limit=6, display_key=display_key
                     )
-            if task.get("issue_id"):
-                state.setdefault("issue_search_results", {})[task["issue_id"]] = {
-                    "iteration": int(state.get("iteration", 0)), "query": query,
-                    "status": "sources_collected" if verified_results else "no_usable_evidence",
-                    "sources": [{"document_id": item.get("document_id"),
-                                 "url": item.get("url"), "title": item.get("title")}
-                                for item in verified_results],
-                    "meaning": "仅记录已读取来源；哪些命题被支持、仍缺什么，须依据实际原文逐项说明。",
-                    "acceptance_criteria": task.get("acceptance", ""),
-                }
+                    verified_results = [
+                        result for result in results if result.get("reader_verified")
+                    ]
+                    if verified_results:
+                        await self._store_collected_sources(
+                            state, verified_results, target_sections,
+                            is_supplementary=True, critic_issue_id=task.get("issue_id"),
+                            **({"task_origin": task["origin"]} if task.get("origin") else {}),
+                        )
+                if task.get("issue_id"):
+                    state.setdefault("issue_search_results", {})[task["issue_id"]] = {
+                        "iteration": int(state.get("iteration", 0)), "query": query,
+                        "status": "sources_collected" if verified_results else "no_usable_evidence",
+                        "sources": [{"document_id": item.get("document_id"),
+                                     "url": item.get("url"), "title": item.get("title")}
+                                    for item in verified_results],
+                        "meaning": "仅记录已读取来源；哪些命题被支持、仍缺什么，须依据实际原文逐项说明。",
+                        "acceptance_criteria": task.get("acceptance", ""),
+                    }
 
-        # 任务已执行，清空待办；失败时不会走到这里，任务保留供恢复后重试。
-        state["pending_research_tasks"] = []
+            # 任务已执行，清空待办；失败时不会走到这里，任务保留供恢复后重试。
+            state["pending_research_tasks"] = []
 
-        # 发送完成事件
-        new_sources_count = sum(
-            source.get("document_id") not in initial_source_ids
-            for source in state.get("raw_sources", [])
-        )
-        self.add_message(state, "research_step", {
-            "step_type": "searching",
-            "title": "补充搜索",
-            "subtitle": "针对性信息补充",
-            "status": "completed",
-            "stats": {
-                "results_count": new_sources_count,
-                "sources_count": new_sources_count
-            }
-        })
+            # 补搜后重新执行全文证据门禁。
+            bind_verified_evidence(state)
+            round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
 
-        self.add_message(state, "observation", {
-            "agent": self.name,
-            "content": f"补充搜索完成，新增 {new_sources_count} 篇原文，供 Writer 直接检索"
-        })
-
-        # 发送更新后的搜索结果。补充搜索也必须重新执行全文证据门禁，
-        # 否则只凭摘要新增的事实会在修订阶段重新混入报告。
-        bind_verified_evidence(state)
-        round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
-        self._emit_search_results_event(state)
-        self._update_evidence_coverage(state)
-        # 补搜的意义在于让报告用上新证据。不清理章节状态的话，Writer 会跳过
-        # 已经 drafted/final 的章节，补搜结果只进了原文库却进不了正文。
-        reopened = reopen_sections_for_rewrite(state, self._reopen_targets(state, research_tasks))
-        if reopened:
-            self.add_message(state, "thought", {
-                "agent": self.name,
-                "content": f"补搜完成，已重置 {len(reopened)} 个章节以便结合新证据重写",
-            })
+            self._update_evidence_coverage(state)
+            # 补搜的意义在于让报告用上新证据。不清理章节状态的话，Writer 会跳过
+            # 已经 drafted/final 的章节，补搜结果只进了原文库却进不了正文。
+            reopen_sections_for_rewrite(state, self._reopen_targets(state, research_tasks))
+        except (ResearchCancelledError, TaskLeaseLost, ResearchEventPersistenceError):
+            raise
+        except Exception as exc:
+            round_item.emit(state, "item_failed", reason=str(exc))
+            raise
         return state
 
     @staticmethod
@@ -925,7 +853,6 @@ URL: {url}
                 item.pop(key, None)
         self._update_web_reader_stats(state)
 
-        self.add_message(state, "research_progress", {"stage": "sources_read"})
 
     async def _store_collected_sources(self, state, results, related_sections, **metadata):
         """原文及章节关系直接入库，不生成事实、数据点或假设证据摘要。"""
@@ -957,21 +884,6 @@ URL: {url}
                 payloads.append(dict(vars(item)))
         return payloads
 
-    def _emit_search_results_event(self, state: ResearchState) -> None:
-        """展示已读取的来源，不再把模型提炼的事实作为搜索结果。"""
-        sources = [source for source in state.get("raw_sources", []) if source_available(source)]
-        if sources:
-            self.add_message(state, "search_results", {
-                "results": [{
-                    "id": source.get("id", ""), "title": source.get("title", ""),
-                    "source": source.get("title", ""), "url": source.get("url", ""),
-                    "snippet": source.get("snippet") or source.get("content", "")[:200],
-                    "date": source.get("published_at", ""),
-                    "isSupplementary": source.get("is_supplementary", False),
-                } for source in sources[-20:]],
-            })
-
-
     async def _research_section(self, state: ResearchState, section: Dict) -> None:
         """研究单个章节"""
         section_id = section["id"]
@@ -983,46 +895,12 @@ URL: {url}
 
         self.logger.info(f"Researching section: {section_title}")
 
-        self.add_message(state, "action", {
-            "agent": self.name,
-            "tool": "scoped_search",
-            "section": section_title,
-            "queries": search_queries,
-            "allowed_domains": list(state.get("allowed_domains") or []),
-        })
 
         # 逐个执行搜索，每完成一个就发送事件（提升用户体验）
         all_results = []
         for i, query in enumerate(search_queries):
             results = await self._execute_search(query, state=state, display_key=("initial", section_id, i))
             all_results.extend(results)
-
-            # 搜索完成后立即发送原始结果（让用户看到进度）
-            if results:
-                self.add_message(state, "search_progress", {
-                    "agent": self.name,
-                    "query": query,
-                    "results_count": len(results),
-                    "total_so_far": len(all_results),
-                    "section": section_title,
-                    "progress": f"{i + 1}/{len(search_queries)}",
-                })
-
-                # 立即发送搜索结果供前端展示
-                self.add_message(state, "search_results", {
-                    "results": [
-                        {
-                            "id": f"sr_{uuid.uuid4().hex[:6]}",
-                            "title": r.get("title", "")[:80],
-                            "source": r.get("site_name", "未知来源"),
-                            "url": r.get("url", ""),
-                            "snippet": r.get("summary", "") or r.get("snippet", ""),
-                            "date": r.get("date", ""),
-                        }
-                        for r in results[:5]  # 每次最多显示5条
-                    ],
-                    "isIncremental": True,
-                })
 
         if not all_results:
             self.logger.warning(f"No search results for section: {section_title}")
@@ -1057,33 +935,15 @@ URL: {url}
                     result for result in all_results
                     if result.get("reader_verified")
                 ]
-                self.add_message(state, "source_recovery", {
-                    "agent": self.name,
-                    "section_id": section_id,
-                    "strategy": "replace_with_primary_source",
-                    "query": replacement_query,
-                    "verified_results": len(verified_results),
-                })
         if not verified_results:
             self.logger.warning("章节 %s 没有全文验证结果", section_title)
             section["status"] = "researching"
             return
 
         await self._store_collected_sources(state, verified_results, [section_id])
-        self.add_message(state, "observation", {
-            "agent": self.name, "section": section_title,
-            "content": f"已保存 {len(verified_results)} 篇可用原文，写作时直接检索正文证据。",
-            "sources_count": len(verified_results),
-            "search_results": [{
-                "title": result.get("title", ""), "url": result.get("url", ""),
-                "source": result.get("site_name", ""),
-                "reader_verified": True,
-            } for result in verified_results],
-        })
 
         # 更新章节状态
         section["status"] = "researching"
-
 
 
     async def _execute_search(
@@ -1113,30 +973,20 @@ URL: {url}
             search = self._round_item(state).child("search", (display_key, keywords, count, domains))
             search.emit(state, "item_started", title="检索资料", query=keywords)
         accepted: Dict[str, Dict] = {}
-        returned = 0
         for domain in domains or [None]:
             rows = await self._execute_search_once(
                 scoped_query(domain, keywords) if domain else keywords,
                 count=count, state=state
             ) or []
-            returned += len(rows)
             for item in rows:
                 url = str((item or {}).get("url") or "").strip()
                 # 每条结果都按本次目标网站复核；site 前置只是检索提示，
                 # 接口返回域外 URL 时以这里的判断为准。
                 if url and url not in accepted and url_in_scope(url, [domain] if domain else []):
                     accepted[url] = item
-        if state is not None and returned:
-            self.add_message(state, "source_scope", {
-                "agent": self.name,
-                "keywords": keywords[:300],
-                "domains": list(domains),
-                "returned": returned,
-                "accepted": len(accepted),
-                "dropped_out_of_scope": returned - len(accepted),
-            })
         if search is not None:
-            search.emit(state, "item_completed", stats={"results_count": len(accepted)})
+            search.emit(state, "item_completed", stats={"results_count": len(accepted)},
+                        queries_used=state.get("search_budget", {}).get("used", 0))
         # 没有合格来源就返回空列表，不使用域外结果补足。
         return list(accepted.values())
 
@@ -1167,13 +1017,6 @@ URL: {url}
                         "报告级联网搜索预算已耗尽: used=%s limit=%s",
                         budget["used"], budget["limit"],
                     )
-                    self.add_message(state, "search_budget", {
-                        "limit": budget["limit"],
-                        "used": budget["used"],
-                        "remaining": 0,
-                        "exhausted": True,
-                        "message": "已达到报告级联网搜索上限，后续搜索已跳过",
-                    })
                 return []
 
             budget["used"] += 1
@@ -1184,12 +1027,6 @@ URL: {url}
                 "query": str(query)[:500],
                 "requested_results": int(count),
                 "provider": backend["provider"],
-            })
-            self.add_message(state, "search_budget", {
-                "limit": budget["limit"],
-                "used": budget["used"],
-                "remaining": budget["remaining"],
-                "exhausted": budget["exhausted"],
             })
 
         self._ensure_tool_runtime()
