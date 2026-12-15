@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from pydantic import BaseModel
+from test_流式步骤4模型调用 import sdk_stream
 
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
@@ -140,9 +141,7 @@ class LlmCancellationTests(unittest.IsolatedAsyncioTestCase):
                 requested_max_tokens.append(kwargs["max_tokens"])
                 if len(requested_models) == 1:
                     raise APITimeoutError(request=httpx.Request("POST", "https://example.test"))
-                message = types.SimpleNamespace(content="ok")
-                choice = types.SimpleNamespace(message=message)
-                return types.SimpleNamespace(choices=[choice], usage=None)
+                return sdk_stream("ok")
 
         class DummyAgent(BaseAgent):
             async def process(self, state):

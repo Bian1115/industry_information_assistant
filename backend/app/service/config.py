@@ -56,3 +56,15 @@ class ServiceConfig:
                 raise ValueError(f"{name} 超出允许范围")
             values[name] = value
         return values
+
+    @staticmethod
+    def get_research_delta_config():
+        """每个研究显示对象的刷新间隔（毫秒）和字符数。"""
+        values = {}
+        for name, default in (("RESEARCH_DELTA_FLUSH_MS", "300"),
+                              ("RESEARCH_DELTA_FLUSH_CHARS", "400")):
+            raw = os.getenv(name, default)
+            if not raw.isdecimal() or int(raw) < 1:
+                raise ValueError(f"{name} 必须是正整数")
+            values[name] = int(raw)
+        return values

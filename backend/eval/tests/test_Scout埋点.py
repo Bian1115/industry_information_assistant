@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 BACKEND = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND / "app"))
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "test"))
 
 import httpx
 from eval.runtime import langfuse_tracing as tracing
@@ -24,6 +25,7 @@ from service.deep_research_v2.state import create_initial_state
 from service.deep_research_v2.tool_contracts import WebReadBatchToolArgs, WebSearchToolArgs
 from service.tool_runtime import ToolCallContext, ToolRuntime
 from service.web_reader_service import WebReadResult
+from test_流式步骤4模型调用 import sdk_stream
 
 CAPTURED_OBSERVATIONS = []
 URL = "https://example.gov.cn/report"
@@ -62,9 +64,9 @@ def make_scout():
     ]))
     analysis = {"facts": [{"content": "被保留的事实", "sentence_ids": ["s000001"], "related_sections": ["sec_1"]}]}
     scout.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        create=AsyncMock(return_value=SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(analysis, ensure_ascii=False)))],
-            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+        create=AsyncMock(return_value=sdk_stream(
+            json.dumps(analysis, ensure_ascii=False),
+            SimpleNamespace(prompt_tokens=100, completion_tokens=50, total_tokens=150),
         )))))
     return scout
 

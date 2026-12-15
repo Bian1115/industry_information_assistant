@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "app"), str(Path(__file__).parent)]
+BACKEND = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(BACKEND / "app"), str(BACKEND / "test"), str(Path(__file__).parent)]
 from openai import APIConnectionError
 from service.deep_research_v2.agents import base as base_module
 from service.deep_research_v2.agents.base import BaseAgent
@@ -16,6 +17,7 @@ from service.deep_research_v2.budget_ledger import bind_runtime_budget
 from service.deep_research_v2.checkpointer import checkpoint_database_url, for_execution
 from service.deep_research_v2.stage_runtime import LeaseLostDuringStage, StageBudgetExceeded, make_execute_stage
 from test_单主链路图 import FakeAgent
+from test_流式步骤4模型调用 import sdk_stream
 
 
 class Agent(BaseAgent):
@@ -34,8 +36,8 @@ def fake_agent(responses):
 
 
 def response(usage=True):
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"result":1}'))],
-                           usage=SimpleNamespace(total_tokens=40, prompt_tokens=30, completion_tokens=10) if usage else None)
+    tokens = SimpleNamespace(total_tokens=40, prompt_tokens=30, completion_tokens=10) if usage else None
+    return sdk_stream('{"result":1}', tokens)
 
 
 class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):

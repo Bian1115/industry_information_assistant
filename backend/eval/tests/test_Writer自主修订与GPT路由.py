@@ -106,7 +106,13 @@ class GPTTests(unittest.IsolatedAsyncioTestCase):
         writer=WriterContextTests().writer()
         fake=SimpleNamespace(close=AsyncMock())
         kwargs={"model":"gpt-6-astra","messages":[],"max_tokens":100}
-        with patch("service.gpt_agent.create_gpt_client",return_value=fake), patch("service.gpt_agent.complete",new_callable=AsyncMock) as gpt:
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="GPT 正文"), finish_reason="stop")],
+            usage=None,
+        )
+        with patch("service.gpt_agent.create_gpt_client",return_value=fake), patch(
+            "service.gpt_agent.complete", new_callable=AsyncMock, return_value=response
+        ) as gpt:
             await writer._request_completion(kwargs)
             gpt.assert_awaited_once(); fake.close.assert_awaited_once()
             kwargs["model"]="qwen-plus"

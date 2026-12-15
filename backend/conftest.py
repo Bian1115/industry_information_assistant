@@ -22,7 +22,9 @@ def validate_test_database(url):
     if os.getenv("STAGE3_POSTGRES") != "1":
         raise RuntimeError("当前运行禁止连接 PostgreSQL")
     name = parsed.database or ""
-    allowed = name == "industry_assistant_重建开发" or name.startswith(("阶段2验收_", "阶段3验收_", "阶段4验收_"))
+    allowed = name == "industry_assistant_重建开发" or name.startswith(
+        ("阶段2验收_", "阶段3验收_", "阶段4验收_", "流式步骤4验收_")
+    )
     admin = os.getenv("STAGE2_POSTGRES_ADMIN_URL")
     if name == "postgres" and admin:
         expected = make_url(admin)

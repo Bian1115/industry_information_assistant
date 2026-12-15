@@ -66,6 +66,9 @@ sys.path.insert(0, BACKEND_DIR)
 sys.path.insert(0, os.path.join(BACKEND_DIR, "app"))
 
 from dotenv import load_dotenv
+from eval.runtime.数据库护栏 import (
+    ProductionDatabaseError, validate_database_target, validate_sqlalchemy_target,
+)
 
 load_dotenv()
 
@@ -390,14 +393,24 @@ def make_session_id(model_name: str, run_id: str, task_id: str) -> str:
 
 @asynccontextmanager
 async def benchmark_service(max_iterations: int):
-    """在整轮评测期间持有生产检查点连接，不在评测中自动迁移数据库。"""
-    from service.deep_research_v2.checkpointer import checkpointer_lifespan
+    """在整轮评测期间持有检查点连接，不在评测中自动迁移数据库。"""
+    from core.database import engine
+    from service.deep_research_v2.checkpointer import (
+        business_database_url, checkpoint_database_url, checkpointer_lifespan,
+    )
     from service.deep_research_v2.service import DeepResearchV2Service
 
     if not 0 <= max_iterations <= 5:
         raise ValueError("max_iterations 必须在 0 到 5 之间")
+    validate_sqlalchemy_target(engine.url, source="DRB 业务 ORM")
+    validate_database_target(business_database_url(), source="DRB 业务数据库")
+    explicit = os.getenv("RESEARCH_CHECKPOINT_DATABASE_URL", "").strip()
+    if explicit:
+        validate_database_target(explicit, source="DRB 显式检查点连接")
+    checkpoint_url = checkpoint_database_url()
+    validate_database_target(checkpoint_url, source="DRB 检查点连接")
     app = SimpleNamespace(state=SimpleNamespace())
-    async with checkpointer_lifespan(app) as saver:
+    async with checkpointer_lifespan(app, database_url=checkpoint_url) as saver:
         service = DeepResearchV2Service(checkpointer=saver)
         # get_config 返回进程级单例；CLI 覆盖只作用于本轮服务。
         service.config = deepcopy(service.config)
@@ -755,10 +768,10 @@ def _fetch_trace_stats(model_name: str):
     数据库不可用时返回 None——报告仍然能生成，只是少了追踪那一节，
     不能因为评估的附属功能失败就让整份报告产不出来。
     """
+    from core.database import SessionLocal
+    validate_sqlalchemy_target(SessionLocal.kw["bind"].url, source="DRB 追踪查询")
     try:
-        sys.path.insert(0, os.path.join(BACKEND_DIR, "app"))
         from sqlalchemy import func, case
-        from core.database import SessionLocal
         from eval.models import AgentRun
 
         like = f"drb_{model_name}_%"
@@ -1038,6 +1051,8 @@ def _maybe_report(args):
         doc = write_report(args.model_name, stamp)
         if doc:
             print(f"\n📄 结果文档已生成: {doc}")
+    except ProductionDatabaseError:
+        raise
     except Exception as e:
         # 报告生成失败不该影响跑题结果，JSONL 才是权威数据
         print(f"⚠️  报告生成失败（不影响结果文件）: {e}")

@@ -22,6 +22,7 @@ from service.agent_context import prepare_agent_messages, parse_summary, Context
 from service.deep_research_v2.agents.base import BaseAgent
 from service.tool_runtime import ToolRuntime, ToolDefinition, ToolCallContext, ToolRuntimeError
 from pydantic import BaseModel
+from test_流式步骤4模型调用 import sdk_stream
 
 
 class MemoryStore:
@@ -91,7 +92,7 @@ def make_agent(name="DeepScout", response='{"ok":true}'):
     agent.logger = logging.getLogger("history-tests")
     agent.llm_call_count = agent.llm_total_tokens = 0
     agent.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(
-        return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=response))], usage=None),
+        return_value=sdk_stream(response),
     ))))
     return agent
 
@@ -245,8 +246,8 @@ class HistoryMechanismTests(unittest.IsolatedAsyncioTestCase):
         row = await self.store.append(self.scope, "DeepScout", "tool_output", {"content": "回读的证据"}, str(uuid.uuid4()))
         agent = make_agent()
         agent.client.chat.completions.create.side_effect = [
-            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"_history_read": {"source_id": row["source_id"], "chars": 100}})))], usage=None),
-            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"done":true}'))], usage=None),
+            sdk_stream(json.dumps({"_history_read": {"source_id": row["source_id"], "chars": 100}})),
+            sdk_stream('{"done":true}'),
         ]
         with bind_agent_history(self.scope), patch("service.qwen_token_counter.get_qwen_token_counter", return_value=CharCounter()):
             result = await agent.call_llm("system", "分析证据")
