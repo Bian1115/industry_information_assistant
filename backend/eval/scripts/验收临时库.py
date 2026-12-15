@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -87,6 +88,8 @@ def run_in_temporary_database(admin_conninfo, output_dir, argv, *, connect=None,
     """父进程持有管理连接，等迁移和工作子进程退出后删除自己创建的库。"""
     if not argv:
         raise ValueError("请提供验收子进程命令")
+    # 驱动名是 SQLAlchemy 的标记，psycopg 使用 libpq URL 解析其余参数。
+    admin_conninfo = re.sub(r"^postgresql\+[A-Za-z0-9_]+://", "postgresql://", admin_conninfo)
     info = validate_database_target(admin_conninfo, source="验收管理连接")
     if info.get("dbname") != "postgres" or not all(info.get(key) for key in ("host", "port", "user")):
         raise ValueError("管理连接须显式指定 postgres 库、主机、端口和账号")

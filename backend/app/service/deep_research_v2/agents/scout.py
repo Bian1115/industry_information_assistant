@@ -24,6 +24,8 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 
 from .base import BaseAgent
+from ..研究流式输出 import DisplayItem
+from service.research_events import ResearchEventPersistenceError, TaskLeaseLost
 from ..issue_workflow import section_issues
 from service.web_reader_service import (
     WEB_READER_FAILURE_CATEGORIES,
@@ -271,6 +273,17 @@ URL: {url}
             reader.allowed_domains = list(domains)
         return domains
 
+    @staticmethod
+    def _round_item(state):
+        return DisplayItem.root(state, "round", state.get("iteration", 0))
+
+    @staticmethod
+    def _round_stats(state, attempt_start, initial_facts):
+        pages = {row["document_id"] for row in state.get("web_reader_attempts", [])[attempt_start:]
+                 if row.get("document_id")}
+        facts = {fact["id"] for fact in state.get("facts", [])}
+        return {"pages_read": len(pages), "evidence_saved": len(facts - initial_facts)}
+
     @trace_scout_process
     async def process(self, state: ResearchState) -> ResearchState:
         """处理入口"""
@@ -296,6 +309,10 @@ URL: {url}
             self.logger.info("No pending sections to research")
             return state
 
+        round_item = self._round_item(state)
+        round_item.emit(state, "item_started", title="信息检索")
+        attempt_start = len(state.get("web_reader_attempts", []))
+        initial_facts = {fact["id"] for fact in state.get("facts", [])}
         subtitle = "指定网站检索（" + "、".join(domains) + "）" if domains else "全网检索"
 
         # 发送 research_step 开始事件
@@ -354,6 +371,7 @@ URL: {url}
         })
 
         # 发送搜索结果事件供前端详情面板展示
+        round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
         self._emit_search_results_event(state)
 
         return state
@@ -492,6 +510,11 @@ URL: {url}
 
         self.logger.info(f"Starting supplementary research with {len(pending_queries)} queries")
 
+        round_item = self._round_item(state)
+        round_item.emit(state, "item_started", title="补充搜索")
+        attempt_start = len(state.get("web_reader_attempts", []))
+        initial_facts = {fact["id"] for fact in state.get("facts", [])}
+
         # 发送 research_step 开始事件
         self.add_message(state, "research_step", {
             "step_id": f"step_supplementary_{uuid.uuid4().hex[:8]}",
@@ -510,7 +533,7 @@ URL: {url}
         # 执行补充搜索
         initial_source_ids = {source.get("document_id") for source in state.get("raw_sources", [])}
 
-        for query, task in zip(pending_queries, research_tasks):
+        for index, (query, task) in enumerate(zip(pending_queries, research_tasks)):
             # 按位置配对，避免两个任务用同一条检索词时把问题 ID 和章节串错。
             target_sections = re.findall(
                 r"sec_[A-Za-z0-9_]+", str(task.get("target_section") or "")
@@ -523,11 +546,12 @@ URL: {url}
             })
 
             # 执行搜索
-            results = await self._execute_search(query, count=8, state=state)
+            display_key = ("supplementary", index)
+            results = await self._execute_search(query, count=8, state=state, display_key=display_key)
             verified_results = []
             if results:
                 await self._enrich_results_with_full_text(
-                    state, results, section_id=target_section, limit=6
+                    state, results, section_id=target_section, limit=6, display_key=display_key
                 )
                 verified_results = [
                     result for result in results if result.get("reader_verified")
@@ -576,6 +600,7 @@ URL: {url}
         # 发送更新后的搜索结果。补充搜索也必须重新执行全文证据门禁，
         # 否则只凭摘要新增的事实会在修订阶段重新混入报告。
         bind_verified_evidence(state)
+        round_item.emit(state, "item_completed", stats=self._round_stats(state, attempt_start, initial_facts))
         self._emit_search_results_event(state)
         self._update_evidence_coverage(state)
         # 补搜的意义在于让报告用上新证据。不清理章节状态的话，Writer 会跳过
@@ -725,6 +750,8 @@ URL: {url}
         results: List[Dict[str, Any]],
         section_id: str,
         limit: int = 3,
+        *,
+        display_key: tuple = (),
     ) -> None:
         """读取结果直接入RAG；研究状态只追加来源引用。"""
         reader = getattr(self, "web_reader", None)
@@ -741,10 +768,18 @@ URL: {url}
         if not in_scope:
             return
         self._ensure_tool_runtime()
+        ranked_results = sorted(in_scope, key=candidate_source_score, reverse=True)
+        page_items = {}
+        round_item = self._round_item(state)
+        for candidate in ranked_results:
+            if len(page_items) >= limit:
+                break
+            url = str(candidate.get("url") or "").strip()
+            if url and url not in page_items:
+                item = round_item.child("webpage", (section_id, display_key, url))
+                page_items[url] = item
+                item.emit(state, "item_started", url=url, title=candidate.get("title") or url)
         try:
-            ranked_results = sorted(
-                in_scope, key=candidate_source_score, reverse=True
-            )
             execution = await self.tool_runtime.execute(
                 self.tool_definitions["web_read"],
                 {
@@ -761,9 +796,11 @@ URL: {url}
                 )
                 for item in execution.value
             ]
-        except AgentHistoryError:
+        except (AgentHistoryError, ResearchEventPersistenceError, TaskLeaseLost):
             raise
         except Exception as exc:
+            for item in page_items.values():
+                item.emit(state, "item_failed", reason=str(exc))
             self.logger.warning("全文读取批次失败，仅保留发现记录，不生成证据: %s", exc)
             return
 
@@ -782,7 +819,9 @@ URL: {url}
             str(item.get("source_url") or item.get("url") or "").strip(): item
             for item in raw_sources
         }
+        page_items = {url_key(url): page for url, page in page_items.items()}
         for read_result in read_results:
+            page = page_items.pop(url_key(read_result.url), None)
             item = by_url.get(url_key(read_result.url))
             if item is None:
                 continue
@@ -796,7 +835,7 @@ URL: {url}
             item["reader_failure_category"] = read_result.failure_category
             item["reader_http_status"] = read_result.http_status
             item["reader_recovery_action"] = read_result.recovery_action
-            state.setdefault("web_reader_attempts", []).append({
+            attempt_record = {
                 "url": read_result.url,
                 "final_url": read_result.final_url,
                 "section_id": section_id,
@@ -810,8 +849,15 @@ URL: {url}
                 "from_cache": read_result.from_cache,
                 "fetched_at": read_result.fetched_at,
                 "body_quality": read_result.body_quality,
-            })
+            }
+            state.setdefault("web_reader_attempts", []).append(attempt_record)
             if not read_result.success or read_result.body_quality.get("status") not in {"passed", "partial"}:
+                if page is not None:
+                    page.emit(state, "item_failed", reason=read_result.error or "未取得可用网页正文")
+                continue
+            if not url_in_scope(read_result.final_url or read_result.url, domains):
+                if page is not None:
+                    page.emit(state, "item_failed", reason="来源不在允许的网站范围内")
                 continue
             item["full_content"] = read_result.content
             item["full_content_chars"] = len(read_result.content)
@@ -823,6 +869,10 @@ URL: {url}
                 source_url = str(item.get("url", "")).strip()
                 document = index_document(read_result.content, source_url)
                 item.update(document)
+                attempt_record["document_id"] = document["document_id"]
+                if page is not None:
+                    page.emit(state, "item_completed", document_id=document["document_id"],
+                              url=source_url, status=read_result.fetch_status)
                 existing = next((row for row in raw_sources if row.get("document_id") == document["document_id"]), None)
                 if existing and existing.get("document_id") == document["document_id"] and existing.get("extraction_status") == "completed":
                     item.update(document_id=existing["document_id"])
@@ -857,7 +907,7 @@ URL: {url}
                     raw_sources.remove(existing)
                 raw_sources.append(directory_entry)
                 try:
-                    await extract_source(self, state, source_entry)
+                    await extract_source(self, state, source_entry, page_item=page)
                 except ValueError as exc:
                     source_entry["extraction_error"] = str(exc)
                     if any(f.get("document_id") == source_entry["document_id"] for f in state.get("facts", [])):
@@ -867,6 +917,8 @@ URL: {url}
                     for key in ("extraction_status", "extraction_error", "extraction_batches"):
                         if key in source_entry: directory_entry[key] = source_entry[key]
                 existing_by_url[source_url] = directory_entry
+        for page in page_items.values():
+            page.emit(state, "item_failed", reason="读取工具未返回该网页")
         state["raw_sources"] = raw_sources
         for item in results:
             for key in ("content", "full_content", "sentence_index"):
@@ -942,7 +994,7 @@ URL: {url}
         # 逐个执行搜索，每完成一个就发送事件（提升用户体验）
         all_results = []
         for i, query in enumerate(search_queries):
-            results = await self._execute_search(query, state=state)
+            results = await self._execute_search(query, state=state, display_key=("initial", section_id, i))
             all_results.extend(results)
 
             # 搜索完成后立即发送原始结果（让用户看到进度）
@@ -977,7 +1029,7 @@ URL: {url}
             return
 
         await self._enrich_results_with_full_text(
-            state, all_results, section_id=section_id, limit=6
+            state, all_results, section_id=section_id, limit=6, display_key=("initial",)
         )
 
         # 搜索摘要只用于发现候选 URL。只有成功读取正文的结果才允许进入
@@ -990,11 +1042,11 @@ URL: {url}
             # 生成一次确定性换源查询。只做一次，避免恢复策略变成无限搜索。
             replacement_query = f"{section_title} 官方 原始报告 数据 PDF"
             replacement_results = await self._execute_search(
-                replacement_query, count=8, state=state
+                replacement_query, count=8, state=state, display_key=("replacement", section_id)
             )
             if replacement_results:
                 await self._enrich_results_with_full_text(
-                    state, replacement_results, section_id=section_id, limit=6
+                    state, replacement_results, section_id=section_id, limit=6, display_key=("replacement",)
                 )
                 known_urls = {str(item.get("url") or "") for item in all_results}
                 all_results.extend(
@@ -1040,6 +1092,7 @@ URL: {url}
         count: int = 10,
         *,
         state: Optional[ResearchState] = None,
+        display_key: tuple = (),
     ) -> List[Dict]:
         """所有检索的唯一入口：默认全网，可选逐站检索与过滤。
 
@@ -1055,6 +1108,10 @@ URL: {url}
         if not keywords:
             raise ValueError("缺少搜索关键词")
 
+        search = None
+        if state is not None:
+            search = self._round_item(state).child("search", (display_key, keywords, count, domains))
+            search.emit(state, "item_started", title="检索资料", query=keywords)
         accepted: Dict[str, Dict] = {}
         returned = 0
         for domain in domains or [None]:
@@ -1078,6 +1135,8 @@ URL: {url}
                 "accepted": len(accepted),
                 "dropped_out_of_scope": returned - len(accepted),
             })
+        if search is not None:
+            search.emit(state, "item_completed", stats={"results_count": len(accepted)})
         # 没有合格来源就返回空列表，不使用域外结果补足。
         return list(accepted.values())
 

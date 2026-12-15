@@ -19,17 +19,20 @@ from langgraph.graph import END, START, StateGraph
 
 from service.tool_runtime import ToolRuntime
 from service.agent_history import HistoryScope, bind_agent_history
+from service.research_events import node_item_id
+from service.任务执行上下文 import current_task_attempt
 from .agents import ChiefArchitect, CriticMaster, DataAnalyst, DeepScout, LeadWriter
 from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
-from .checkpoint_events import EVENTS_CHANNEL, event_intent, requires_commit
+from .checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
+from .研究流式输出 import DisplayItem, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
 # 这是异常循环的兜底，不代替 Critic 管理的业务返工次数。
 RECURSION_LIMIT = 20
 RUNTIME_ONLY_KEYS = frozenset({
-    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event",
+    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event", "_emit_live_event",
 })
 PHASE_AGENTS = {
     "init": "architect", "planning": "architect",
@@ -142,6 +145,8 @@ def make_node(
                 stream_writer(event)
         attempts = work.setdefault("node_attempts", {})
         attempts[node_name] = int(attempts.get(node_name, 0) or 0) + 1
+        node_iteration = int(work.get("iteration") or 0)
+        task_attempt = current_task_attempt()
         work.update({
             "_task_id": task_id, "_user_id": user_id, "_session_id": session_id,
             "_node": node_name, "_attempt": attempts[node_name],
@@ -153,8 +158,8 @@ def make_node(
             state["_emit_event"]({
                 "type": "phase", "phase": "planning" if phase == "init" else phase,
                 "content": PHASE_LABELS[phase], "node": node_name,
-                "iteration": int(state.get("iteration", 0) or 0),
-                "attempt": state["_attempt"], "timestamp": datetime.now().isoformat(),
+                "iteration": node_iteration, "attempt": state["_attempt"], "task_attempt": task_attempt,
+                "timestamp": datetime.now().isoformat(),
                 "progress": progress_counts(state),
             })
             scope = HistoryScope(
@@ -165,7 +170,25 @@ def make_node(
                 context_policy=state.get("context_policy"),
             ) if history_store is not None else None
             with bind_agent_history(scope):
-                return await action(state)
+                if phase not in {"analyzing", "reviewing"}:
+                    return await action(state)
+                item = DisplayItem.root(state, "phase", node_name)
+                item.emit(state, "item_started", title=PHASE_LABELS[phase])
+                async def retry(attempt, error):
+                    nonlocal item
+                    item = item.next_attempt(state, str(error), model_attempt=attempt)
+                    item.emit(state, "item_started", title=PHASE_LABELS[phase])
+
+                marker = stage_model_retry.set(retry)
+                try:
+                    result = await action(state)
+                except Exception as exc:
+                    item.emit(state, "item_failed", reason=str(exc))
+                    raise
+                finally:
+                    stage_model_retry.reset(marker)
+                item.emit(state, "item_completed")
+                return result
 
         result = await execute_stage(run_stage, work, phase)
         if not isinstance(result, dict):
@@ -174,11 +197,14 @@ def make_node(
             result.get("final_report") or ""
         ).strip():
             raise RuntimeError(f"{node_name} 节点未产生报告")
+        if any("payload" in intent["event"] for intent in completed_events):
+            await drain_progress(work)
         packed = pack_state(result)
         packed[EVENTS_CHANNEL] = completed_events + [event_intent({
             "type": "node_completed", "node": node_name,
+            "item_id": node_item_id(task_id, node_name, node_iteration, work["_attempt"], task_attempt),
             "iteration": int(result.get("iteration", 0) or 0),
-            "attempt": work["_attempt"], "progress": progress_counts(result),
+            "attempt": work["_attempt"], "task_attempt": task_attempt, "progress": progress_counts(result),
         })]
         return packed
 
@@ -248,6 +274,7 @@ def finish(state: GraphState) -> GraphState:
     packed = pack_state(work)
     packed[EVENTS_CHANNEL] = [event_intent({
         "type": "node_completed", "node": "finish", "status": "completed",
+        "iteration": int(work.get("iteration") or 0), "task_attempt": current_task_attempt(),
         "completion_reason": reason,
     })]
     return packed

@@ -41,7 +41,7 @@ from service.research_control import (
 from ..state import ResearchState, AgentLog
 from ..progress import progress_counts
 from service.agent_history import current_history_scope, record_agent_message, content_hash
-from service.任务执行上下文 import current_execution
+from service.任务执行上下文 import current_execution, current_task_attempt
 
 try:
     from service.eval.tracer import (
@@ -170,6 +170,9 @@ class BaseAgent(ABC):
         *, on_delta: _DeltaCallback | None = None, on_retry: _RetryCallback | None = None,
     ) -> str:
         """on_delta 接收文字。Chat Completions 每次切换重试前用 on_retry 通知新尝试号。"""
+        from ..研究流式输出 import stage_model_retry
+        if on_retry is None:
+            on_retry = stage_model_retry.get()
         scope = current_history_scope()
         call_id = str(uuid.uuid4())
         from service.agent_context import is_isolated_agent_input
@@ -198,12 +201,16 @@ class BaseAgent(ABC):
             from service.agent_context import AgentCallContext, prepare_agent_messages
             call_context = AgentCallContext()
             read_attempt = 0
+            request_number = 0
             while True:
                 # 与工具/模型图中的请求中间件一致：回读后的每一次请求也重新准备。
                 messages = await prepare_agent_messages(
                     self, scope, system_prompt, user_prompt, call_id,
                     min(max_tokens, self._output_limit()), call_context=call_context,
                 )
+                request_number += 1
+                if request_number > 1 and on_retry is not None:
+                    await on_retry(request_number, ValueError("模型请求回读资料后重新生成"))
                 result = await self._call_llm_impl(
                     system_prompt, user_prompt, json_mode, temperature, max_tokens,
                     history_call_id=call_id, prepared_messages=messages, model_override=model_override,
@@ -752,6 +759,7 @@ class BaseAgent(ABC):
             "node": state.get("_node", ""),
             "iteration": int(state.get("iteration", 0) or 0),
             "attempt": int(state.get("_attempt", 1) or 1),
+            "task_attempt": current_task_attempt(),
             "timestamp": datetime.now().isoformat(),
             "content": content,
             "progress": progress_counts(state),

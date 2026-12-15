@@ -17,6 +17,8 @@ import uuid
 from typing import Dict, Any, List
 from datetime import datetime
 
+from ..研究流式输出 import DisplayItem, StreamingOutput
+from ..流式JSON提取 import ElementClosed, TextDelta
 from .base import BaseAgent
 from ..state import ResearchState, ResearchPhase
 from service.research_context_service import render_planning_context
@@ -279,8 +281,30 @@ class ChiefArchitect(BaseAgent):
         validation_issues = []
         max_retries = 2
 
+        async def observe(stream, event):
+            path = event.path[:2]
+            if isinstance(event, ElementClosed) and event.path[-1] == "title":
+                stream.metadata[path] = event.value
+            elif isinstance(event, TextDelta):
+                index = path[1] + 1
+                item = stream.start(path, stream.item.child("plan_section", index),
+                                    title=stream.metadata.get(path) or f"大纲第 {index} 节", index=index)
+                await item.buffer.append(event.text)
+            elif isinstance(event, ElementClosed) and isinstance(event.value, dict):
+                index = path[1] + 1
+                item = stream.start(path, stream.item.child("plan_section", index),
+                                    title=event.value.get("title") or f"大纲第 {index} 节", index=index)
+                await item.buffer.finish()
+                item.item.emit(state, "content_completed", content=event.value.get("description", ""),
+                               title=event.value.get("title"), section=event.value)
+
+        plan = StreamingOutput(
+            state, DisplayItem.root(state, "plan", state.get("iteration", 0)), "研究计划", observe,
+            text_paths=(("outline", None, "description"),), array_paths=(("outline",),),
+            value_paths=(("outline", None, "title"),),
+        )
         for attempt in range(max_retries + 1):
-            response = await self.call_llm(
+            response = await plan.call(self.call_llm,
                 system_prompt="你是一位专业的行业研究规划师。请严格按照要求的JSON格式输出，不要添加任何额外内容。",
                 user_prompt=prompt,
                 json_mode=True,
@@ -305,6 +329,7 @@ class ChiefArchitect(BaseAgent):
             )
 
             if attempt < max_retries:
+                await plan.retry("；".join(validation_issues))
                 self.logger.warning(f"Outline generation failed or incomplete, retrying... (attempt {attempt + 1})")
                 issue_text = "; ".join(validation_issues) or "JSON 解析失败或章节数量不足"
                 prompt = (
@@ -314,6 +339,7 @@ class ChiefArchitect(BaseAgent):
                 )
 
         if validation_issues:
+            plan.fail("；".join(validation_issues))
             state["errors"].append("Failed to generate research plan after retries")
             self.logger.error(f"Raw LLM response: {response[:800]}")
             return state
@@ -388,6 +414,7 @@ class ChiefArchitect(BaseAgent):
         state["mind_map"] = {}
         self.logger.info(f"Processed outline: {len(processed_outline)} sections")
 
+        plan.item.emit(state, "content_completed", outline=processed_outline)
         # 发送大纲事件
         self.add_message(state, "outline", {
             "outline": processed_outline,

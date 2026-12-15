@@ -29,9 +29,16 @@ def test_only_synchronous_summary_states_remain():
 
 
 def test_event_wire_and_object_mapping_have_no_legacy_envelope():
-    event = make_research_event({'type':'section_content','node':'write','iteration':2,
-        'attempt':3,'content':{'section_id':'sec_1','text':'报告'}}, task_id=str(uuid4()), seq=1, intent_id=str(uuid4()))
-    assert (event.item_id,event.parent_item_id,event.item_type,event.attempt) == ('section:sec_1','node:write:round:2','section',3)
+    context = {'node': 'write' * 80, 'iteration': 2, 'attempt': 3, 'task_attempt': 4}
+    identifiers = {'task_id': str(uuid4()), 'seq': 1, 'intent_id': str(uuid4())}
+    raw = {'type': 'section_content', **context, 'content': {'section_id': '章节' * 200, 'text': '报告'}}
+    event = make_research_event(raw, **identifiers)
+    node = make_research_event({'type': 'phase', **context}, **identifiers)
+    assert event.item_type == 'section' and event.attempt == 3
+    assert event.item_id.startswith('section:') and len(event.item_id) <= 128
+    assert event.parent_item_id == node.item_id and len(node.item_id) <= 128
+    assert event.item_id == make_research_event(raw, **identifiers).item_id
+    assert event.item_id != make_research_event({**raw, 'task_attempt': 5}, **identifiers).item_id
     wire = event.to_wire()
     assert not {'version','type','data','run_id','event_id'} & wire.keys()
     with pytest.raises(ValidationError):

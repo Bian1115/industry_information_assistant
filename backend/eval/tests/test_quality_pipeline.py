@@ -254,7 +254,7 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
                 "site_name": "官方",
             }]
 
-        async def enrich(state, results, section_id, limit):
+        async def enrich(state, results, section_id, limit, *, display_key):
             for result in results:
                 result["reader_verified"] = True
                 result["full_content"] = "已验证正文" * 300

@@ -142,20 +142,23 @@ async def test_submitted_extraction_batch_is_reused_after_node_failure():
     from langgraph.graph import StateGraph, START, END
     from langgraph.checkpoint.memory import InMemorySaver
     from typing import TypedDict
-    from service.deep_research_v2.outline_evidence import call_extraction_batch
+    from service.deep_research_v2.outline_evidence import extract_source
     class State(TypedDict):
         result: str
     state, source = material()
     class Agent:
+        name = 'DeepScout'
         calls=0
+        def _output_limit(self): return 100
+        def add_message(self, *args): pass
         async def call_llm(self,*args,**kwargs):
             self.calls += 1
             return json.dumps({'facts':[proposal()]})
     agent=Agent(); fail=True
     async def node(_):
-        parsed, stamp = await call_extraction_batch(agent,state,source,sentence_records(source),'fixture',100)
+        await extract_source(agent, state, source)
         if fail: raise RuntimeError('提交批次后模拟中断')
-        return {'result': parsed['facts'][0]['content']}
+        return {'result': state['facts'][0]['content']}
     builder=StateGraph(State); builder.add_node('extract',node);builder.add_edge(START,'extract');builder.add_edge('extract',END)
     graph=builder.compile(checkpointer=InMemorySaver());config={'configurable':{'thread_id':'batch-resume'}}
     with pytest.raises(RuntimeError):await graph.ainvoke({'result':''},config)

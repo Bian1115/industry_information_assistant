@@ -218,14 +218,16 @@ class DeepResearchV2Service:
                             stream_mode="custom",
                             durability="sync",
                         )
-                        async for envelope in committed_stream(
+                        from contextlib import aclosing
+                        async with aclosing(committed_stream(
                             stream, recorder, execution_checkpointer, after_seq=start_event.seq,
-                        ):
-                            if execution.stop_reason == "lost":
-                                raise TaskLeaseLost(
-                                    f"run {task_id} 的执行租约续租失败"
-                                )
-                            yield envelope
+                        )) as events:
+                            async for envelope in events:
+                                if execution.stop_reason == "lost":
+                                    raise TaskLeaseLost(
+                                        f"run {task_id} 的执行租约续租失败"
+                                    )
+                                yield envelope
                     finally:
                         flush_pending()
 

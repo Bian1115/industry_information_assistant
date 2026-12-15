@@ -107,6 +107,11 @@ def current_execution():
     return _current.get()
 
 
+def current_task_attempt():
+    execution = current_execution()
+    return execution.attempt if execution is not None else 1
+
+
 @contextmanager
 def bind_execution(execution):
     marker = _current.set(execution)
@@ -152,12 +157,13 @@ from sqlalchemy.orm import Session
 def _before_commit(db):
     execution = db.info.get('task_execution')
     if execution is not None:
-        execution.check(terminal=True)
+        execution.check(terminal=not db.info.get('task_progress'))
 
 
 @event.listens_for(Session, 'after_transaction_end')
 def _after_transaction(db, transaction):
     if transaction.parent is None:
+        db.info.pop('task_progress', None)
         execution = db.info.pop('task_execution', None)
         if execution is not None:
             with execution._lock:

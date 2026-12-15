@@ -30,6 +30,14 @@ class ElementClosed:
     error: str | None = None
 
 
+class JsonScanError(ValueError):
+    """保留遇到语法错误前已经解析出的文字和闭合元素。"""
+
+    def __init__(self, message, events):
+        super().__init__(message)
+        self.events = events
+
+
 @dataclass(frozen=True)
 class _Container:
     path: Path
@@ -91,6 +99,7 @@ def extract_json_delta(
     *,
     text_paths: tuple[PathPattern, ...] = (),
     array_paths: tuple[PathPattern, ...] = (),
+    value_paths: tuple[PathPattern, ...] = (),
 ) -> tuple[JsonCursor, list[TextDelta | ElementStarted | ElementClosed]]:
     """调用方保留累计原文，并将上轮返回的游标传回。每次重试使用新游标。
 
@@ -134,86 +143,91 @@ def extract_json_delta(
         push_container((), position)
         position += 1
 
-    while position < len(text) and containers:
-        frame = containers[-1]
-        if token is not None:
-            if token.kind == "scalar":
-                boundary = _SCALAR_STOP.search(text, position)
-                if boundary is None:
-                    position = len(text)
+    try:
+        while position < len(text) and containers:
+            frame = containers[-1]
+            if token is not None:
+                if token.kind == "scalar":
+                    boundary = _SCALAR_STOP.search(text, position)
+                    if boundary is None:
+                        position = len(text)
+                        break
+                    position = boundary.start()
+                    close_element(token.path, token.start, position, token.watched_element)
+                    token = None
+                    continue
+
+                watch_text = token.kind == "string" and _matches(token.path, text_paths)
+                special = _STRING_STOP.search(text, position)
+                end = special.start() if special else len(text)
+                if end > position and watch_text:
+                    fragments.append(text[position:end])
+                position = end
+                if special is None:
                     break
-                position = boundary.start()
-                close_element(token.path, token.start, position, token.watched_element)
+                char = text[position]
+                if char == "\\":
+                    escape_end = _escape_end(text, position)
+                    if escape_end is None:
+                        break
+                    decoded = json.loads('"' + text[position:escape_end] + '"')
+                    if watch_text:
+                        fragments.append(decoded)
+                    position = escape_end
+                    continue
+                if char != '"':
+                    raise ValueError("JSON 字符串包含未转义的控制字符")
+                position += 1
+                flush_text(token.path)
+                if token.kind == "key":
+                    key = json.loads(text[token.start:position])
+                    containers[-1] = replace(frame, key=key, phase="colon")
+                else:
+                    close_element(token.path, token.start, position, token.watched_element)
                 token = None
                 continue
 
-            watch_text = token.kind == "string" and _matches(token.path, text_paths)
-            special = _STRING_STOP.search(text, position)
-            end = special.start() if special else len(text)
-            if end > position and watch_text:
-                fragments.append(text[position:end])
-            position = end
-            if special is None:
-                break
             char = text[position]
-            if char == "\\":
-                escape_end = _escape_end(text, position)
-                if escape_end is None:
-                    break
-                decoded = json.loads('"' + text[position:escape_end] + '"')
-                if watch_text:
-                    fragments.append(decoded)
-                position = escape_end
+            if char.isspace():
+                position += 1
                 continue
-            if char != '"':
-                raise ValueError("JSON 字符串包含未转义的控制字符")
+            closing = "}" if frame.opening == "{" else "]"
+            if char == closing and frame.phase in {
+                "separator", "key" if frame.opening == "{" else "value",
+            }:
+                position += 1
+                containers.pop()
+                close_element(frame.path, frame.start, position, frame.watched_element)
+                continue
+            if frame.phase == "key" and char == '"':
+                token = _Token(position, "key", frame.path)
+            elif frame.phase == "colon" and char == ":":
+                containers[-1] = replace(frame, phase="value")
+            elif frame.phase == "separator" and char == ",":
+                phase = "key" if frame.opening == "{" else "value"
+                containers[-1] = replace(frame, phase=phase)
+            elif frame.phase == "value":
+                if char not in '{["tfn-0123456789':
+                    raise ValueError(f"JSON 值的起始字符无效，位置 {position}")
+                in_array = frame.opening == "["
+                path = (*frame.path, frame.index if in_array else frame.key)
+                watched = in_array and _matches(frame.path, array_paths)
+                if watched:
+                    events.append(ElementStarted(path))
+                containers[-1] = replace(frame, phase="separator", index=frame.index + int(in_array))
+                if char in "{[":
+                    push_container(path, position, watched)
+                else:
+                    kind = "string" if char == '"' else "scalar"
+                    token = _Token(position, kind, path, watched or _matches(path, value_paths))
+            else:
+                raise ValueError(f"JSON 结构字符无效，位置 {position}")
             position += 1
+
+        if token is not None:
             flush_text(token.path)
-            if token.kind == "key":
-                key = json.loads(text[token.start:position])
-                containers[-1] = replace(frame, key=key, phase="colon")
-            else:
-                close_element(token.path, token.start, position, token.watched_element)
-            token = None
-            continue
-
-        char = text[position]
-        if char.isspace():
-            position += 1
-            continue
-        closing = "}" if frame.opening == "{" else "]"
-        if char == closing and frame.phase in {
-            "separator", "key" if frame.opening == "{" else "value",
-        }:
-            position += 1
-            containers.pop()
-            close_element(frame.path, frame.start, position, frame.watched_element)
-            continue
-        if frame.phase == "key" and char == '"':
-            token = _Token(position, "key", frame.path)
-        elif frame.phase == "colon" and char == ":":
-            containers[-1] = replace(frame, phase="value")
-        elif frame.phase == "separator" and char == ",":
-            phase = "key" if frame.opening == "{" else "value"
-            containers[-1] = replace(frame, phase=phase)
-        elif frame.phase == "value":
-            if char not in '{["tfn-0123456789':
-                raise ValueError(f"JSON 值的起始字符无效，位置 {position}")
-            in_array = frame.opening == "["
-            path = (*frame.path, frame.index if in_array else frame.key)
-            watched = in_array and _matches(frame.path, array_paths)
-            if watched:
-                events.append(ElementStarted(path))
-            containers[-1] = replace(frame, phase="separator", index=frame.index + int(in_array))
-            if char in "{[":
-                push_container(path, position, watched)
-            else:
-                kind = "string" if char == '"' else "scalar"
-                token = _Token(position, kind, path, watched)
-        else:
-            raise ValueError(f"JSON 结构字符无效，位置 {position}")
-        position += 1
-
-    if token is not None:
-        flush_text(token.path)
+    except ValueError as exc:
+        if token is not None:
+            flush_text(token.path)
+        raise JsonScanError(str(exc), events) from exc
     return JsonCursor(position, tuple(containers), token, done=not containers), events

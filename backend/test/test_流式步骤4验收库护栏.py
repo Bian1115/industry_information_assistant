@@ -25,6 +25,8 @@ ADMIN = "postgresql://验收者:pass%2Bword@localhost:5432/postgres"
     f"postgresql://localhost:5432/{FORMAL}",
     f"postgresql://localhost:5432/{quote(FORMAL)}",
     f"postgresql://localhost:5432/postgres?dbname={quote(FORMAL)}",
+    f"postgresql+psycopg://localhost:5432/{quote(FORMAL)}",
+    f"postgresql+psycopg://localhost:5432/postgres?dbname={quote(FORMAL)}",
     f"host=localhost port=5432 dbname='{FORMAL}' user=验收者",
 ])
 def test_production_rejection_occurs_before_management_connection(target, tmp_path):
@@ -78,6 +80,26 @@ class FakeAdmin:
 
     def execute(self, statement):
         self.log.append(statement.as_string())
+
+
+@pytest.mark.parametrize("scheme", ["postgresql", "postgresql+psycopg", "postgresql+psycopg2"])
+def test_management_url_from_environment_accepts_both_schemes(scheme, tmp_path, monkeypatch):
+    target = ADMIN.replace("postgresql", scheme, 1) + "?sslmode=require&connect_timeout=3"
+    monkeypatch.setenv("STAGE2_POSTGRES_ADMIN_URL", target)
+    monkeypatch.setattr(sys, "argv", ["验收临时库.py", "--输出目录", str(tmp_path), "--", "worker"])
+    log = []
+    connect = Mock(return_value=FakeAdmin(log))
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(temporary.psycopg, "connect", connect)
+    monkeypatch.setattr(temporary.subprocess, "run", run)
+
+    assert temporary.main() == 0
+    connect.assert_called_once_with(autocommit=True, dbname="postgres", host="localhost", port="5432",
+                                    user="验收者", password="pass+word", sslmode="require", connect_timeout="3")
+    env = run.call_args.kwargs["env"]
+    assert env["PGSSLMODE"] == "require"
+    assert env["POSTGRES_DB"].startswith(验收库前缀)
+    assert log[1].startswith("CREATE DATABASE ") and log[-2].startswith("DROP DATABASE ")
 
 
 @pytest.mark.parametrize("failure", [None, "migration", "worker", "interruption"])

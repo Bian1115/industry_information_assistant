@@ -15,6 +15,7 @@ import json
 import re
 import uuid
 from copy import deepcopy
+from dataclasses import asdict
 from hashlib import sha256
 from typing import Dict, Any, List, Mapping
 from urllib.parse import urlsplit, urlunsplit
@@ -33,6 +34,8 @@ from ..writer_claims import (
     normalize_claims, bind_claim,
 )
 from .base import BaseAgent
+from ..研究流式输出 import DisplayItem, IncompleteModelOutput, StreamingOutput, MODEL_REQUEST_ERRORS
+from ..流式JSON提取 import ElementClosed, TextDelta
 from service.agent_context import isolated_agent_input
 from ..outline_evidence import BEGIN, END, evidence_prompt
 from service.web_document import source_available
@@ -76,7 +79,7 @@ class LeadWriter(BaseAgent):
         with isolated_agent_input():
             result = await super().call_llm(*args, **kwargs)
             if self.last_finish_reason not in {None, "stop"}:
-                raise ValueError("Writer 输出未完整完成，拒绝应用部分正文")
+                raise IncompleteModelOutput("Writer 输出未完整完成，拒绝应用部分正文")
             return result
 
     def _model_identity(self):
@@ -408,7 +411,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         from ..writer_input import TEMPLATE_VERSION
         identity["input_template_version"] = TEMPLATE_VERSION
         input_hash = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        from ..checkpoint_events import EVENTS_CHANNEL, event_intent
+        from ..checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
 
         @task(name="writer_section_draft_v1")
         async def generate(payload: dict) -> dict:
@@ -418,7 +421,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             emit = work.get("_emit_event")
 
             def capture(event):
-                if event.get("type") in {"section_content", "observation"}:
+                if requires_commit(event) or event.get("type") == "observation":
                     events.append(event_intent(event))
                 elif emit is not None:
                     emit(event)
@@ -429,6 +432,8 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             content = work["draft_sections"].get(target["id"], "")
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("章节未产生有效正文，拒绝保存章节产物")
+            if any(intent["event"].get("item_type") == "section" for intent in events):
+                await drain_progress(work)
             artifact = {
                 "version": 1, "section_id": target["id"], "input_hash": payload["input_hash"],
                 "content": content, "claims": deepcopy(work.get("section_claims", {}).get(target["id"], [])),
@@ -545,7 +550,17 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                        + "\n## 返工前章节正文\n"
                        + (state.get("revision_original_sections") or {}).get(section_id, ""))
 
+        async def observe(stream, event):
+            if isinstance(event, TextDelta):
+                entry = stream.start((), title=stream.title, section_id=section_id, announce=False)
+                await entry.buffer.append(event.text)
+
+        draft = StreamingOutput(
+            state, DisplayItem.root(state, "section", section_id), section.get("title") or section_id,
+            observe, text_paths=(("content",),),
+        )
         result = {}
+        problem = "未返回有效正文"
         for attempt in range(2):
             retry_prompt = prompt
             if attempt:
@@ -553,19 +568,22 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     "\n\n上一轮输出不是合法JSON或缺少content。"
                     "本次只输出结构正确、content非空的JSON，不要添加代码块外文字。"
                 )
-            response = await self.call_llm(
-                system_prompt="你是顶级的行业研究分析师，擅长撰写专业的研究报告。",
-                user_prompt=retry_prompt,
-                json_mode=True,
-                temperature=0.4 if attempt == 0 else 0.2,
-                max_tokens=self.max_tokens,
-            )
-            result = self.parse_json_response(response)
-            if result and str(result.get("content") or "").strip():
-                break
-
-        if not result or not str(result.get("content") or "").strip():
-            message = f"章节写作失败：{section.get('title')} 未返回有效正文"
+            try:
+                response = await draft.call(
+                    self.call_llm, system_prompt="你是顶级的行业研究分析师，擅长撰写专业的研究报告。",
+                    user_prompt=retry_prompt, json_mode=True,
+                    temperature=0.4 if attempt == 0 else 0.2, max_tokens=self.max_tokens,
+                )
+                result = self.parse_json_response(response)
+                if isinstance(result, dict) and isinstance(result.get("content"), str) and result["content"].strip():
+                    break
+            except IncompleteModelOutput as exc:
+                problem = str(exc)
+            if attempt == 0:
+                await draft.retry(problem)
+        else:
+            message = f"章节写作失败：{section.get('title')} {problem}"
+            draft.fail(message)
             state.setdefault("errors", []).append(message)
             raise ValueError(message)
 
@@ -583,6 +601,8 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 state, self._draft_content(state)
             )
 
+            draft.item.emit(state, "content_completed", content=section_content,
+                            section_id=section_id, title=section.get("title"))
             # 发送章节内容到"过程报告" - 包含完整内容用于流式显示
             self.add_message(state, "section_content", {
                 "agent": self.name,
@@ -680,13 +700,41 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
 
         self.logger.info(f"[LeadWriter] 调用 LLM 生成首尾部分...")
         # 首尾仅归纳章节正文；来源原文留给后续按编号回读的引用核验。
-        response = await self.call_llm(
-            system_prompt="你是资深的研究报告主编，负责撰写报告的执行摘要、结论与展望。参考文献由程序生成。",
-            user_prompt=prompt,
-            json_mode=True,
-            temperature=0.3,
-            max_tokens=self.max_tokens,
+        labels = {"executive_summary": "执行摘要", "conclusions": "结论", "outlook": "展望"}
+
+        def part(stream, path):
+            key = ":".join(str(component) for component in path)
+            label = labels[path[0]]
+            if len(path) > 1:
+                label += f" {path[1] + 1}"
+            return stream.start(path, stream.item.child("synthesis", key), title=label)
+
+        async def observe(stream, event):
+            if isinstance(event, TextDelta):
+                path = event.path[:2] if event.path[0] == "conclusions" else event.path
+                await part(stream, path).buffer.append(event.text)
+            elif isinstance(event, ElementClosed):
+                if (event.path[0] == "conclusions" and event.path not in stream.items
+                        and isinstance(event.value, dict) and isinstance(event.value.get("conclusion"), str)):
+                    await part(stream, event.path).buffer.append(event.value["conclusion"])
+                if event.path in stream.items:
+                    await stream.items[event.path].buffer.finish()
+
+        synthesis = StreamingOutput(
+            state, DisplayItem.root(state, "synthesis", "report"), "整合报告", observe,
+            text_paths=(("executive_summary",), ("outlook",), ("conclusions", None),
+                        ("conclusions", None, "text")),
+            array_paths=(("conclusions",),), value_paths=(("executive_summary",), ("outlook",)),
         )
+        try:
+            response = await synthesis.call(
+                self.call_llm,
+                system_prompt="你是资深的研究报告主编，负责撰写报告的执行摘要、结论与展望。参考文献由程序生成。",
+                user_prompt=prompt, json_mode=True, temperature=0.3, max_tokens=self.max_tokens,
+            )
+        except IncompleteModelOutput as exc:
+            synthesis.fail(str(exc))
+            raise
 
         result = self.parse_json_response(response)
         self.logger.info(f"[LeadWriter] JSON 解析结果: {bool(result)}, keys: {result.keys() if result else 'N/A'}")
@@ -696,7 +744,9 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 or not result["executive_summary"].strip() or not isinstance(result.get("conclusions"), list)
                 or not isinstance(result.get("outlook"), str) or not result["outlook"].strip()
                 or not isinstance(result.get("claims"), list)):
-            raise ValueError("修订后的首尾输出不完整，拒绝提交候选报告")
+            message = "修订后的首尾输出不完整，拒绝提交候选报告"
+            synthesis.fail(message)
+            raise ValueError(message)
         executive_summary = (result or {}).get("executive_summary", "")
         conclusions = (result or {}).get("conclusions", []) or []
         if not isinstance(conclusions, list):
@@ -715,6 +765,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             # 短字段都没解析出来也不致命：正文本来就是程序拼的，
             # 只是少了摘要和结论，报告主体仍然完整
             self.logger.warning("[LeadWriter] ⚠️ 首尾部分解析失败，仅用章节正文组装")
+            synthesis.fail("首尾输出无法解析，已保留章节正文")
 
         state["final_report"] = self._assemble_report(
             state, executive_summary, conclusions, outlook
@@ -757,6 +808,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 # 误把未通过发布检查的报告返回前端。
                 state["final_report"] = ""
                 state["claims"] = []
+                synthesis.fail(message)
                 raise InsufficientEvidenceError(message)
         verification = await self._verify_and_repair_citations(state)
         if synthesis_feedback:
@@ -776,6 +828,17 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             f"（章节 {len(state.get('draft_sections') or {})} 节）"
         )
 
+        if result:
+            final_parts = state.get("report_synthesis", {})
+            for path, entry in synthesis.items.items():
+                if path[0] == "conclusions":
+                    accepted = final_parts.get("conclusions", conclusions)
+                    content = self._conclusion_text(accepted[path[1]]) if path[1] < len(accepted) else ""
+                else:
+                    content = final_parts.get(path[0], "")
+                entry.item.emit(state, "content_completed", content=content)
+            synthesis.item.emit(state, "item_completed", **final_parts)
+
         # 发送报告完成事件 - 包含完整报告内容用于前端流式显示
         self.add_message(state, "report_draft", {
             "agent": self.name,
@@ -792,20 +855,31 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
     async def _verify_and_repair_citations(self, state):
         from ..citation_verification import verify_stage_citations
         from ..citation_repair import repair_report_citations
+        item = DisplayItem.root(state, "citation_check", "report")
+        item.emit(state, "item_started", title="核验引用")
         verification = await verify_stage_citations(state, "report_claims")
         async def call(prompt):
+            nonlocal item
+            async def retry(attempt, exc):
+                nonlocal item
+                item = item.next_attempt(state, str(exc), model_attempt=attempt)
+                item.emit(state, "item_started", title="修复引用")
             return await self.call_llm(system_prompt="你是依据保存原文修订正文的编辑。仅返回JSON。",
-                user_prompt=prompt, json_mode=True, temperature=0, max_tokens=self.max_tokens)
+                user_prompt=prompt, json_mode=True, temperature=0, max_tokens=self.max_tokens, on_retry=retry)
         def assemble(proposal):
             parts = proposal["report_synthesis"]
             report = self._assemble_report(proposal, parts["executive_summary"], parts["conclusions"], parts["outlook"])
             return report
         try:
-            return await repair_report_citations(state, call=call, assemble=assemble)
+            verification = await repair_report_citations(state, call=call, assemble=assemble)
         except Exception as exc:
             # 核验/改写失败是可观测的实验结果，不中断研究交付。
             state.setdefault("citation_repair", {}).update(status="error", reason=str(exc)[:500], error_type=type(exc).__name__)
-            return verification
+        repair = state.get("citation_repair", {})
+        item.emit(state, "item_completed", status=verification["status"], repair_status=repair.get("status"))
+        if repair.get("status") == "applied":
+            item.emit(state, "content_completed", content=state["final_report"])
+        return verification
 
     async def _fit_report_to_budget(self, state, summary, conclusions, outlook):
         """合稿超限时最多重写两次；保留章节结构、证据及引用，不截断原文。"""
@@ -825,6 +899,8 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             state["body_length_repair"] = {"before_body_chars": before, "after_body_chars": before,
                                            "max_body_chars": limit, "attempts": 0, "status": "not_needed"}
             return summary, conclusions, outlook
+        item = DisplayItem.root(state, "length_repair", "report")
+        item.emit(state, "item_started", title="按字数缩写报告")
         ids = [section["id"] for section in state["outline"]]
         known_urls = self._known_source_urls(state)
         prompt = (
@@ -840,13 +916,18 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             f"{self._writing_context(state)}\n"
             f"可用原句证据：{await evidence_prompt(state)}\n{CLAIM_INSTRUCTIONS}"
         )
+        async def retry(attempt, exc):
+            nonlocal item
+            item = item.next_attempt(state, str(exc), model_attempt=attempt)
+            item.emit(state, "item_started", title="按字数缩写报告")
+
         problem = ""
         for attempt in range(2):
-            response = await self.call_llm(
-                system_prompt="你是按正文总字数上限缩写报告的编辑，保留事实与引用，仅返回JSON。",
-                user_prompt=prompt + ("\n上次输出问题：" + problem if problem else ""),
-                json_mode=True, temperature=0.2, max_tokens=self.max_tokens)
             try:
+                response = await self.call_llm(
+                    system_prompt="你是按正文总字数上限缩写报告的编辑，保留事实与引用，仅返回JSON。",
+                    user_prompt=prompt + ("\n上次输出问题：" + problem if problem else ""),
+                    json_mode=True, temperature=0.2, max_tokens=self.max_tokens, on_retry=retry)
                 result = self.parse_json_response(response)
                 sections = result.get("sections") if isinstance(result, dict) else None
                 if (not isinstance(sections, list) or len(sections) != len(ids)
@@ -872,9 +953,17 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     "after_body_chars": body_character_count(proposal["final_report"]),
                     "max_body_chars": limit, "attempts": attempt + 1, "status": "succeeded"}
                 state.update(proposal)
+                item.emit(state, "content_completed", content=state["final_report"])
                 return summary, conclusions, outlook
             except (ValueError, TypeError, KeyError) as exc:
                 problem = str(exc)
+                if attempt == 0:
+                    item = item.next_attempt(state, problem)
+                    item.emit(state, "item_started", title="按字数缩写报告")
+            except MODEL_REQUEST_ERRORS as exc:
+                item.emit(state, "item_failed", reason=str(exc))
+                raise
+        item.emit(state, "item_failed", reason=problem)
         state["body_length_repair"] = {"before_body_chars": before, "max_body_chars": limit,
                                        "attempts": 2, "status": "failed", "error": problem}
         # 超限草稿不能作为对外报告发出。
@@ -963,6 +1052,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         pending_events = []
         original_emit = work.get("_emit_event")
         work["_emit_event"] = pending_events.append
+        work["_emit_live_event"] = original_emit
         feedback = revision_feedback(work, user_edit)
         if not feedback:
             raise ValueError("修订缺少修改意见")
@@ -975,30 +1065,63 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         identity = sha256(render({"template": TEMPLATE_VERSION, "prompt": prompt,
                                  "model": self._model_identity(), "max_tokens": self.max_tokens}).encode()).hexdigest()
 
+        titles = {section["id"]: section.get("title") or section["id"] for section in work["outline"]}
+
+        async def observe(stream, event):
+            path = event.path[:2]
+            if isinstance(event, ElementClosed) and event.path[-1] == "section_id":
+                section_id = event.value
+                if isinstance(section_id, str) and section_id in titles:
+                    stream.metadata[path] = section_id
+                    item = stream.item.child("section", (section_id, path[1]))
+                    entry = stream.start(path, item, title=titles[section_id], section_id=section_id)
+                    await entry.buffer.append("".join(stream.pending.pop(path, [])))
+            elif isinstance(event, TextDelta):
+                if path in stream.items:
+                    await stream.items[path].buffer.append(event.text)
+                else:
+                    stream.pending.setdefault(path, []).append(event.text)
+            elif isinstance(event, ElementClosed) and path in stream.items:
+                await stream.items[path].buffer.finish()
+
         async def generate(payload):
+            revision = StreamingOutput(
+                work, DisplayItem.root(work, "revision", "report"), "返工章节", observe,
+                text_paths=(("revised_sections", None, "content"),),
+                array_paths=(("revised_sections",),), value_paths=(("revised_sections", None, "section_id"),),
+            )
             problem = ""
             for attempt in range(2):
-                response = await self.call_llm(system_prompt="你是根据修改意见自主修订研究报告的编辑。只输出JSON。",
-                    user_prompt=payload["prompt"] + ("\n请修正输出结构问题：" + problem if problem else ""),
-                    json_mode=True, temperature=0.2, max_tokens=self.max_tokens)
-                if self.last_finish_reason not in {None, "stop"}:
-                    raise ValueError("修订输出被截断，原稿未替换")
                 try:
-                    artifact = {"version": TEMPLATE_VERSION, "input_hash": payload["identity"],
-                                "result": self.parse_json_response(response)}
-                    apply_revision(work, artifact["result"], feedback, packet)
-                    break
+                    response = await revision.call(
+                        self.call_llm, system_prompt="你是根据修改意见自主修订研究报告的编辑。只输出JSON。",
+                        user_prompt=payload["prompt"] + ("\n请修正输出结构问题：" + problem if problem else ""),
+                        json_mode=True, temperature=0.2, max_tokens=self.max_tokens,
+                    )
+                    result = self.parse_json_response(response)
+                    apply_revision(work, result, feedback, packet)
                 except (ValueError, TypeError, KeyError) as exc:
                     problem = str(exc)
-                    if attempt == 1:
-                        raise ValueError("修订输出校验失败：" + problem) from exc
-            return artifact
+                    if attempt == 0:
+                        await revision.retry(problem)
+                    continue
+                items = {revision.metadata[path]: asdict(entry.item) for path, entry in revision.items.items()}
+                for index, row in enumerate(result["revised_sections"]):
+                    section_id = row["section_id"]
+                    if section_id not in items:
+                        item = revision.item.child("section", (section_id, index))
+                        item.emit(work, "item_started", title=titles[section_id], section_id=section_id)
+                        items[section_id] = asdict(item)
+                return {"version": TEMPLATE_VERSION, "input_hash": payload["identity"],
+                        "result": result, "display_items": items, "revision_item": asdict(revision.item)}
+            revision.fail(problem)
+            raise ValueError("修订输出校验失败：" + problem)
 
         try:
             config = get_config()
         except RuntimeError:
             config = {}
-        invoke = task(name="writer_revision_v1")(generate) if config.get("configurable", {}).get("__pregel_call") else generate
+        invoke = task(name="writer_revision_v2")(generate) if config.get("configurable", {}).get("__pregel_call") else generate
         artifact = await invoke({"prompt": prompt, "identity": identity})
         if artifact.get("version") != TEMPLATE_VERSION or artifact.get("input_hash") != identity:
             raise ValueError("修订产物版本或输入不一致")
@@ -1016,6 +1139,13 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         if revision_identity(state, revision_feedback(state, user_edit)) != original_identity:
             raise ValueError("修订期间原稿发生变化，拒绝覆盖新版本")
         proposal["phase"] = ResearchPhase.REVIEWING.value
+        for section_id in sorted(changed):
+            DisplayItem(**artifact["display_items"][section_id]).emit(
+                proposal, "content_completed", content=proposal["draft_sections"][section_id],
+                section_id=section_id, title=titles[section_id],
+            )
+        DisplayItem(**artifact["revision_item"]).emit(proposal, "item_completed", sections=sorted(changed))
+        proposal.pop("_emit_live_event", None)
         if original_emit is None:
             proposal.pop("_emit_event", None)
         else:
