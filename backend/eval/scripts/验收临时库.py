@@ -84,10 +84,10 @@ def _hold_stop_signals():
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def run_in_temporary_database(admin_conninfo, output_dir, argv, *, connect=None, run=None):
-    """父进程持有管理连接，等迁移和工作子进程退出后删除自己创建的库。"""
-    if not argv:
-        raise ValueError("请提供验收子进程命令")
+def run_in_temporary_database(admin_conninfo, output_dir, argv, *, connect=None, run=None, workload=None):
+    """迁移后把本轮环境交给子进程或工作函数，两者结束后再删库。"""
+    if bool(argv) == (workload is not None):
+        raise ValueError("请提供验收子进程命令或工作函数")
     # 驱动名是 SQLAlchemy 的标记，psycopg 使用 libpq URL 解析其余参数。
     admin_conninfo = re.sub(r"^postgresql\+[A-Za-z0-9_]+://", "postgresql://", admin_conninfo)
     info = validate_database_target(admin_conninfo, source="验收管理连接")
@@ -124,6 +124,8 @@ def run_in_temporary_database(admin_conninfo, output_dir, argv, *, connect=None,
                  "migrate_database(os.environ['DATABASE_URL'])"],
                 cwd=BACKEND, env=env, check=True,
             )
+            if workload is not None:
+                return workload(env)
             return run(argv, env=env, check=True)
         finally:
             if created:

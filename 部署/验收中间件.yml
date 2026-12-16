@@ -1,0 +1,36 @@
+# 独立运行，管理本轮 PostgreSQL 和 Redis。验收后端通过同一项目网络访问两者。
+services:
+  step6-postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: step6
+      POSTGRES_PASSWORD: ${STEP6_POSTGRES_PASSWORD:?请设置本轮 PostgreSQL 密码}
+      POSTGRES_DB: postgres
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    ports:
+      - "127.0.0.1:${STEP6_POSTGRES_ADMIN_PORT:-55432}:5432"
+    volumes:
+      - step6-db-data:/var/lib/postgresql/data
+    networks:
+      - step6-db
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "step6", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  step6-redis:
+    image: redis:7-alpine
+    networks:
+      - step6-db
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+networks:
+  step6-db:
+
+volumes:
+  step6-db-data:
