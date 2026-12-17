@@ -20,6 +20,14 @@ def validate_test_database(url):
     if parsed.get_backend_name() != "postgresql":
         return
     if os.getenv("STAGE3_POSTGRES") != "1":
+        if os.getenv("COOKIE_ACCEPTANCE_PG") == "1" and os.getenv("DATABASE_URL"):
+            from eval.runtime.数据库护栏 import 验收库前缀
+            target = make_url(os.environ["DATABASE_URL"])
+            if (target.get_backend_name() == "postgresql"
+                    and (parsed.database or "").startswith(验收库前缀)
+                    and (parsed.database, parsed.host, parsed.port, parsed.username)
+                    == (target.database, target.host, target.port, target.username)):
+                return
         raise RuntimeError("当前运行禁止连接 PostgreSQL")
     name = parsed.database or ""
     allowed = name == "industry_assistant_重建开发" or name.startswith(

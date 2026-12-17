@@ -22,9 +22,11 @@ def client(monkeypatch):
     monkeypatch.setattr(security, 'SECRET_KEY', 'cookie-acceptance-only-' + 'x' * 48)
     monkeypatch.setenv('AUTH_ALLOWED_ORIGINS', '')
     app = create_acceptance_app()
-    with TestClient(app, base_url=ORIGIN, headers={'Origin': ORIGIN}) as client:
-        yield client
-    app.state.engine.dispose()
+    try:
+        with TestClient(app, base_url=ORIGIN, headers={'Origin': ORIGIN}) as client:
+            yield client
+    finally:
+        app.state.engine.dispose()
 
 
 def login(client, username='cookie_user_a'):
@@ -184,8 +186,10 @@ def test_explicit_cors_config_and_wildcard_rejected(monkeypatch):
         allowed_origins()
     monkeypatch.setenv('AUTH_ALLOWED_ORIGINS', 'https://frontend.example')
     app = create_acceptance_app()
-    with TestClient(app, base_url=ORIGIN) as client:
-        response = client.options('/api/auth/login', headers={'Origin': 'https://frontend.example', 'Access-Control-Request-Method': 'POST'})
-        assert response.headers['access-control-allow-origin'] == 'https://frontend.example'
-        assert response.headers['access-control-allow-credentials'] == 'true'
-    app.state.engine.dispose()
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            response = client.options('/api/auth/login', headers={'Origin': 'https://frontend.example', 'Access-Control-Request-Method': 'POST'})
+            assert response.headers['access-control-allow-origin'] == 'https://frontend.example'
+            assert response.headers['access-control-allow-credentials'] == 'true'
+    finally:
+        app.state.engine.dispose()

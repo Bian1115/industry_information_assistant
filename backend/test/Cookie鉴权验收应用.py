@@ -1,4 +1,5 @@
-"""只用于验收的隔离应用：生产认证/会话路由 + SQLite；订阅探针不属于正式接口。"""
+"""使用隔离数据库验收生产认证、会话路由和测试专用订阅探针。"""
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -10,7 +11,7 @@ sys.path[:0] = [str(ROOT / 'backend/app'), str(ROOT / 'backend')]
 from fastapi import Depends, FastAPI
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import JSON, MetaData, create_engine
+from sqlalchemy import JSON, MetaData, create_engine, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -21,6 +22,7 @@ from core.cookie_auth import configure_browser_security
 from core.database import Base, get_db
 from core.ownership import require_owned_task
 from core.time_utils import utc_now
+from eval.runtime.数据库护栏 import validate_sqlalchemy_target, 验收库前缀
 from models.chat import ChatSession
 from models.task import Task
 from models.user import User
@@ -36,8 +38,19 @@ TASK_A = 'aaaaaaaa-1111-4111-8111-111111111111'
 TASK_B = 'bbbbbbbb-1111-4111-8111-111111111111'
 
 
-def create_acceptance_app(*, serve_frontend=False):
-    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+def _create_postgresql_engine():
+    database_url = os.getenv('DATABASE_URL')
+    if not database_url:
+        raise ValueError('COOKIE_ACCEPTANCE_PG=1 需要设置 DATABASE_URL')
+    target = validate_sqlalchemy_target(database_url, source='Cookie 验收 DATABASE_URL')
+    if (target.get_backend_name() != 'postgresql'
+            or not (target.database or '').startswith(验收库前缀)
+            or target.query.get('dbname', target.database) != target.database):
+        raise ValueError(f'Cookie 验收 DATABASE_URL 必须指向库名以 {验收库前缀} 开头的 PostgreSQL 临时库')
+    return create_engine(target)
+
+
+def _create_sqlite_tables(engine):
     metadata = MetaData()
     for table in Base.metadata.sorted_tables:
         copied = table.to_metadata(metadata)
@@ -49,9 +62,32 @@ def create_acceptance_app(*, serve_frontend=False):
             if where is not None:
                 index.dialect_options['sqlite']['where'] = where
     metadata.create_all(engine)
+
+
+def create_acceptance_app(*, serve_frontend=False):
+    use_postgres = os.getenv('COOKIE_ACCEPTANCE_PG') == '1'
+    if use_postgres:
+        engine = _create_postgresql_engine()
+    else:
+        engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    try:
+        if not use_postgres:
+            _create_sqlite_tables(engine)
+        return _build_acceptance_app(engine, use_postgres=use_postgres, serve_frontend=serve_frontend)
+    except BaseException:
+        engine.dispose()
+        raise
+
+
+def _build_acceptance_app(engine, *, use_postgres, serve_frontend):
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     hashed = security.get_password_hash('Cookie-test-password-2026')
     with factory() as db:
+        if use_postgres:
+            # 只列出验收直接写入的 ORM 表。清空和插入种子数据由同一次提交生效。
+            format_table = engine.dialect.identifier_preparer.format_table
+            tables = ', '.join(format_table(model.__table__) for model in (User, ChatSession, Task))
+            db.execute(text(f'TRUNCATE {tables} RESTART IDENTITY CASCADE'))
         db.add_all([
             User(id=USER_A, username='cookie_user_a', email='cookie_a@example.com', hashed_password=hashed),
             User(id=USER_B, username='cookie_user_b', email='cookie_b@example.com', hashed_password=hashed),
