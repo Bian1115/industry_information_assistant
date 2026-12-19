@@ -70,16 +70,19 @@ def deltas(events):
     return text
 
 
-def test_真实批次与多层子项的重试编号稳定且有界():
+def test_真实批次与多层子项的重试编号稳定且有界(monkeypatch):
+    from service.deep_research_v2 import 调用回放 as replay
+
     task_id = str(uuid4())
     state = {"_task_id": task_id, "_node": "research", "iteration": 0, "_attempt": 1}
     document_id = "doc_356d20fa43fe65ab141af705"
     batch_hash = "c93ef21303fa60421e85838942659482fd5eea2ff280be3e4de29e58758019d7"
 
-    def generate(*, overrides=None, task_attempt=1, batch=batch_hash):
+    def generate(*, overrides=None, task_attempt=1, step=2, batch=batch_hash):
         events = []
         work = {**state, **(overrides or {}), "_emit_event": events.append}
-        with bind_execution(TaskExecution(None, task_attempt)):
+        monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": step}})
+        with bind_execution(TaskExecution(None, task_attempt)), replay.bind_replay(work["_task_id"], work["_node"]):
             batch_key = (document_id, batch)
             standalone = DisplayItem.root(work, "webpage_batch", batch_key)
             page = DisplayItem.root(work, "round", 0).child("webpage", "https://example.invalid/" + "长" * 500)
@@ -113,10 +116,13 @@ def test_真实批次与多层子项的重试编号稳定且有界():
         assert event["payload"]["next_item_id"] == items[5 + index * 3].item_id
         assert len(event["payload"]["next_item_id"]) <= maximum
     variants = [generate(overrides={field: value})[0][0].item_id for field, value in (
-        ("_task_id", str(uuid4())), ("_node", "re_research"), ("iteration", 1), ("_attempt", 2),
+        ("_task_id", str(uuid4())), ("_node", "re_research"),
     )]
-    variants.extend([generate(task_attempt=2)[0][0].item_id, generate(batch="f" * 64)[0][0].item_id])
-    assert len(set([ids[0], *variants])) == 7
+    variants.extend([generate(step=3)[0][0].item_id, generate(batch="f" * 64)[0][0].item_id])
+    assert len(set([ids[0], *variants])) == 5
+    replayed_items, replayed_events = generate(overrides={"_attempt": 2, "iteration": 1}, task_attempt=2)
+    assert replayed_items == items
+    assert all(event["payload"]["task_attempt"] == 2 for event in replayed_events)
 
 
 def test_SQLite事件写入拒绝超长编号且不占用序号(monkeypatch):

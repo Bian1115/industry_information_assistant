@@ -136,6 +136,15 @@ def validated_facts(state, fact_ids=None):
     return rows
 
 
+def fact_prompt_view(fact):
+    """模型使用原句和来源范围，抽取时钟仅保留在业务状态与审计中。"""
+    view = {key: value for key, value in fact.items() if key != "extracted_at"}
+    if isinstance(view.get("provenance"), dict):
+        view["provenance"] = {key: value for key, value in view["provenance"].items()
+                              if key != "extracted_at"}
+    return view
+
+
 REJECTION_TEXT = {
     "sentence_not_found": "未找到对应原文",
     "invalid_section": "关联章节无效",
@@ -312,10 +321,6 @@ class EvidenceBatch:
                 self.agent.call_llm, SYSTEM, prompt, json_mode=True, temperature=0.1,
                 max_tokens=self.output, model_override=self.model,
             )
-        # Responses API 一次返回。此处仍逐条校验并等待提交，但没有候选增量。
-        if not stream.raw and response:
-            stream.display_text = False
-            await stream.feed(response)
         for entry in open_items.values():
             await entry.buffer.finish()
             await self.reject(entry.item, "truncated", stats)
@@ -348,7 +353,8 @@ class EvidenceBatch:
             "input_budget": self.budget, "status": "started",
         }
         self.metrics.append(metrics)
-        key = (self.source["document_id"], self.identity(path))
+        # 批次缓存键包含节点尝试号，显示对象只用原文、批次位置和拆分路径。
+        key = (self.source["document_id"], self.number, path)
         item = (self.page_item.child("webpage_batch", key) if self.page_item is not None
                 else DisplayItem.root(self.state, "webpage_batch", key))
         open_items = {}
@@ -558,7 +564,8 @@ async def remap_inherited_evidence(agent, state):
     from service.agent_context import evidence_batch_input
     for start in range(0,len(candidates),20):
         batch=candidates[start:start+20];byid={f['id']:f for f in batch}
-        prompt=json.dumps({'query':state['query'],'outline':state['outline'],'evidence_candidates':batch},ensure_ascii=False)
+        prompt=json.dumps({'query':state['query'],'outline':state['outline'],
+                           'evidence_candidates':[fact_prompt_view(f) for f in batch]},ensure_ascii=False)
         with evidence_batch_input():
             response=await agent.call_llm('依据新问题和大纲重新选择父研究证据。只输出JSON {"selections":[{"id":"已有证据ID","related_sections":["新章节ID"],"decision":"applicable或background或recheck","reason":"原因"}]}。逐条判断时间、对象、范围；过时或需要更新者recheck，不可作为已具备证据。不得编造ID。',prompt)
         data=json.loads(response)

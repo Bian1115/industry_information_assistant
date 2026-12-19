@@ -80,6 +80,26 @@ def test_单条校验(patch, reason):
 
 
 @pytest.mark.asyncio
+async def test_证据批次的旧缓存键随尝试变化且显示编号稳定(monkeypatch):
+    from service.deep_research_v2 import 调用回放 as replay
+
+    monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": 2}})
+
+    async def run(attempt):
+        state, source = material()
+        events = []
+        state.update(_node="research", _attempt=attempt, _emit_event=events.append)
+        with replay.bind_replay("研究任务", "research"):
+            await evidence.extract_source(Model([encode([proposal()])]), state, source)
+        done = next(row for row in events if row["type"] == "content_completed")
+        return done["parent_item_id"], done["item_id"], done["payload"]["root_hash"]
+
+    original, restarted = await run(1), await run(2)
+    assert original[:2] == restarted[:2]
+    assert original[2] != restarted[2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [False, True])
 @pytest.mark.parametrize("same_chunk", [False, True])
 async def test_等待首条结果回执才处理下一条(monkeypatch, invalid, same_chunk):

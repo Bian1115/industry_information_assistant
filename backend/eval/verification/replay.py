@@ -33,8 +33,14 @@ class ReplayStore:
         return data
 
     async def append(self, scope, agent, kind, payload, call_id, *, event_id=None):
+        if event_id is not None:
+            for existing in self.data['messages']:
+                if existing['source_id'] == event_id:
+                    if (existing['kind'], existing['call_id'], existing['content_hash']) != (kind, call_id, content_hash(payload)):
+                        raise ValueError('历史幂等键对应的原文发生变化')
+                    return copy.deepcopy(existing)
         seq = max((r['seq'] for r in self.data['messages']), default=0)+1
-        row = {'seq':seq,'source_id':'replay_'+uuid.uuid4().hex,'kind':kind,'payload':payload,
+        row = {'seq':seq,'source_id':event_id or 'replay_'+uuid.uuid4().hex,'kind':kind,'payload':payload,
                'call_id':call_id,'content_hash':content_hash(payload),'agent_name':agent,
                'invocation_id':scope.invocation_id}
         self.data['messages'].append(row)

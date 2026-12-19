@@ -56,8 +56,9 @@ class ChiefArchitect(BaseAgent):
             context += "\n本轮按问题召回的来源材料（待核验）：\n" + json.dumps(
                 state["research_material_context"], ensure_ascii=False)
         if state.get("inherited_evidence_manifest"):
+            from ..outline_evidence import fact_prompt_view
             context += "\n### 从父研究继承的可追溯材料（索引，非新的检索结论）\n" + json.dumps({
-                "facts": state.get("facts", [])[:30],
+                "facts": [fact_prompt_view(fact) for fact in state.get("facts", [])[:30]],
                 "parent_requirements": state.get("parent_research_contract") or {},
                 "active_constraints": state.get("active_constraints") or {},
                 "note": "仅展示前30项；根据新大纲安排补搜，重新确认时间、人群与适用范围。",

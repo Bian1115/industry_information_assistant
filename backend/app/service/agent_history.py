@@ -325,13 +325,22 @@ class PostgresAgentHistory:
         return await database_work(save)
 
 
-async def record_agent_message(agent, kind, payload, call_id, *, scope=None):
+async def record_agent_message(agent, kind, payload, call_id, *, scope=None, event_id=None):
     scope = scope or current_history_scope()
     if scope is None:
         return None  # 无研究运行身份的离线调用由调用方显式注入 scope。
     try:
+        if event_id is not None:
+            return await scope.store.append(scope, agent, kind, payload, call_id, event_id=event_id)
         return await scope.store.append(scope, agent, kind, payload, call_id)
     except AgentHistoryError:
         raise
     except Exception as exc:
         raise AgentHistoryError("智能体历史保存或归属校验失败") from exc
+
+
+async def record_summary_source(scope, agent, kind, payload, call_id):
+    """相同调用与同一份摘要材料复用原文行，模型看到的来源编号也保持相同。"""
+    identity = (str(scope.task_id), agent, scope.context_key, str(call_id), kind, content_hash(payload))
+    event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_json(identity)))
+    return await record_agent_message(agent, kind, payload, call_id, scope=scope, event_id=event_id)

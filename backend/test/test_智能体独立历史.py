@@ -42,10 +42,15 @@ class MemoryStore:
             result["messages"] = [r for r in result["messages"] if r["seq"] > result["covered_seq"]]
         return result
 
-    async def append(self, scope, agent, kind, payload, call_id, **kwargs):
+    async def append(self, scope, agent, kind, payload, call_id, *, event_id=None):
         await self.load(scope, agent)
         rows = self.data[self.key(scope, agent)]["messages"]
-        row = {"source_id": str(uuid.uuid4()), "seq": len(rows)+1, "kind": kind,
+        if event_id is not None:
+            for row in rows:
+                if row["source_id"] == event_id:
+                    assert (row["kind"], row["call_id"], row["content_hash"]) == (kind, call_id, content_hash(payload))
+                    return copy.deepcopy(row)
+        row = {"source_id": event_id or str(uuid.uuid4()), "seq": len(rows)+1, "kind": kind,
                "payload": copy.deepcopy(payload), "call_id": call_id,
                "content_hash": content_hash(payload), "node": scope.node, "invocation_id": scope.invocation_id,
                "task_id": scope.task_id}

@@ -205,6 +205,10 @@ class BaseAgent(ABC):
                 if row["invocation_id"] in matching:
                     output = row["payload"]
                     self.last_finish_reason = output.get("finish_reason")
+                    if on_retry is not None:
+                        # 成功内容可能属于该显示对象的第二次或后续尝试。
+                        for retry in output.get("display_retries", []):
+                            await on_retry(retry["attempt"], ValueError(retry["reason"]))
                     record_hit("llm")
                     return output["content"]
 
@@ -213,6 +217,13 @@ class BaseAgent(ABC):
         await record_agent_message(self.name, "llm_input", payload, call_id)
         try:
             from service.agent_context import AgentCallContext, prepare_agent_messages
+            display_retries = []
+
+            async def notify_retry(attempt, error):
+                display_retries.append({"attempt": attempt, "reason": str(error)})
+                await on_retry(attempt, error)
+
+            retry_callback = notify_retry if on_retry is not None else None
             call_context = AgentCallContext()
             read_attempt = 0
             request_number = 0
@@ -225,12 +236,12 @@ class BaseAgent(ABC):
                         min(max_tokens, self._output_limit()), call_context=call_context,
                     )
                 request_number += 1
-                if request_number > 1 and on_retry is not None:
-                    await on_retry(request_number, ValueError("模型请求回读资料后重新生成"))
+                if request_number > 1 and retry_callback is not None:
+                    await retry_callback(request_number, ValueError("模型请求回读资料后重新生成"))
                 result = await self._call_llm_impl(
                     system_prompt, user_prompt, json_mode, temperature, max_tokens,
                     history_call_id=call_id, prepared_messages=messages, model_override=model_override,
-                    on_delta=on_delta, on_retry=on_retry, _from_call_llm=True,
+                    on_delta=on_delta, on_retry=retry_callback, _from_call_llm=True,
                 )
                 try:
                     parsed = json.loads(result)
@@ -238,9 +249,12 @@ class BaseAgent(ABC):
                     parsed = None
                 read = parsed.get("_history_read") if isinstance(parsed, dict) else None
                 if not isinstance(read, dict):
-                    await record_agent_message(self.name, "llm_output", {
+                    output = {
                         "content": result, "finish_reason": self.last_finish_reason,
-                    }, call_id)
+                    }
+                    if display_retries:
+                        output["display_retries"] = display_retries
+                    await record_agent_message(self.name, "llm_output", output, call_id)
                     return result
                 from service.agent_context import is_evidence_batch_input, is_isolated_agent_input
                 if is_isolated_agent_input():
@@ -273,7 +287,7 @@ class BaseAgent(ABC):
                 from service.agent_context import source_text
                 from service.verification_checks import source_type
                 full_text = source_text(row)
-                fragment = {"read_id": str(uuid.uuid4()), "source_id": row["source_id"], "start": start,
+                fragment = {"source_id": row["source_id"], "start": start,
                             "end": min(start + chars, len(full_text)), "total_chars": len(full_text),
                             "origin_kind": row["kind"], "origin_source_type": source_type(row),
                             "source_text_hash": content_hash(full_text), "text": full_text[start:start + chars]}
@@ -282,10 +296,11 @@ class BaseAgent(ABC):
                         "历史回读范围没有内容，请使用现有资料继续任务。", call_id, total_chars=len(full_text))
                     call_context.records.extend([intermediate, failure])
                     continue
+                read_attempt += 1
+                fragment["read_id"] = str(uuid.uuid5(uuid.UUID(call_id), str(read_attempt)))
                 fragment["text_hash"] = content_hash(fragment["text"])
                 read_record = await record_agent_message(self.name, "history_read", fragment, call_id)
                 call_context.records.extend([intermediate, read_record])
-                read_attempt += 1
         except BaseException as exc:
             await record_agent_message(self.name, "llm_error", {
                 "error_type": type(exc).__name__, "message": str(exc),

@@ -107,7 +107,7 @@ async def read_batch_evidence(root_hash, version):
 
 
 class ProgressSink:
-    """回执只留在当前事件循环。图流只携带意图编号及可入库的业务字段。"""
+    """等待者留在当前事件循环，图流通过回执编号关联等待者。"""
 
     def __init__(self, recorder, saver):
         self.recorder = recorder
@@ -224,7 +224,8 @@ async def committed_stream(stream, recorder, saver, *, after_seq):
             if kind == "progress":
                 check_progress()
                 event = dict(value)
-                intent = event.pop("_receipt_intent", None)
+                receipt = event.pop("_receipt_intent", None)
+                intent = event.pop("_progress_intent", None)
                 if requires_commit(event) and recorder.persist:
                     raise ResearchEventPersistenceError("完成事件绕过产物事务，拒绝直接发送")
                 result = None
@@ -233,7 +234,7 @@ async def committed_stream(stream, recorder, saver, *, after_seq):
                         result = await database_work(recorder.record, event, intent, progress=True)
                     else:
                         result = recorder.record(event, intent)
-                sink.acknowledge(intent, result)
+                sink.acknowledge(receipt, result)
                 if result is not None and not recorder.persist:
                     yield result
             while recorder.persist and (batch := await read_committed(saver.conn, recorder.lease, after_seq)):

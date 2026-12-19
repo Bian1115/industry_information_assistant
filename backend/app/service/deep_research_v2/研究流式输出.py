@@ -8,6 +8,7 @@ from openai import APIError
 from service.research_events import make_item_id, node_item_id
 from service.任务执行上下文 import current_task_attempt
 from .checkpoint_events import check_progress, emit_with_receipt
+from .调用回放 import current_stage_key
 from .增量合并 import DeltaBuffer
 from .流式JSON提取 import JsonCursor, JsonScanError, extract_json_delta
 
@@ -39,8 +40,7 @@ class DisplayItem:
 
     @classmethod
     def stage(cls, state, task_id, node):
-        key = node_item_id(task_id, node, int(state.get("iteration") or 0),
-                           int(state.get("_attempt") or 1), current_task_attempt())
+        key = node_item_id(task_id, current_stage_key() or node)
         return cls(key, "stage", f"task:{task_id}")
 
     def child(self, item_type, key):
@@ -82,13 +82,14 @@ def section_metadata(state):
 
 
 class ItemText:
-    def __init__(self, state, item, *, announce=True, **payload):
+    def __init__(self, state, item, *, announce=True, display_text=True, **payload):
         self.item = item
         if announce:
             item.emit(state, "item_started", **payload)
 
         async def emit(text):
-            item.emit(state, "content_delta", text=text)
+            if display_text:
+                item.emit(state, "content_delta", text=text)
 
         self.buffer = DeltaBuffer(emit)
 
@@ -116,7 +117,7 @@ class StreamingOutput:
 
     def start(self, path, item=None, **payload):
         if path not in self.items:
-            self.items[path] = ItemText(self.state, item or self.item, **payload)
+            self.items[path] = ItemText(self.state, item or self.item, display_text=self.display_text, **payload)
         return self.items[path]
 
     async def feed(self, text):
@@ -154,6 +155,10 @@ class StreamingOutput:
         self.item.emit(self.state, "item_started", title=self.title, **self.item_metadata)
         try:
             result = await call_llm(*args, on_delta=self.feed, on_retry=self.model_retry, **kwargs)
+            if not self.raw and result:
+                # 调用回放和一次性响应只有完整正文。重建子对象事件，跳过文字增量。
+                self.display_text = False
+                await self.feed(result)
         except MODEL_REQUEST_ERRORS as exc:
             if self.abandon is not None:
                 await self.abandon()

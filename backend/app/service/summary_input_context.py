@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from service.agent_history import canonical_json, content_hash, record_agent_message
+from service.agent_history import canonical_json, content_hash, record_summary_source
 
 CONTEXT_KIND = "summary_context_source"
 CONTEXT_SCOPE = "summary_input_context"
@@ -30,17 +30,20 @@ async def number_input_context(request, scope, agent_name, call_id, source_rows)
         sources.setdefault(sid, []).append({"start": start, "text": text})
         rows[sid] = row
 
-    async def snapshot(text, label, existing_id=None):
+    async def snapshot(text, label, existing_id=None, *, part_index=None):
         if existing_id:
             row = await scope.store.read_source(scope, agent_name, existing_id)
             if (row["kind"] != CONTEXT_KIND or row["content_hash"] != content_hash(row["payload"])
                     or row["payload"].get("content") != text):
                 raise ValueError("摘要输入上下文快照与实际请求不一致")
         else:
-            row = await record_agent_message(agent_name, CONTEXT_KIND, {
+            material = {
                 "content": text, "context_role": label, "verification_scope": CONTEXT_SCOPE,
                 "generation_call_id": call_id,
-            }, call_id, scope=scope)
+            }
+            if part_index is not None:
+                material["part_index"] = part_index
+            row = await record_summary_source(scope, agent_name, CONTEXT_KIND, material, call_id)
         sid = row["source_id"]
         rows[sid] = row
         sources[sid] = [{"start": 0, "text": text}]
@@ -55,7 +58,7 @@ async def number_input_context(request, scope, agent_name, call_id, source_rows)
     if ids and len(ids) != len(parts):
         raise ValueError("中间摘要上下文编号数量不一致")
     if parts:
-        data["summary_part_source_ids"] = [await snapshot(text, "summary_part", ids[i] if ids else None)
+        data["summary_part_source_ids"] = [await snapshot(text, "summary_part", ids[i] if ids else None, part_index=i)
                                             for i, text in enumerate(parts)]
     contract = data.get("latest_contract")
     if contract:

@@ -71,8 +71,8 @@ def make_item_id(item_type, *identity):
     return f"{prefix}:{digest}"
 
 
-def node_item_id(task_id, node, iteration, node_attempt, task_attempt):
-    return make_item_id("node", str(task_id), node, iteration, node_attempt, task_attempt)
+def node_item_id(task_id, stage_key):
+    return make_item_id("node", str(task_id), stage_key)
 
 
 def task_event(task_id, attempt, event_type, **payload):
@@ -239,9 +239,15 @@ class ResearchEventRecorder:
                 db.info["task_progress"] = True
             if "payload" in raw_event:
                 raw_event = {**raw_event, "payload": {**raw_event["payload"], "task_attempt": task.attempt}}
-        event = make_research_event(raw_event, task_id=self.task_id, seq=1, intent_id=intent_id)
         existing = db.query(TaskEvent).filter(TaskEvent.task_id == task.id,
                                              TaskEvent.intent_id == uuid.UUID(intent_id)).first()
+        if progress and existing is not None:
+            saved_attempt = existing.payload.get("task_attempt")
+            if type(saved_attempt) is int and saved_attempt < task.attempt:
+                logger.debug("跳过旧执行已提交的进度事件 task=%s intent=%s saved_attempt=%s task_attempt=%s",
+                             self.task_id, intent_id, saved_attempt, task.attempt)
+                return None
+        event = make_research_event(raw_event, task_id=self.task_id, seq=1, intent_id=intent_id)
         if existing:
             saved = self._from_row(existing)
             if not same_event(saved, event):

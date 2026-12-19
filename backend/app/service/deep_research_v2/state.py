@@ -8,12 +8,12 @@ DeepResearch V2.0 - 状态管理模块
 使用 TypedDict 确保类型安全，与 LangGraph 完美兼容。
 """
 
-import uuid
 from typing import TypedDict, List, Dict, Any, Optional, Literal, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
+from service.agent_history import content_hash
 from .source_scope import normalize_allowed_domains
 
 # 图拓扑与状态字段的版本号。恢复时用它判断旧检查点能否直接续跑；
@@ -437,7 +437,7 @@ def data_point_key(
     """
     生成数据点的去重键（canonical key / 规范化键）
 
-    直接比较两个数据点的 dict 是没用的：它们的 id 是随机生成的、confidence 由
+    直接比较两个数据点的 dict 是没用的：它们的 id 由内容派生、confidence 由
     LLM 每次现打、字段数量还可能不一样，所以 a == b 几乎永远是 False。
     这里只挑"决定身份"的五个字段，并把它们捏成统一形状，让写法不同但含义
     相同的数据点得到同一个键。
@@ -464,6 +464,16 @@ def data_point_key(
         value = str(raw_value).strip().lower()
 
     return (entity, name, year, unit, value)
+
+
+def _available_content_id(prefix, content, used_ids):
+    base = prefix + content_hash(content)[:8]
+    candidate = base
+    serial = 2
+    while candidate in used_ids:
+        candidate = f"{base}_{serial}"
+        serial += 1
+    return candidate
 
 
 def add_data_points(
@@ -498,6 +508,7 @@ def add_data_points(
 
     bucket = state["data_points"]
     existing_keys = {data_point_key(dp) for dp in bucket}
+    existing_ids = {str(dp.get("id") or "") for dp in bucket}
 
     added = 0
     skipped = 0
@@ -521,11 +532,13 @@ def add_data_points(
         dp.setdefault("year", None)
         dp.setdefault("source", "")
         dp.setdefault("confidence", 0.5)
-        # id 一律重新发号
-        dp["id"] = f"dp_{uuid.uuid4().hex[:8]}"
+        # 用补齐后的内容发号，忽略模型给出的临时 ID。
+        content = {key: value for key, value in dp.items() if key != "id"}
+        dp["id"] = _available_content_id("dp_", content, existing_ids)
 
         bucket.append(dp)
         existing_keys.add(key)
+        existing_ids.add(dp["id"])
         added += 1
 
     return (added, skipped)
@@ -648,7 +661,8 @@ def normalize_graph_nodes(
 
         node_id = str(node.get("id") or "").strip()
         if not node_id or node_id in seen_ids:
-            node_id = f"node_{uuid.uuid4().hex[:8]}"
+            content = {key: value for key, value in node.items() if key not in {"id", "discovered_at"}}
+            node_id = _available_content_id("node_", content, seen_ids)
         node["id"] = node_id
 
         result.append(node)

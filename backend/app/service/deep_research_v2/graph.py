@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from functools import partial
 from typing import Any, Awaitable, Callable, Dict, Optional, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -26,7 +25,7 @@ from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
 from .checkpoint_events import EVENTS_CHANNEL, bind_progress_state, drain_progress, event_intent, requires_commit
-from .调用回放 import bind_replay
+from .调用回放 import bind_replay, identify_progress_event
 from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
@@ -143,7 +142,7 @@ def make_node(
             if requires_commit(event):
                 completed_events.append(event_intent(event))
             else:
-                stream_writer(event)
+                stream_writer(identify_progress_event(event))
         attempts = work.setdefault("node_attempts", {})
         attempts[node_name] = int(attempts.get(node_name, 0) or 0) + 1
         node_iteration = int(work.get("iteration") or 0)
@@ -190,16 +189,16 @@ def make_node(
                 stage_model_retry.reset(marker)
             return result
 
-        try:
-            with bind_replay(task_id, node_name), bind_progress_state(work):
+        with bind_replay(task_id, node_name), bind_progress_state(work):
+            try:
                 result = await execute_stage(run_stage, work, phase)
-        except (ResearchCancelledError, TaskLeaseLost):
-            raise
-        except Exception as exc:
-            if stage := work.get("_stage_item"):
-                stage.emit(work, "item_failed", reason=str(exc))
-            raise
-        await drain_progress(work)
+            except (ResearchCancelledError, TaskLeaseLost):
+                raise
+            except Exception as exc:
+                if stage := work.get("_stage_item"):
+                    stage.emit(work, "item_failed", reason=str(exc))
+                raise
+            await drain_progress(work)
         packed = pack_state(result)
         stage = work["_stage_item"]
         packed[EVENTS_CHANNEL] = completed_events + [event_intent(stage.event(
@@ -316,6 +315,10 @@ def build_graph(
         work.pop("writing_mode", None)
         return await agents["writer"].process(work)
 
+    def finish_node(state):
+        with bind_replay(task_id, "finish"):
+            return finish(state, task_id=task_id)
+
     builder = StateGraph(GraphState)
     builder.add_node("plan", wrap(agents["architect"].process, "init", "plan"))
     builder.add_node("research", wrap(agents["scout"].process, "researching", "research"))
@@ -326,7 +329,7 @@ def build_graph(
     builder.add_node("review", wrap(agents["critic"].process, "reviewing", "review"))
     builder.add_node("re_research", wrap(agents["scout"].process, "re_researching", "re_research"))
     builder.add_node("revise", wrap(agents["writer"].process, "revising", "revise"))
-    builder.add_node("finish", partial(finish, task_id=task_id))
+    builder.add_node("finish", finish_node)
     builder.add_conditional_edges(START, route_entry, {"replan": "plan", "edit": "edit", "augment": "supplement"})
     builder.add_conditional_edges("edit", route_after_write, {"review": "review", "finish": "finish"})
     builder.add_edge("supplement", "analyze")

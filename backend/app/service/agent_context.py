@@ -498,7 +498,11 @@ async def prepare_agent_messages(agent, scope, system_prompt, user_prompt, call_
     if not policy.semantic_summary:
         # 同时关闭生成和读取：覆盖游标不能让原文被旧摘要隐藏。
         saved = dict(saved, summary="", covered_seq=0, summary_metadata={})
-    prior = [r for r in saved["messages"] if r["call_id"] != call_id and r["kind"] in REPLAY_KINDS and r["seq"] > saved["covered_seq"]]
+    prior = [r for r in saved["messages"] if r["call_id"] != call_id
+             and r["kind"] in REPLAY_KINDS and r["seq"] > saved["covered_seq"]]
+    # 历史服务按 seq 返回。保留最后一条记录所属的整次执行，避免把两次执行的输入和输出配成一组。
+    latest_invocation = {r["call_id"]: r.get("invocation_id") for r in prior}
+    prior = [r for r in prior if r.get("invocation_id") == latest_invocation[r["call_id"]]]
     completed = {r["call_id"] for r in prior if r["kind"] in TERMINAL_KINDS}
     # 串行主图恢复到新 invocation 后，旧输入保留为“中断”，不凭空补造输出。
     # 并行独立任务必须使用不同 context_key。

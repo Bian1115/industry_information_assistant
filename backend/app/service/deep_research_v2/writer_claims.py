@@ -194,8 +194,9 @@ def bind_claim(claim, state, section_id=None):
 
 def format_claim_evidence(state, fact_ids=None):
     """Writer唯一材料格式：按ID选择状态内事实及其逐字摘录。"""
-    from .outline_evidence import validated_facts
-    return json.dumps({"facts": validated_facts(state, fact_ids)}, ensure_ascii=False, separators=(",", ":"))
+    from .outline_evidence import fact_prompt_view, validated_facts
+    return json.dumps({"facts": [fact_prompt_view(fact) for fact in validated_facts(state, fact_ids)]},
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def format_section_revision_evidence(state, section_id, fact_ids=None):
