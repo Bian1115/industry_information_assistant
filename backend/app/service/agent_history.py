@@ -134,18 +134,20 @@ class PostgresAgentHistory:
         if scope.fencing_token is None or run.fencing_token != scope.fencing_token or run.status != "running":
             raise AgentHistoryError("智能体执行租约已被新执行器接管")
 
-    def _context(self, db, scope, agent):
+    def _context(self, db, scope, agent, *, create=True):
         self._authorize(db, scope)
         if not agent or len(agent) > 64 or not scope.context_key or len(scope.context_key) > 128:
             raise ValueError("智能体或子任务标识不合法")
         context_key = storage_context_key(scope)
         task_uuid = uuid.UUID(str(scope.task_id))
-        context_id = uuid.uuid5(task_uuid, canonical_json([agent, context_key]))
-        db.execute(insert(AgentContext).values(id=context_id, task_id=task_uuid,
-            agent_name=agent, context_key=context_key).on_conflict_do_nothing(
-                index_elements=["task_id", "agent_name", "context_key"]))
-        return db.execute(select(AgentContext).where(AgentContext.task_id == task_uuid,
-            AgentContext.agent_name == agent, AgentContext.context_key == context_key).with_for_update()).scalar_one()
+        if create:
+            context_id = uuid.uuid5(task_uuid, canonical_json([agent, context_key]))
+            db.execute(insert(AgentContext).values(id=context_id, task_id=task_uuid,
+                agent_name=agent, context_key=context_key).on_conflict_do_nothing(
+                    index_elements=["task_id", "agent_name", "context_key"]))
+        result = db.execute(select(AgentContext).where(AgentContext.task_id == task_uuid,
+            AgentContext.agent_name == agent, AgentContext.context_key == context_key).with_for_update())
+        return result.scalar_one() if create else result.scalar_one_or_none()
 
     @staticmethod
     def _message(row):
@@ -227,6 +229,34 @@ class PostgresAgentHistory:
 
     async def load(self, scope, agent, *, replay_only=False):
         return await database_work(self._load, scope, agent, replay_only)
+
+    def _find_call(self, scope, agent, call_id):
+        groups = {
+            "llm_input": "inputs", "tool_input": "inputs",
+            "llm_output": "outputs", "tool_output": "outputs",
+            "llm_error": "errors", "tool_error": "errors",
+        }
+        records = {"inputs": [], "outputs": [], "errors": []}
+        with self._transaction(scope) as db:
+            ctx = self._context(db, scope, agent, create=False)
+            if ctx is None:
+                return records
+            query = select(AgentMessage.kind, AgentMessage.invocation_id, AgentMessage.payload,
+                           AgentMessage.content_hash).where(
+                AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
+                AgentMessage.call_id == uuid.UUID(str(call_id)),
+                AgentMessage.kind.in_(groups),
+                AgentMessage.context_id == ctx.id,
+            ).order_by(AgentMessage.seq)
+            for kind, invocation_id, payload, digest in db.execute(query):
+                records[groups[kind]].append({
+                    "invocation_id": str(invocation_id), "payload": payload, "content_hash": digest,
+                })
+        return records
+
+    async def find_call(self, scope, agent, call_id):
+        """按调用编号读取当前任务、智能体和子任务的记录，保留每次执行的身份。"""
+        return await database_work(self._find_call, scope, agent, call_id)
 
     async def load_tool_sources(self, scope, agent, *, through_seq):
         """仅供本地引用匹配回查已覆盖的工具结果，不把旧正文重新加入模型上下文。"""

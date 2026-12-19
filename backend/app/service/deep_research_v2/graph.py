@@ -26,6 +26,7 @@ from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
 from .checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
+from .调用回放 import bind_replay
 from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
@@ -190,7 +191,8 @@ def make_node(
             return result
 
         try:
-            result = await execute_stage(run_stage, work, phase)
+            with bind_replay(task_id, node_name):
+                result = await execute_stage(run_stage, work, phase)
         except (ResearchCancelledError, TaskLeaseLost):
             raise
         except Exception as exc:

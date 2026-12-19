@@ -68,7 +68,7 @@ def migrated_database():
 def test_empty_database_upgrade(migrated_database):
     engine, _ = migrated_database
     with engine.connect() as connection:
-        assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261204_0001"
+        assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261218_0002"
 
 
 def test_alembic_check_has_no_difference(migrated_database):

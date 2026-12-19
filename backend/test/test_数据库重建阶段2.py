@@ -134,6 +134,12 @@ def test_frozen_migration_matches_models_and_passes_target_url():
     setup = AsyncMock()
     with patch.object(migration, "op", capture), patch.object(migration, "prepare_checkpoint_schema", setup):
         migration.upgrade()
+    # 在冻结基线的结构上继续执行后续迁移，再与最新模型逐项比较。
+    script = ScriptDirectory(str(BACKEND / "alembic"))
+    subsequent = list(script.walk_revisions(base=migration.revision))[:-1]
+    for revision in reversed(subsequent):
+        with patch.object(revision.module, "op", capture):
+            revision.module.upgrade()
     assert set(capture.metadata.tables) == APP_TABLES
     for name, table in capture.metadata.tables.items():
         assert structure(table) == structure(Base.metadata.tables[name]), name
@@ -157,8 +163,8 @@ def test_migration_history_and_retired_schema_entrypoints():
     config = Config()
     config.set_main_option("script_location", str(BACKEND / "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["20261204_0001"]
-    assert len(list(script.walk_revisions())) == 1
+    assert script.get_heads() == ["20261218_0002"]
+    assert [revision.revision for revision in script.walk_revisions()] == ["20261218_0002", "20261204_0001"]
     assert not (BACKEND / "alembic/versions_归档").exists()  # 旧迁移已删除，历史见 git
     assert not (BACKEND.parent / "docker/init-db").exists()
     assert "docker/init-db" not in (BACKEND.parent / "docker-compose.yml").read_text()

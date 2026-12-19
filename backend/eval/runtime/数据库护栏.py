@@ -1,14 +1,18 @@
 """在评估入口解析待连接的 PostgreSQL 目标，拒绝正式库。"""
 
 import os
+from pathlib import Path
 from urllib.parse import unquote
 
+from dotenv import dotenv_values
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-正式库 = "industry_assistant_新"
+# 评测进程可以覆盖 POSTGRES_DB 来使用临时库，正式库名仍取项目 .env。
+_env_file = Path(__file__).resolve().parents[2] / ".env"
+正式库 = dotenv_values(_env_file, interpolate=False).get("POSTGRES_DB") or "industry_assistant_新"
 验收库前缀 = "流式步骤4验收_"
 
 

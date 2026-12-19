@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import Column, String, Text, DateTime, BigInteger, Integer, ForeignKey, UniqueConstraint, func
+from sqlalchemy import Column, String, Text, DateTime, BigInteger, Integer, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from core.database import Base
@@ -44,4 +44,7 @@ class AgentMessage(Base):
     content_hash = Column(String(64), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=db_now())
 
-    __table_args__ = (UniqueConstraint("context_id", "seq", name="uq_agent_message_seq"),)
+    __table_args__ = (
+        UniqueConstraint("context_id", "seq", name="uq_agent_message_seq"),
+        Index("ix_agent_messages_task_call_kind", "task_id", "call_id", "kind"),
+    )

@@ -255,7 +255,12 @@ def resolve_kb_collection(default_name: str) -> str:
 def resolve_sql_dsn(default_dsn: Optional[str]) -> Optional[str]:
     """Text2SQL 连接串收口。"""
     profile = active_profile()
-    return profile.sql_dsn or default_dsn
+    target = profile.sql_dsn or default_dsn
+    if target and profile is not PRODUCTION:
+        from eval.runtime.数据库护栏 import validate_sqlalchemy_target
+
+        validate_sqlalchemy_target(target, source=f"评测数据源 {profile.name}")
+    return target
 
 
 def resolve_sql_schema(default_schema: str) -> str:
