@@ -9,10 +9,9 @@ import asyncio
 import inspect
 import logging
 import time
-import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Type
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Protocol, Type
 
 from pydantic import BaseModel, ValidationError
 from service.agent_history import current_history_scope, record_agent_message
@@ -39,6 +38,7 @@ class ToolErrorCode(str, Enum):
     CANCELLED = "cancelled"
     EXECUTION_FAILED = "execution_failed"
     INVALID_RESULT = "invalid_result"
+    RESULT_UNKNOWN = "result_unknown"
 
 
 class ToolRuntimeError(RuntimeError):
@@ -70,6 +70,12 @@ class ToolDefinition:
     timeout_seconds: float = 30.0
     risk: ToolRisk = ToolRisk.READ_ONLY
     concurrency_safe: bool = True
+    replay_policy: Literal["rerun", "manual"] | None = None
+
+    def effective_replay_policy(self) -> Literal["rerun", "manual"]:
+        if self.replay_policy is not None:
+            return self.replay_policy
+        return "rerun" if self.risk == ToolRisk.READ_ONLY else "manual"
 
 
 class ToolMiddleware(Protocol):
@@ -115,11 +121,14 @@ class ToolRuntime:
         raw_args: Dict[str, Any],
         context: Optional[ToolCallContext] = None,
     ) -> ToolExecutionResult:
+        from service.deep_research_v2.checkpoint_events import flush_before_call
+        from service.deep_research_v2.调用回放 import input_digest, next_call_id, record_hit, replay_is_bound
+
         context = context or ToolCallContext()
         context.cancellation_token = (
             context.cancellation_token or get_current_cancellation_token()
         )
-        call_id = str(uuid.uuid4())
+        call_id = next_call_id("tool", definition.name)
         started = time.monotonic()
         history_scope = current_history_scope()
         agent_name = context.metadata.get("agent_name")
@@ -130,7 +139,27 @@ class ToolRuntime:
             if history_scope is not None:
                 await record_agent_message(agent_name, kind, payload, call_id)
 
-        await record("tool_input", {"tool_name": definition.name, "arguments": raw_args})
+        payload = {"tool_name": definition.name, "arguments": raw_args}
+        if history_scope is not None and replay_is_bound():
+            records = await history_scope.store.find_call(history_scope, agent_name, call_id)
+            digest = input_digest(payload)
+            matching = {row["invocation_id"] for row in records["inputs"] if row["content_hash"] == digest}
+            for row in reversed(records["outputs"]):
+                if row["invocation_id"] in matching:
+                    record_hit("tool")
+                    return ToolExecutionResult(call_id, definition.name, row["payload"]["value"], duration_ms=0)
+
+            completed = {row["invocation_id"] for row in records["outputs"]}
+            if definition.effective_replay_policy() == "manual" and any(
+                row["invocation_id"] not in completed for row in records["inputs"]
+            ):
+                raise ToolRuntimeError(
+                    ToolErrorCode.RESULT_UNKNOWN,
+                    f"工具 {definition.name} 的上次执行结果未知，请人工确认（调用编号 {call_id}）",
+                )
+
+        await flush_before_call()
+        await record("tool_input", payload)
 
         try:
             try:

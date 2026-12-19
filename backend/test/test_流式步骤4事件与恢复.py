@@ -707,6 +707,13 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
 
         async def action(state):
             await agent._write_checkpointed_section(state, state["outline"][0])
+            visible = await asyncio.to_thread(ledger, api.factory, task_id)
+            assert [row.event_type for row in visible if row.item_type == "section"
+                    and row.event_type in {"content_completed", "item_completed"}] == [
+                "content_completed", "item_completed",
+            ]
+            assert not any(row.item_type == "stage" and row.event_type == "item_completed"
+                           and row.payload.get("node") == "write" for row in visible)
             state["final_report"] = state["draft_sections"]["a"]
             return state
 
@@ -714,7 +721,7 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
                          user_id=claimed.user_id, name="write", phase="writing")
 
         async def run(task, _):
-            # 让两个并发进度写入者和章节事务争用同一任务行。
+            # 让其他进度写入者和章节进度事件争用同一任务行。
             extra = [asyncio.create_task(asyncio.to_thread(recorder.record, {
                 "type": "item_completed", "item_id": f"并发事件:{n}", "parent_item_id": None,
                 "item_type": "stage", "attempt": 1, "payload": {},
@@ -746,17 +753,9 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
             saved = next(row for row in events if row.event_type == "item_completed" and row.item_type == "section")
             assert result.payload["content"] == saved.payload["content"] == "采纳正文"
             assert result.item_id == saved.item_id and result.seq < saved.seq
-            assert result.payload["persistence"] == saved.payload["persistence"]
-            reference = result.payload["persistence"]
-            assert reference["kind"] == "task_result"
-            async with pool.connection() as conn:
-                cursor = await conn.execute(
-                    "SELECT type, blob FROM checkpoint_writes WHERE thread_id=%s AND checkpoint_ns=%s "
-                    "AND checkpoint_id=%s AND task_id=%s AND channel='__return__'",
-                    (task_id, reference["checkpoint_ns"], reference["checkpoint_id"], reference["task_id"]),
-                )
-                saved = await cursor.fetchone()
-            assert saver.serde.loads_typed((saved["type"], bytes(saved["blob"])))["content"] == "采纳正文"
+            assert "persistence" not in result.payload and "persistence" not in saved.payload
+            snapshot = await graph.aget_state(graph_config(task_id))
+            assert snapshot.values["research"]["draft_sections"]["a"] == "采纳正文"
             assert max(row.seq for row in events if row.event_type == "content_delta") < result.seq
     finally:
         await pool.close()

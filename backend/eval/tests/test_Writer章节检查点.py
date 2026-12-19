@@ -88,8 +88,11 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         saver = InMemorySaver()
         scenario = Scenario(fail_section="sec_3")
         first = graph_for(saver, scenario.writer())
+        published = []
         with self.assertRaisesRegex(RuntimeError, "sec_3"):
-            await collect(first, pack_state(initial_state()))
+            async for event in first.astream(pack_state(initial_state()), graph_config("章节恢复测试"),
+                                             stream_mode="custom", durability="sync"):
+                published.append(event)
         snapshot = await first.aget_state(graph_config("章节恢复测试"))
         self.assertEqual(snapshot.next, ("write",))
         self.assertEqual(snapshot.values["research"]["draft_sections"], {})
@@ -99,8 +102,9 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
                      if channel == "__return__" and isinstance(value, dict) and value.get("version") == 1]
         self.assertEqual({v["section_id"] for v in artifacts}, {"sec_1", "sec_2"})
         self.assertTrue(all(v["citation_verification"] == "not_evaluated" for v in artifacts))
-        self.assertTrue(all(sum((e["event"]["type"], e["event"]["item_type"]) == ("item_completed", "section") for e in v["checkpoint_events"]) == 1
-                            for v in artifacts))
+        self.assertTrue(all(not v["checkpoint_events"] for v in artifacts))
+        self.assertEqual([e["payload"]["section_id"] for e in published
+                          if (e["type"], e["item_type"]) == ("item_completed", "section")], ["sec_1", "sec_2"])
 
         resumed = graph_for(saver, scenario.writer())
         events = await collect(resumed, None)
@@ -115,8 +119,9 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(result["section_claims"][key][0]["claim"] == claim()["claim"] for key in result["draft_sections"]))
         self.assertTrue(all("evidence_ids" in result["section_claims"][key][0] for key in result["draft_sections"]))
         self.assertEqual([ref["url"] for ref in result["references"]], [URL])
-        # 章节完成随任务产物持久化。恢复使用原有产物，不能从实时流再次宣布保存。
-        self.assertFalse(any(e["type"] == "item_completed" and e.get("item_type") == "section" for e in events))
+        # 已保存的章节直接恢复；续跑期间只有第三章重新生成并发送完成通知。
+        self.assertEqual([e["payload"]["section_id"] for e in events
+                          if (e["type"], e["item_type"]) == ("item_completed", "section")], ["sec_3"])
 
     async def test_failed_synthesis_reuses_all_generated_sections_before_one_verification(self):
         saver = InMemorySaver()

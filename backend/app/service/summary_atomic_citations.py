@@ -20,11 +20,11 @@ VERSION = 'summary-atomic-citations-v2'
 async def audit_prose_atomic(agent, scope, prose, context, counter, attempt_id):
     """生产可选审计：先取得a+b，再复用原子论断入口；不改变正文提交协议。"""
     import time
-    import uuid
     from config.llm_config import get_summary_model
     from service.agent_history import record_agent_message
     from service.agent_context import scoped_input_budget
     from service.context_policy import policy_for_scope, NLISettings
+    from service.deep_research_v2.调用回放 import next_call_id
     from service.summary_message_verification import completion_messages, citation_context_batches, CITATION_OUTPUT_TOKENS
 
     policy = policy_for_scope(scope)
@@ -36,7 +36,8 @@ async def audit_prose_atomic(agent, scope, prose, context, counter, attempt_id):
         input_tokens = counter.count_messages(messages)
         if input_tokens > budget or len(totals) >= max_calls:
             raise ValueError('原子论断审计超过输入或阶段调用预算')
-        call_id = str(uuid.uuid4()); started = time.monotonic()
+        call_id = next_call_id("llm", f"{agent.name}:summary:{stage}")
+        started = time.monotonic()
         entry = {'stage': stage, 'call_id': call_id, 'phase': 'claimify', 'summary_attempt_id': attempt_id,
                  'model': get_summary_model(), 'input_tokens': input_tokens, 'input_budget': budget,
                  'output_budget': CITATION_OUTPUT_TOKENS, 'prompt_version': VERSION}

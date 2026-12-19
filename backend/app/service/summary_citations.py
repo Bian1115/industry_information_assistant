@@ -345,6 +345,7 @@ async def summarize_with_citations(agent, scope, records, counter, *, previous_s
                                    input_context=None):
     """生成并补齐引用；prepared_prose模式只审计调用方已经提交的正文。"""
     from service.agent_context import scoped_input_budget, parse_summary, source_text, REPLAY_KINDS
+    from service.deep_research_v2.调用回放 import next_call_id
     from service.context_policy import policy_for_scope
     from service.summary_hierarchy import BATCH_POLICY
     if not records:
@@ -394,7 +395,7 @@ async def summarize_with_citations(agent, scope, records, counter, *, previous_s
 
     async def call_stage(messages, stage):
         nonlocal calls_used, active_context
-        call_id = str(uuid.uuid4())
+        call_id = next_call_id("llm", f"{agent.name}:summary:{stage}")
         context = None
         if use_claimify and (stage in {"summary_merge", "summary_chunk", "summary_hierarchical_merge", "summary_repair"}
                              or stage.endswith("_prose_repair")):

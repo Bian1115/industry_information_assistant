@@ -68,6 +68,10 @@ def input_digest(payload) -> str:
     return content_hash(payload)
 
 
+def replay_is_bound() -> bool:
+    return _replay.get() is not None
+
+
 def record_hit(kind: str) -> None:
     if context := _replay.get():
         context.hit_counts[kind] += 1

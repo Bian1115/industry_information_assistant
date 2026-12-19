@@ -38,7 +38,9 @@ from service.context_policy import policy_for_scope
 from service.research_control import (
     get_current_cancellation_token,
 )
+from ..checkpoint_events import flush_before_call
 from ..state import ResearchState, AgentLog
+from ..调用回放 import call_scope, input_digest, next_call_id, record_hit, replay_is_bound
 from service.agent_history import current_history_scope, record_agent_message, content_hash
 from service.任务执行上下文 import current_execution
 
@@ -173,8 +175,7 @@ class BaseAgent(ABC):
         if on_retry is None:
             on_retry = stage_model_retry.get()
         scope = current_history_scope()
-        call_id = str(uuid.uuid4())
-        from service.agent_context import is_isolated_agent_input
+        call_id = next_call_id("llm", self.name)
         if scope is None:
             from service.agent_context import (
                 is_evidence_batch_input, is_isolated_agent_input, protected_agent_messages,
@@ -187,15 +188,29 @@ class BaseAgent(ABC):
                 budget = scoped_input_budget(None, self.name, min(max_tokens, self._output_limit()))
                 if actual > budget:
                     raise ContextBudgetExceeded(budget, actual)
+            await flush_before_call()
             return await self._call_llm_impl(
                 system_prompt, user_prompt, json_mode, temperature, max_tokens,
-                model_override=model_override, on_delta=on_delta, on_retry=on_retry,
+                model_override=model_override, on_delta=on_delta, on_retry=on_retry, _from_call_llm=True,
             )
-        policy = policy_for_scope(scope, self.name)
-        await record_agent_message(self.name, "llm_input", {
+        payload = {
             "system": system_prompt, "content": user_prompt,
             "contract": scope.contract,
-        }, call_id)
+        }
+        if replay_is_bound():
+            records = await scope.store.find_call(scope, self.name, call_id)
+            digest = input_digest(payload)
+            matching = {row["invocation_id"] for row in records["inputs"] if row["content_hash"] == digest}
+            for row in reversed(records["outputs"]):
+                if row["invocation_id"] in matching:
+                    output = row["payload"]
+                    self.last_finish_reason = output.get("finish_reason")
+                    record_hit("llm")
+                    return output["content"]
+
+        await flush_before_call()
+        policy = policy_for_scope(scope, self.name)
+        await record_agent_message(self.name, "llm_input", payload, call_id)
         try:
             from service.agent_context import AgentCallContext, prepare_agent_messages
             call_context = AgentCallContext()
@@ -203,17 +218,19 @@ class BaseAgent(ABC):
             request_number = 0
             while True:
                 # 与工具/模型图中的请求中间件一致：回读后的每一次请求也重新准备。
-                messages = await prepare_agent_messages(
-                    self, scope, system_prompt, user_prompt, call_id,
-                    min(max_tokens, self._output_limit()), call_context=call_context,
-                )
+                # 回放外层调用时会跳过上下文组装，摘要只消耗本次调用的子作用域编号。
+                with call_scope(call_id):
+                    messages = await prepare_agent_messages(
+                        self, scope, system_prompt, user_prompt, call_id,
+                        min(max_tokens, self._output_limit()), call_context=call_context,
+                    )
                 request_number += 1
                 if request_number > 1 and on_retry is not None:
                     await on_retry(request_number, ValueError("模型请求回读资料后重新生成"))
                 result = await self._call_llm_impl(
                     system_prompt, user_prompt, json_mode, temperature, max_tokens,
                     history_call_id=call_id, prepared_messages=messages, model_override=model_override,
-                    on_delta=on_delta, on_retry=on_retry,
+                    on_delta=on_delta, on_retry=on_retry, _from_call_llm=True,
                 )
                 try:
                     parsed = json.loads(result)
@@ -221,7 +238,9 @@ class BaseAgent(ABC):
                     parsed = None
                 read = parsed.get("_history_read") if isinstance(parsed, dict) else None
                 if not isinstance(read, dict):
-                    await record_agent_message(self.name, "llm_output", {"content": result}, call_id)
+                    await record_agent_message(self.name, "llm_output", {
+                        "content": result, "finish_reason": self.last_finish_reason,
+                    }, call_id)
                     return result
                 from service.agent_context import is_evidence_batch_input, is_isolated_agent_input
                 if is_isolated_agent_input():
@@ -368,6 +387,7 @@ class BaseAgent(ABC):
         model_override: Optional[str] = None,
         on_delta: _DeltaCallback | None = None,
         on_retry: _RetryCallback | None = None,
+        _from_call_llm: bool = False,
     ) -> str:
         """
         调用 LLM
@@ -386,8 +406,6 @@ class BaseAgent(ABC):
         start_time = time.time()
         max_tokens = min(max_tokens, self._output_limit())
 
-        # 上一次调用如果没走 parse_json_response，这里兜底冲刷，避免记录悬挂
-        flush_pending()
         request_model = model_override or self.model
         active_model = request_model
 
@@ -405,6 +423,20 @@ class BaseAgent(ABC):
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
 
+            scope = current_history_scope()
+            request_hash = None
+            if history_call_id and not _from_call_llm and scope is not None:
+                # 按首次请求识别本次调用，记录的响应可以来自供应商重试。
+                request_hash = input_digest(self._trace_request(kwargs))
+                records = await scope.store.find_call(scope, self.name, history_call_id)
+                for row in reversed(records["outputs"]):
+                    output = row["payload"]
+                    if output.get("request_hash") == request_hash:
+                        record_hit("llm")
+                        return output["content"]
+
+            # 上一次调用如果没走 parse_json_response，这里兜底冲刷，避免记录悬挂。
+            flush_pending()
             max_attempts = default_agent_max_attempts()
             # 摘要等显式选模的调用重试仍使用指定模型，且不修改 Agent 本身。
             fallback_model = request_model if model_override or request_model.startswith("gpt-") else default_fallback_model()
@@ -418,6 +450,7 @@ class BaseAgent(ABC):
                 if attempt > 0 and on_retry is not None and not request_model.startswith("gpt-"):
                     _check_request_control(execution, token)
                     await on_retry(attempt + 1, previous_error)
+                await flush_before_call()
                 attempt_started = time.time()
                 runtime_ticket = None
                 runtime_settled = False
@@ -569,6 +602,11 @@ class BaseAgent(ABC):
 
             self.last_finish_reason = response.finish_reason
             self.logger.info(f"LLM call completed in {duration}ms, response length: {len(content)}")
+
+            if request_hash is not None:
+                await record_agent_message(self.name, "llm_response", {
+                    "content": content, "request_hash": request_hash, "model": active_model,
+                }, history_call_id)
 
             # json_mode 下预期调用方随后会 parse_json_response，
             # 所以先暂存，等解析结果回填后再落库，保证一次调用只落一行

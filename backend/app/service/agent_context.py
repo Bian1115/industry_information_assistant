@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -323,6 +322,7 @@ async def summarize_history(agent, scope, records, counter, *, previous_summary=
         )
     output_tokens = policy.summary_output_tokens
     from config.llm_config import get_summary_model
+    from service.deep_research_v2.调用回放 import next_call_id
     summary_model = get_summary_model()
     budget = scoped_input_budget(scope, agent.name, output_tokens, summary=True)
     contract = scope.contract if policy.pinned_contract else {}
@@ -344,7 +344,7 @@ async def summarize_history(agent, scope, records, counter, *, previous_summary=
         if not chunk:
             raise ValueError("旧摘要与单条新增历史超出摘要器输入预算，未截断原文")
         messages = _summary_messages(chunk, result, contract)
-        summary_call_id = str(uuid.uuid4())
+        summary_call_id = next_call_id("llm", f"{agent.name}:summary:compress")
         # 同一 Agent 的计数器及取消/重试机制；不递归调用历史组装器。
         result = await agent._call_llm_impl(
             messages[0]["content"], messages[1]["content"], False, 0.0, output_tokens,

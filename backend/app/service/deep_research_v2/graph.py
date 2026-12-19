@@ -25,7 +25,7 @@ from .agents import ChiefArchitect, CriticMaster, DataAnalyst, DeepScout, LeadWr
 from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
-from .checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
+from .checkpoint_events import EVENTS_CHANNEL, bind_progress_state, drain_progress, event_intent, requires_commit
 from .调用回放 import bind_replay
 from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
@@ -191,7 +191,7 @@ def make_node(
             return result
 
         try:
-            with bind_replay(task_id, node_name):
+            with bind_replay(task_id, node_name), bind_progress_state(work):
                 result = await execute_stage(run_stage, work, phase)
         except (ResearchCancelledError, TaskLeaseLost):
             raise

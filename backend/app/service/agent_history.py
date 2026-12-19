@@ -28,6 +28,11 @@ from models.task import Task
 from service.context_policy import storage_context_key
 
 logger = logging.getLogger(__name__)
+CALL_RECORD_GROUPS = {
+    "llm_input": "inputs", "tool_input": "inputs",
+    "llm_output": "outputs", "llm_response": "outputs", "tool_output": "outputs",
+    "llm_error": "errors", "tool_error": "errors",
+}
 
 
 def sanitize_history_payload(value: Any) -> tuple[Any, int]:
@@ -231,11 +236,6 @@ class PostgresAgentHistory:
         return await database_work(self._load, scope, agent, replay_only)
 
     def _find_call(self, scope, agent, call_id):
-        groups = {
-            "llm_input": "inputs", "tool_input": "inputs",
-            "llm_output": "outputs", "tool_output": "outputs",
-            "llm_error": "errors", "tool_error": "errors",
-        }
         records = {"inputs": [], "outputs": [], "errors": []}
         with self._transaction(scope) as db:
             ctx = self._context(db, scope, agent, create=False)
@@ -245,11 +245,11 @@ class PostgresAgentHistory:
                            AgentMessage.content_hash).where(
                 AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
                 AgentMessage.call_id == uuid.UUID(str(call_id)),
-                AgentMessage.kind.in_(groups),
+                AgentMessage.kind.in_(CALL_RECORD_GROUPS),
                 AgentMessage.context_id == ctx.id,
             ).order_by(AgentMessage.seq)
             for kind, invocation_id, payload, digest in db.execute(query):
-                records[groups[kind]].append({
+                records[CALL_RECORD_GROUPS[kind]].append({
                     "invocation_id": str(invocation_id), "payload": payload, "content_hash": digest,
                 })
         return records

@@ -1,12 +1,12 @@
-"""将完成通知随执行产物提交，并从已提交账本发送。
+"""从已提交账本发送阶段、报告和普通进度事件。
 
-节点通知绑定完整 checkpoint，章节通知绑定 task pending write。
+阶段和报告的完成通知绑定完整 checkpoint，章节完成通知随进度队列提交。
 事件账本同时作为事务发件箱；不新增另一份待发送状态。
 """
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing, suppress
+from contextlib import aclosing, contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -21,14 +21,12 @@ from service.research_events import (
 
 EVENTS_CHANNEL = "checkpoint_events"
 _progress_sink = ContextVar("research_progress_sink", default=None)
+_progress_state = ContextVar("research_progress_state", default=None)
 
 
 def requires_commit(event: dict) -> bool:
     kind, event_type = event.get("item_type"), event.get("type")
-    return (
-        event_type == "item_completed" and kind in {"stage", "section", "report"}
-        or event_type == "content_completed" and kind == "section"
-    )
+    return event_type == "item_completed" and kind in {"stage", "report"}
 
 
 def event_intent(event: dict) -> dict:
@@ -175,8 +173,23 @@ async def emit_with_receipt(state, event):
 
 
 async def drain_progress(state):
-    """章节产物提交前，等待先前排队的开始和正文增量落库。"""
+    """等待事件消费者将本阶段先前已排队的进度事件提交到账本。"""
     await emit_with_receipt(state, {})
+
+
+@contextmanager
+def bind_progress_state(state):
+    marker = _progress_state.set(state)
+    try:
+        yield
+    finally:
+        _progress_state.reset(marker)
+
+
+async def flush_before_call():
+    state = _progress_state.get()
+    if state is not None:
+        await drain_progress(state)
 
 
 async def committed_stream(stream, recorder, saver, *, after_seq):

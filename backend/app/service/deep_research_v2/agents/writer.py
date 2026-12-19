@@ -404,8 +404,8 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             content = work["draft_sections"].get(target["id"], "")
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("章节未产生有效正文，拒绝保存章节产物")
-            if any(intent["event"].get("item_type") == "section" for intent in events):
-                await drain_progress(work)
+            # 章节完成事件已交给进度队列，等待消费者提交后再保存章节产物。
+            await drain_progress(work)
             artifact = {
                 "version": 1, "section_id": target["id"], "input_hash": payload["input_hash"],
                 "content": content, "claims": deepcopy(work.get("section_claims", {}).get(target["id"], [])),

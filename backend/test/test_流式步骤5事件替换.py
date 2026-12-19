@@ -71,6 +71,13 @@ class CapturingSaver(InMemorySaver):
         return result
 
     async def aput_writes(self, config, writes, task_id, task_path=""):
+        for channel, artifact in writes:
+            if channel == "__return__" and isinstance(artifact, dict) and "section_id" in artifact and "content" in artifact:
+                completed = [row["event_type"] for row in self.recorder.rows
+                             if row["item_type"] == "section"
+                             and row["payload"].get("section_id") == artifact["section_id"]
+                             and row["event_type"] in {"content_completed", "item_completed"}]
+                assert completed == ["content_completed", "item_completed"]
         await super().aput_writes(config, writes, task_id, task_path)
         for channel, artifact in writes:
             if channel == "__return__" and isinstance(artifact, dict):
@@ -211,12 +218,11 @@ async def test_首跑写作与编辑的显式事件及替身样例(monkeypatch):
                 assert {key: event["payload"][key] for key in ("index", "section_id", "title")} in headings
         for heading in headings:
             stored = [e for e in rows if e["item_type"] == "section"
-                      and e["payload"].get("section_id") == heading["section_id"] and requires_commit({
-                          "type": e["event_type"], "item_type": e["item_type"],
-                      })]
+                      and e["payload"].get("section_id") == heading["section_id"]
+                      and e["event_type"] in {"content_completed", "item_completed"}]
             assert [e["event_type"] for e in stored] == ["content_completed", "item_completed"]
             assert len({e["item_id"] for e in stored}) == 1
-            assert all(e["payload"]["persistence"]["kind"] == "task_result" for e in stored)
+            assert all("persistence" not in e["payload"] for e in stored)
             raw = "".join(e["payload"]["text"] for e in rows if e["item_id"] == stored[0]["item_id"]
                           and e["event_type"] == "content_delta")
             assert raw != stored[1]["payload"]["content"]
@@ -228,7 +234,7 @@ async def test_首跑写作与编辑的显式事件及替身样例(monkeypatch):
         _, edited = await run(edit, "替身用户编辑")
         opening = next(e for e in edited if e["event_type"] == "item_started" and e["payload"].get("node") == "edit")
         revised = next(e for e in edited if e["event_type"] == "item_completed" and e["item_type"] == "section")
-        assert revised["payload"]["persistence"]["kind"] == "checkpoint"
+        assert "persistence" not in revised["payload"]
         assert revised["payload"]["section_id"] == "sec_2" and revised["payload"]["index"] == 2
         assert opening["payload"]["sections"][1]["section_id"] == "sec_2"
     finally:

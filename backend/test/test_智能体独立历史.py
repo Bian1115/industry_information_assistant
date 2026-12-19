@@ -52,6 +52,15 @@ class MemoryStore:
         rows.append(row)
         return copy.deepcopy(row)
 
+    async def find_call(self, scope, agent, call_id):
+        from service.agent_history import CALL_RECORD_GROUPS
+        records = {"inputs": [], "outputs": [], "errors": []}
+        for row in (await self.load(scope, agent))["messages"]:
+            group = CALL_RECORD_GROUPS.get(row["kind"])
+            if row["call_id"] == call_id and group is not None:
+                records[group].append(row)
+        return records
+
     async def save_summary(self, scope, agent, *, expected_version, covered_seq, summary, metadata):
         target = self.data[self.key(scope, agent)]
         if target["summary_version"] != expected_version:

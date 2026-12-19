@@ -3,7 +3,7 @@ import copy
 import json
 import uuid
 from pathlib import Path
-from service.agent_history import content_hash, canonical_json
+from service.agent_history import CALL_RECORD_GROUPS, content_hash, canonical_json
 
 
 class ReplayStore:
@@ -35,10 +35,19 @@ class ReplayStore:
     async def append(self, scope, agent, kind, payload, call_id, *, event_id=None):
         seq = max((r['seq'] for r in self.data['messages']), default=0)+1
         row = {'seq':seq,'source_id':'replay_'+uuid.uuid4().hex,'kind':kind,'payload':payload,
-               'call_id':call_id,'content_hash':content_hash(payload),'agent_name':agent}
+               'call_id':call_id,'content_hash':content_hash(payload),'agent_name':agent,
+               'invocation_id':scope.invocation_id}
         self.data['messages'].append(row)
         self.flush()
         return copy.deepcopy(row)
+
+    async def find_call(self, scope, agent, call_id):
+        records = {"inputs": [], "outputs": [], "errors": []}
+        for row in self.data["messages"]:
+            group = CALL_RECORD_GROUPS.get(row["kind"])
+            if row.get("call_id") == call_id and row.get("agent_name") == agent and group is not None:
+                records[group].append(copy.deepcopy(row))
+        return records
 
     async def read_source(self, scope, agent, source_id):
         for row in self.data['messages']:
