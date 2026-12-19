@@ -27,7 +27,6 @@ from psycopg_pool import AsyncConnectionPool
 
 logger = logging.getLogger("DeepResearchCheckpointer")
 _connection_locks = WeakKeyDictionary()
-_write_artifacts = ContextVar("checkpoint_write_artifacts", default=())
 _write_events = ContextVar("checkpoint_commit_events", default=None)
 
 
@@ -126,7 +125,6 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
     async def aput(self, config, checkpoint, metadata, new_versions):
         self._require_thread(config)
         from .checkpoint_events import EVENTS_CHANNEL
-        token = _write_artifacts.set(tuple(checkpoint.get("channel_values", {}).values()))
         event_token = _write_events.set((
             checkpoint.get("channel_values", {}).get(EVENTS_CHANNEL, []),
             {"kind": "checkpoint", "checkpoint_id": checkpoint["id"],
@@ -136,26 +134,10 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
             return await super().aput(config, checkpoint, metadata, new_versions)
         finally:
             _write_events.reset(event_token)
-            _write_artifacts.reset(token)
 
     async def aput_writes(self, config, writes, task_id, task_path=""):
         self._require_thread(config)
-        from .checkpoint_events import EVENTS_CHANNEL
-        # 节点完成通知等待完整快照；章节 task 返回值与 pending write 一起提交。
-        intents = [intent for channel, value in writes
-                   if channel == "__return__" and isinstance(value, dict)
-                   for intent in value.get(EVENTS_CHANNEL, [])]
-        token = _write_artifacts.set(tuple(value for _, value in writes))
-        event_token = _write_events.set((intents, {
-            "kind": "task_result", "checkpoint_id": config["configurable"]["checkpoint_id"],
-            "checkpoint_ns": config["configurable"].get("checkpoint_ns", ""),
-            "task_id": task_id,
-        }))
-        try:
-            return await super().aput_writes(config, writes, task_id, task_path)
-        finally:
-            _write_events.reset(event_token)
-            _write_artifacts.reset(token)
+        return await super().aput_writes(config, writes, task_id, task_path)
 
     @asynccontextmanager
     async def _cursor(self, *, pipeline=False):
@@ -167,23 +149,6 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
                 pending = _write_events.get()
                 if pending is not None:
                     from .checkpoint_events import append_events
-                    intents, reference = pending
-                    if intents and reference["kind"] == "task_result":
-                        # 上游 saver 的重复 task 写入使用 ON CONFLICT DO NOTHING。
-                        # 必须确认实际保留的产物，不能为未被保存的候选结果发完成事件。
-                        await cur.execute(
-                            "SELECT type,blob FROM checkpoint_writes WHERE thread_id=%s "
-                            "AND checkpoint_ns=%s AND checkpoint_id=%s AND task_id=%s AND channel='__return__'",
-                            (self.lease.task_id, reference["checkpoint_ns"],
-                             reference["checkpoint_id"], reference["task_id"]),
-                        )
-                        stored = await cur.fetchone()
-                        artifact = self.serde.loads_typed((stored["type"], bytes(stored["blob"]))) if stored else None
-                        candidate = next((value for value in _write_artifacts.get()
-                                          if isinstance(value, dict) and value.get("checkpoint_events") == intents), None)
-                        if artifact is None or artifact != candidate:
-                            from service.research_events import ResearchEventPersistenceError
-                            raise ResearchEventPersistenceError("章节任务结果已存在且完成事件不同，拒绝追加新事件")
                     inserted = await append_events(cur, self.lease, *pending, turn_id=self.event_turn_id)
             # 只有退出 lease_transaction、COMMIT 成功后才唤醒发送器。
             if inserted and self.on_events_committed is not None:

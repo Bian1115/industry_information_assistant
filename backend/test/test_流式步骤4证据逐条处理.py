@@ -1,10 +1,8 @@
 """用可暂停的模型替身验证原句门禁、逐条提交和批次重放。"""
 import asyncio
-from copy import deepcopy
 import json
 from pathlib import Path
 import sys
-from unittest.mock import Mock
 
 import pytest
 
@@ -80,7 +78,7 @@ def test_单条校验(patch, reason):
 
 
 @pytest.mark.asyncio
-async def test_证据批次的旧缓存键随尝试变化且显示编号稳定(monkeypatch):
+async def test_证据批次的显示编号与事件输入哈希跨尝试稳定(monkeypatch):
     from service.deep_research_v2 import 调用回放 as replay
 
     monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": 2}})
@@ -95,8 +93,7 @@ async def test_证据批次的旧缓存键随尝试变化且显示编号稳定(m
         return done["parent_item_id"], done["item_id"], done["payload"]["root_hash"]
 
     original, restarted = await run(1), await run(2)
-    assert original[:2] == restarted[:2]
-    assert original[2] != restarted[2]
+    assert original == restarted
 
 
 @pytest.mark.asyncio
@@ -224,50 +221,6 @@ async def test_截断恢复提示与拆分预算():
     assert [row["selected_sentence_ids"] for row in state["facts"]] == [["s000001"], ["s000002"], ["s000003"]]
     assert any(row["payload"].get("split_paths") == ["0", "1"] for row in events if row["type"] == "retrying")
     assert all(row["input_tokens"] <= row["input_budget"] for row in state["evidence_extraction_metrics"])
-
-
-@pytest.mark.asyncio
-async def test_恢复拒绝篡改的原文并优先完整缓存(monkeypatch):
-    from langgraph.checkpoint.memory import InMemorySaver
-    from langgraph.graph import StateGraph, START, END
-
-    state, source = material()
-    events = []
-    state["_emit_event"] = events.append
-    await evidence.extract_source(Model([encode([proposal(), proposal(2)])]), state, source)
-    first, tampered = [deepcopy(row["payload"]) for row in events if row["type"] == "content_completed"]
-    quote = tampered["fact"]["supporting_quotes"][0]
-    quote["text"] = "伪" * len(quote["text"])
-    tampered["fact"]["quote_sha256"] = evidence.digest(tampered["fact"]["supporting_quotes"])
-    reads = Mock(return_value=[first, tampered])
-
-    async def read(*args):
-        return reads(*args)
-    monkeypatch.setattr(evidence, "read_batch_evidence", read)
-    model = Model([encode([proposal(2)])])
-    crash = True
-
-    async def node(_):
-        fresh, doc = material()
-        await evidence.extract_source(model, fresh, doc)
-        if crash:
-            raise RuntimeError("批次已经缓存，节点中断")
-        return {"facts": fresh["facts"]}
-
-    builder = StateGraph(dict)
-    builder.add_node("extract", node)
-    builder.add_edge(START, "extract")
-    builder.add_edge("extract", END)
-    graph = builder.compile(checkpointer=InMemorySaver())
-    config = {"configurable": {"thread_id": "证据回读"}}
-    with pytest.raises(RuntimeError, match="节点中断"):
-        await graph.ainvoke({}, config)
-    crash = False
-    result = await graph.ainvoke(None, config)
-    reads.assert_called_once()
-    assert model.prompts[0]["已保留的证据"] == [{"sentence_ids": ["s000001"], "content": "证据 1"}]
-    assert result["facts"][1]["supporting_quotes"][0]["text"] == "乙公司收入八亿元。"
-    assert [fact["id"] for fact in result["facts"]] == [first["evidence_id"], tampered["evidence_id"]]
 
 
 @pytest.mark.asyncio

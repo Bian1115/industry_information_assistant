@@ -9,7 +9,6 @@ import asyncio
 from contextlib import aclosing, contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, timezone
 from uuid import uuid4
 
 from psycopg.rows import dict_row
@@ -83,27 +82,6 @@ async def read_committed(conn, lease, after_seq, *, limit=500):
                 (lease.task_id, lease.session_id, lease.user_id, after_seq, limit),
             )
             return [envelope_from_row(row) for row in await cur.fetchall()]
-
-
-async def read_batch_evidence(root_hash, version):
-    """只读当前执行身份所属任务的已提交证据，跨接管保留序号顺序。"""
-    sink = _progress_sink.get()
-    if sink is None or not sink.recorder.persist:
-        return []
-    from .checkpointer import shared_connection
-    lease = sink.recorder.lease
-    async with shared_connection(sink.saver.conn) as connection:
-        async with connection.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                "SELECT e.payload FROM task_events e JOIN tasks t ON t.id=e.task_id "
-                "WHERE e.task_id=%s AND t.session_id=%s AND t.user_id=%s "
-                "AND t.fencing_token=%s AND t.status='running' "
-                "AND e.event_type='content_completed' AND e.item_type='evidence' "
-                "AND e.payload->>'root_hash'=%s AND e.payload->>'batch_version'=%s ORDER BY e.seq",
-                (lease.task_id, lease.session_id, lease.user_id, lease.fencing_token,
-                 root_hash, version),
-            )
-            return [row["payload"] for row in await cur.fetchall()]
 
 
 class ProgressSink:

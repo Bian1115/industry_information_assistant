@@ -484,7 +484,7 @@ def isolated_url(factory):
 
 
 @PG
-def test_PostgreSQL跨进程强杀后只补抽并校验真实订阅(api, monkeypatch, tmp_path):
+def test_PostgreSQL跨进程强杀后整批重抽并校验真实订阅(api, monkeypatch, tmp_path):
     monkeypatch.setenv("TASK_STREAM_BATCH_SIZE", "3")
     task_id = submit_research(api)
     command = [sys.executable, str(Path(__file__).resolve())]
@@ -566,10 +566,9 @@ async def pg_task(mode, url):
             elif mode == "恢复":
                 class Resume(Model):
                     async def call_llm(self, system, prompt, **kwargs):
-                        assert json.loads(prompt)["已保留的证据"] == [
-                            {"sentence_ids": ["s000001"], "content": "证据 1"}]
+                        assert "已保留的证据" not in json.loads(prompt)
                         return await super().call_llm(system, prompt, **kwargs)
-                model = Resume([encode([proposal(2)])])
+                model = Resume([encode([proposal(), proposal(2)])])
             else:
                 model = Model([encode([proposal(), proposal(2)])])
             await extract_source(model, state, source)
@@ -628,7 +627,7 @@ async def test_PostgreSQL取消接口拒绝队列进度并关闭静默模型(api
         allow_write = asyncio.Event()
 
         async def action(state):
-            await agent._write_checkpointed_section(state, state["outline"][0])
+            await agent._write_section(state, state["outline"][0])
             return state
 
         async def run(task, _):
@@ -687,7 +686,7 @@ async def test_PostgreSQL取消接口拒绝队列进度并关闭静默模型(api
 @PG
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [False, True])
-async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
+async def test_PostgreSQL章节进度先于阶段提交和失败终态(api, invalid):
     task_id = await asyncio.to_thread(submit_research, api)
     pool = build_pool(isolated_url(api.factory))
     await pool.open()
@@ -712,14 +711,7 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
         await extract_source(Model([encode([proposal()])]), initial, source)
 
         async def action(state):
-            await agent._write_checkpointed_section(state, state["outline"][0])
-            visible = await asyncio.to_thread(ledger, api.factory, task_id)
-            assert [row.event_type for row in visible if row.item_type == "section"
-                    and row.event_type in {"content_completed", "item_completed"}] == [
-                "content_completed", "item_completed",
-            ]
-            assert not any(row.item_type == "stage" and row.event_type == "item_completed"
-                           and row.payload.get("node") == "write" for row in visible)
+            await agent._write_section(state, state["outline"][0])
             state["final_report"] = state["draft_sections"]["a"]
             return state
 
@@ -758,7 +750,9 @@ async def test_PostgreSQL章节产物事务和失败终态(api, invalid):
             result = results[0]
             saved = next(row for row in events if row.event_type == "item_completed" and row.item_type == "section")
             assert result.payload["content"] == saved.payload["content"] == "采纳正文"
-            assert result.item_id == saved.item_id and result.seq < saved.seq
+            completed = next(row for row in events if row.item_type == "stage"
+                             and row.event_type == "item_completed" and row.payload.get("node") == "write")
+            assert result.item_id == saved.item_id and result.seq < saved.seq < completed.seq
             assert "persistence" not in result.payload and "persistence" not in saved.payload
             snapshot = await graph.aget_state(graph_config(task_id))
             assert snapshot.values["research"]["draft_sections"]["a"] == "采纳正文"

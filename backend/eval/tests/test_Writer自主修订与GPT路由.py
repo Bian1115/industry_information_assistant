@@ -122,11 +122,11 @@ class GPTTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RevisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_resume_reuses_whole_revision_after_synthesis_failure(self):
+    async def test_resume_rebuilds_revision_without_history_after_synthesis_failure(self):
         from langgraph.graph import StateGraph, START, END
         from langgraph.checkpoint.memory import InMemorySaver
         state,result,_=fixture()
-        writer=make_writer(result)
+        writer=make_writer(result, result)
         calls=[]
         async def synth(candidate):
             calls.append('synthesis')
@@ -142,8 +142,13 @@ class RevisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         config={'configurable':{'thread_id':'修订产物恢复'}}
         with self.assertRaisesRegex(RuntimeError,'注入首尾中断'):
             await graph.ainvoke(state,config)
+        saved = (await graph.aget_state(config)).values
+        self.assertEqual(saved["draft_sections"], state["draft_sections"])
+        self.assertFalse(saved.get("writer_feedback_responses"))
         final=await graph.ainvoke(None,config)
         self.assertEqual(final['final_report'],'恢复后完整报告')
-        self.assertEqual(writer.call_llm.await_count,1)
+        self.assertEqual(writer.call_llm.await_count, 2)
+        first, resumed = writer.call_llm.await_args_list
+        self.assertEqual(first.kwargs["user_prompt"], resumed.kwargs["user_prompt"])
         self.assertEqual(len(final['writer_feedback_responses']),1)
         self.assertEqual(final['draft_sections']['sec_1'],'旧第一章')

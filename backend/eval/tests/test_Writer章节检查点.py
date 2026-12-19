@@ -1,4 +1,4 @@
-"""章节 task 的恢复与合稿后统一核验；不调用真实模型或搜索。"""
+"""无调用历史时从阶段入口重做章节并统一核验；模型和搜索使用替身。"""
 
 import copy
 import json
@@ -12,6 +12,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "app"), str(Path(__fil
 
 from langgraph.checkpoint.memory import InMemorySaver
 from service.deep_research_v2.agents.writer import LeadWriter
+from service.deep_research_v2.checkpoint_events import flush_before_call
 from service.deep_research_v2.graph import build_graph, graph_config, pack_state
 from test_单主链路图 import make_agents, passthrough_stage
 from test_Writer论断引用结构 import make_state, claim, URL, synthesis
@@ -45,6 +46,7 @@ class Scenario:
         writer.parse_json_response = json.loads
 
         async def call_llm(**kwargs):
+            await flush_before_call()
             if "首尾" in kwargs["system_prompt"] or "主编" in kwargs["system_prompt"]:
                 key = "synthesis"
             else:
@@ -84,7 +86,7 @@ async def collect(graph, value, task_id="章节恢复测试"):
 
 
 class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
-    async def test_failed_later_section_restores_drafts_and_claims_with_new_agents(self):
+    async def test_failed_later_section_rebuilds_drafts_and_claims_without_history(self):
         saver = InMemorySaver()
         scenario = Scenario(fail_section="sec_3")
         first = graph_for(saver, scenario.writer())
@@ -98,18 +100,14 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.values["research"]["draft_sections"], {})
         self.assertEqual(scenario.verifications, [])
         stored = await saver.aget_tuple(graph_config("章节恢复测试"))
-        artifacts = [value for _, channel, value in stored.pending_writes
-                     if channel == "__return__" and isinstance(value, dict) and value.get("version") == 1]
-        self.assertEqual({v["section_id"] for v in artifacts}, {"sec_1", "sec_2"})
-        self.assertTrue(all(v["citation_verification"] == "not_evaluated" for v in artifacts))
-        self.assertTrue(all(not v["checkpoint_events"] for v in artifacts))
+        self.assertFalse(any(channel == "__return__" for _, channel, _ in stored.pending_writes))
         self.assertEqual([e["payload"]["section_id"] for e in published
                           if (e["type"], e["item_type"]) == ("item_completed", "section")], ["sec_1", "sec_2"])
 
         resumed = graph_for(saver, scenario.writer())
         events = await collect(resumed, None)
         result = (await resumed.aget_state(graph_config("章节恢复测试"))).values["research"]
-        self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 2, "synthesis": 1})
+        self.assertEqual(scenario.calls, {"sec_1": 2, "sec_2": 2, "sec_3": 2, "synthesis": 1})
         self.assertEqual(len(scenario.verifications), 1)
         self.assertEqual(result["status"], "completed")
         for section in result["outline"]:
@@ -119,11 +117,11 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(result["section_claims"][key][0]["claim"] == claim()["claim"] for key in result["draft_sections"]))
         self.assertTrue(all("evidence_ids" in result["section_claims"][key][0] for key in result["draft_sections"]))
         self.assertEqual([ref["url"] for ref in result["references"]], [URL])
-        # 已保存的章节直接恢复；续跑期间只有第三章重新生成并发送完成通知。
+        # 直接读图的事件流会看到各章重新完成，持久化消费者再按意图去重。
         self.assertEqual([e["payload"]["section_id"] for e in events
-                          if (e["type"], e["item_type"]) == ("item_completed", "section")], ["sec_3"])
+                          if (e["type"], e["item_type"]) == ("item_completed", "section")], ["sec_1", "sec_2", "sec_3"])
 
-    async def test_failed_synthesis_reuses_all_generated_sections_before_one_verification(self):
+    async def test_failed_synthesis_rebuilds_all_sections_before_one_verification(self):
         saver = InMemorySaver()
         scenario = Scenario(fail_synthesis=True)
         with self.assertRaisesRegex(RuntimeError, "synthesis"):
@@ -131,30 +129,8 @@ class WriterSectionCheckpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scenario.verifications, [])
         resumed = graph_for(saver, scenario.writer())
         await collect(resumed, None)
-        self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 1, "synthesis": 2})
+        self.assertEqual(scenario.calls, {"sec_1": 2, "sec_2": 2, "sec_3": 2, "synthesis": 2})
         self.assertEqual(len(scenario.verifications), 1)
-
-    async def test_multiple_interruptions_keep_successful_section_results(self):
-        saver = InMemorySaver()
-        scenario = Scenario(fail_section="sec_2")
-        with self.assertRaisesRegex(RuntimeError, "sec_2"):
-            await collect(graph_for(saver, scenario.writer()), pack_state(initial_state()))
-        scenario.fail_section, scenario.failed = "sec_3", False
-        with self.assertRaisesRegex(RuntimeError, "sec_3"):
-            await collect(graph_for(saver, scenario.writer()), None)
-        await collect(graph_for(saver, scenario.writer()), None)
-        self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 2, "sec_3": 2, "synthesis": 1})
-        self.assertEqual(len(scenario.verifications), 1)
-
-    async def test_changed_model_does_not_silently_reuse_saved_chapter(self):
-        saver = InMemorySaver()
-        scenario = Scenario(fail_section="sec_2")
-        with self.assertRaisesRegex(RuntimeError, "sec_2"):
-            await collect(graph_for(saver, scenario.writer()), pack_state(initial_state()))
-        with self.assertRaisesRegex(ValueError, "当前输入或写作配置不一致"):
-            await collect(graph_for(saver, scenario.writer("另一个模型")), None)
-        self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1})
-        self.assertEqual(scenario.verifications, [])
 
     async def test_new_run_does_not_reuse_another_runs_chapters(self):
         saver = InMemorySaver()

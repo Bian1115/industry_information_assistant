@@ -137,14 +137,13 @@ def test_snapshot_same_document_different_run_is_immutable(tmp_path,monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_submitted_extraction_batch_is_reused_after_node_failure():
+async def test_extraction_reruns_from_source_after_node_failure_without_history():
     from langgraph.graph import StateGraph, START, END
     from langgraph.checkpoint.memory import InMemorySaver
     from typing import TypedDict
     from service.deep_research_v2.outline_evidence import extract_source
     class State(TypedDict):
         result: str
-    state, source = material()
     class Agent:
         name = 'DeepScout'
         calls=0
@@ -154,6 +153,7 @@ async def test_submitted_extraction_batch_is_reused_after_node_failure():
             return json.dumps({'facts':[proposal()]})
     agent=Agent(); fail=True
     async def node(_):
+        state, source = material()
         await extract_source(agent, state, source)
         if fail: raise RuntimeError('提交批次后模拟中断')
         return {'result': state['facts'][0]['content']}
@@ -163,7 +163,7 @@ async def test_submitted_extraction_batch_is_reused_after_node_failure():
     fail=False
     result=await graph.ainvoke(None,config)
     assert result['result']==proposal()['content']
-    assert agent.calls==1
+    assert agent.calls == 2
 
 
 @pytest.mark.asyncio

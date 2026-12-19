@@ -14,13 +14,8 @@ DeepResearch V2.0 - 首席笔杆 Agent (LeadWriter)
 import json
 import re
 from copy import deepcopy
-from dataclasses import asdict
-from hashlib import sha256
 from typing import Dict, Any, List, Mapping
 from urllib.parse import urlsplit, urlunsplit
-
-from langgraph.config import get_config
-from langgraph.func import task
 
 from ..evidence import fact_views
 from ..writer_claims import (
@@ -44,7 +39,7 @@ from ..quality_pipeline import (
     MARKDOWN_LINK,
 )
 from ..issue_workflow import (
-    ISSUE_RESPONSE_INSTRUCTIONS, apply_writer_records, issue_query,
+    ISSUE_RESPONSE_INSTRUCTIONS, issue_query,
     open_issues, record_writer_responses, revision_context, section_issues,
 )
 
@@ -74,22 +69,12 @@ class LeadWriter(BaseAgent):
     max_tokens = 60000
 
     async def call_llm(self, *args, **kwargs):
-        """Writer只发送本次显式组装的材料；原始调用仍归档，不回放或摘要历史。"""
+        """Writer 只向模型发送本次组装的材料，调用级回放由 BaseAgent 处理。"""
         with isolated_agent_input():
             result = await super().call_llm(*args, **kwargs)
             if self.last_finish_reason not in {None, "stop"}:
                 raise IncompleteModelOutput("Writer 输出未完整完成，拒绝应用部分正文")
             return result
-
-    def _model_identity(self):
-        model = getattr(self, "model", "")
-        if not model.startswith("gpt-"):
-            return {"model": model}
-        import os
-        from service.gpt_agent import request_payload
-        payload = request_payload({"model": model, "messages": [], "max_tokens": self.max_tokens}, self.name)
-        return {"model": model, "reasoning": payload["reasoning"], "api": "responses",
-                "base_url": os.getenv("RESEARCH_GPT_BASE_URL", "https://api.openai.com/v1")}
 
     @staticmethod
     def _writing_context(state, section_id=None):
@@ -335,7 +320,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         self._writing_budget(state)
         for section in state["outline"]:
             if section.get("status") not in ["final", "drafted"]:
-                await self._write_checkpointed_section(state, section)
+                await self._write_section(state, section)
 
         # 整合报告
         await self._synthesize_report(state)
@@ -346,93 +331,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         state["phase"] = ResearchPhase.REVIEWING.value
 
         return state
-
-    async def _write_checkpointed_section(self, state: ResearchState, section: Dict) -> None:
-        """独立保存生成产物；节点重入时重建章节，合稿后才统一核验。
-
-        图内 task 的输入/返回值可序列化，运行对象留在闭包里。直接调用
-        Writer 的离线入口沿用普通方法，不冒充具有持久化恢复能力。
-        """
-        try:
-            config = get_config()
-        except RuntimeError:
-            config = {}
-        # get_config 也可能来自普通 Runnable，只有图的任务调度上下文
-        # 才能调用 task；此键对应当前支持的 LangGraph 1.x 运行协议。
-        if not config.get("configurable", {}).get("__pregel_call"):
-            await self._write_section(state, section)
-            return
-
-        from ..graph import pack_state, RUNTIME_ONLY_KEYS
-
-        saved = deepcopy(pack_state(state)["research"])
-        stable = {key: value for key, value in saved.items()
-                  if key not in {"node_attempts", "runtime_budget", "evidence_extraction_metrics"}}
-        identity = {
-            "version": 3, "section_id": section["id"], "research": stable,
-            "model": self._model_identity(), "max_tokens": self.max_tokens,
-            "section_prompt": self.SECTION_WRITING_PROMPT,
-            "issue_response_prompt": ISSUE_RESPONSE_INSTRUCTIONS,
-            "min_section_chars": self.min_section_chars,
-            "max_section_chars": self.max_section_chars,
-            "target_report_chars": self.target_report_chars,
-            "summary_chars": self.summary_chars, "outlook_chars": self.outlook_chars,
-        }
-        input_hash = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
-                                       allow_nan=False).encode()).hexdigest()
-        from ..writer_input import TEMPLATE_VERSION
-        identity["input_template_version"] = TEMPLATE_VERSION
-        input_hash = sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        from ..checkpoint_events import EVENTS_CHANNEL, drain_progress, event_intent, requires_commit
-
-        @task(name="writer_section_draft_v1")
-        async def generate(payload: dict) -> dict:
-            work = deepcopy(payload["research"])
-            work.update({key: state[key] for key in RUNTIME_ONLY_KEYS if key in state})
-            events = []
-            emit = work.get("_emit_event")
-
-            def capture(event):
-                if requires_commit(event):
-                    events.append(event_intent(event))
-                elif emit is not None:
-                    emit(event)
-
-            work["_emit_event"] = capture
-            target = next(item for item in work["outline"] if item["id"] == payload["section_id"])
-            await self._write_section(work, target)
-            content = work["draft_sections"].get(target["id"], "")
-            if not isinstance(content, str) or not content.strip():
-                raise ValueError("章节未产生有效正文，拒绝保存章节产物")
-            # 章节完成事件已交给进度队列，等待消费者提交后再保存章节产物。
-            await drain_progress(work)
-            artifact = {
-                "version": 1, "section_id": target["id"], "input_hash": payload["input_hash"],
-                "content": content, "claims": deepcopy(work.get("section_claims", {}).get(target["id"], [])),
-                "citation_verification": "not_evaluated",
-                EVENTS_CHANNEL: events,
-                "writer_revision_records": deepcopy([
-                    row for row in work.get("writer_revision_records") or []
-                    if row["section_id"] == target["id"] and row["iteration"] == int(work.get("iteration", 0))
-                ]),
-            }
-            return artifact
-
-        artifact = await generate({"research": saved, "section_id": section["id"], "input_hash": input_hash})
-        if (not isinstance(artifact, dict) or artifact.get("version") != 1
-                or artifact.get("section_id") != section["id"]
-                or artifact.get("input_hash") != input_hash
-                or not isinstance(artifact.get("content"), str) or not artifact["content"].strip()
-                or not isinstance(artifact.get("claims"), list)):
-            raise ValueError("已保存章节与当前输入或写作配置不一致，请重新发起研究")
-        # 首次执行与恢复重放都应用同一份正文/claims；按章节 ID 替换，
-        # 不向列表重复追加。来源目录从当前整份草稿确定性重建。
-        state.setdefault("draft_sections", {})[section["id"]] = artifact["content"]
-        state.setdefault("section_claims", {})[section["id"]] = deepcopy(artifact["claims"])
-        apply_writer_records(state, deepcopy(artifact.get("writer_revision_records") or []))
-        section["status"] = "drafted"
-        state["references"] = self._references_from_content(state, self._draft_content(state))
-        # 恢复复用原产物及原事件。发送器从账本重放，不再创建 restored 新事件。
 
     async def _write_section(self, state: ResearchState, section: Dict) -> None:
         """撰写单个章节"""
@@ -991,14 +889,14 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
     async def _revise_report(self, state: ResearchState, user_edit=False) -> ResearchState:
         """模型自行选择改动章节；整批候选通过结构校验后再进入合稿与核验。"""
         from ..writer_input import (build_revision_input, render, revision_feedback,
-                                    revision_identity, revision_evidence_ids, TEMPLATE_VERSION)
+                                    revision_identity, revision_evidence_ids)
         from ..writer_revision import REVISION_INSTRUCTIONS, apply_revision
         from ..report_constraints import body_character_count, body_length_hard_check_enabled
         work = deepcopy({k: v for k, v in state.items() if not k.startswith("_")})
         work.update({k: v for k, v in state.items() if k.startswith("_")})
         for section in work.get("outline", []):
             if not work.get("draft_sections", {}).get(section["id"]):
-                await self._write_checkpointed_section(work, section)
+                await self._write_section(work, section)
         pending_events = []
         original_emit = work.get("_emit_event")
         work["_emit_event"] = pending_events.append
@@ -1012,8 +910,6 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
         prompt = (render(build_revision_input(work, feedback)) + "\n可用原文证据：" + evidence
                   + "\n篇幅要求：" + render(self._writing_budget(work))
                   + "\n" + CLAIM_INSTRUCTIONS + "\n" + REVISION_INSTRUCTIONS)
-        identity = sha256(render({"template": TEMPLATE_VERSION, "prompt": prompt,
-                                 "model": self._model_identity(), "max_tokens": self.max_tokens}).encode()).hexdigest()
 
         sections = section_metadata(work)
 
@@ -1034,7 +930,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             elif isinstance(event, ElementClosed) and path in stream.items:
                 await stream.items[path].buffer.finish()
 
-        async def generate(payload):
+        async def generate():
             revision = StreamingOutput(
                 work, DisplayItem.root(work, "revision", "report"), "返工章节", observe,
                 text_paths=(("revised_sections", None, "content"),),
@@ -1045,7 +941,7 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                 try:
                     response = await revision.call(
                         self.call_llm, system_prompt="你是根据修改意见自主修订研究报告的编辑。只输出JSON。",
-                        user_prompt=payload["prompt"] + ("\n请修正输出结构问题：" + problem if problem else ""),
+                        user_prompt=prompt + ("\n请修正输出结构问题：" + problem if problem else ""),
                         json_mode=True, temperature=0.2, max_tokens=self.max_tokens,
                     )
                     result = self.parse_json_response(response)
@@ -1055,26 +951,19 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
                     if attempt == 0:
                         await revision.retry(problem)
                     continue
-                items = {revision.metadata[path]: asdict(entry.item) for path, entry in revision.items.items()}
+                items = {revision.metadata[path]: entry.item for path, entry in revision.items.items()}
                 for index, row in enumerate(result["revised_sections"]):
                     section_id = row["section_id"]
                     if section_id not in items:
                         item = revision.item.child("section", (section_id, index))
                         item.emit(work, "item_started", **sections[section_id])
-                        items[section_id] = asdict(item)
-                return {"version": TEMPLATE_VERSION, "input_hash": payload["identity"],
-                        "result": result, "display_items": items, "revision_item": asdict(revision.item)}
+                        items[section_id] = item
+                return {"result": result, "display_items": items, "revision_item": revision.item}
             revision.fail(problem)
             raise ValueError("修订输出校验失败：" + problem)
 
-        try:
-            config = get_config()
-        except RuntimeError:
-            config = {}
-        invoke = task(name="writer_revision_v2")(generate) if config.get("configurable", {}).get("__pregel_call") else generate
-        artifact = await invoke({"prompt": prompt, "identity": identity})
-        if artifact.get("version") != TEMPLATE_VERSION or artifact.get("input_hash") != identity:
-            raise ValueError("修订产物版本或输入不一致")
+        invoke = generate
+        artifact = await invoke()
         proposal, changed = apply_revision(work, artifact["result"], feedback, packet)
         before = body_character_count(state.get("final_report", ""))
         if changed or proposal.get("writer_synthesis_feedback"):
@@ -1090,12 +979,12 @@ content 必须是已经包含行内引用的完整正文，来源名称和 URL �
             raise ValueError("修订期间原稿发生变化，拒绝覆盖新版本")
         proposal["phase"] = ResearchPhase.REVIEWING.value
         for section_id in sorted(changed):
-            item = DisplayItem(**artifact["display_items"][section_id])
+            item = artifact["display_items"][section_id]
             content = proposal["draft_sections"][section_id]
             item.emit(proposal, "content_completed", content=content, **sections[section_id])
             item.emit(proposal, "item_completed", content=content, **sections[section_id],
                       word_count=len(content), claims=proposal.get("section_claims", {}).get(section_id, []))
-        DisplayItem(**artifact["revision_item"]).emit(proposal, "item_completed", sections=sorted(changed))
+        artifact["revision_item"].emit(proposal, "item_completed", sections=sorted(changed))
         proposal.pop("_emit_live_event", None)
         if original_emit is None:
             proposal.pop("_emit_event", None)

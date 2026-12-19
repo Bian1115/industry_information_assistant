@@ -70,19 +70,6 @@ class CapturingSaver(InMemorySaver):
         self.capture(checkpoint["channel_values"].get("checkpoint_events", []), "checkpoint")
         return result
 
-    async def aput_writes(self, config, writes, task_id, task_path=""):
-        for channel, artifact in writes:
-            if channel == "__return__" and isinstance(artifact, dict) and "section_id" in artifact and "content" in artifact:
-                completed = [row["event_type"] for row in self.recorder.rows
-                             if row["item_type"] == "section"
-                             and row["payload"].get("section_id") == artifact["section_id"]
-                             and row["event_type"] in {"content_completed", "item_completed"}]
-                assert completed == ["content_completed", "item_completed"]
-        await super().aput_writes(config, writes, task_id, task_path)
-        for channel, artifact in writes:
-            if channel == "__return__" and isinstance(artifact, dict):
-                self.capture(artifact.get("checkpoint_events", []), "task_result")
-
 
 async def respond(value, callback):
     raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=True)
@@ -223,6 +210,9 @@ async def test_首跑写作与编辑的显式事件及替身样例(monkeypatch):
             assert [e["event_type"] for e in stored] == ["content_completed", "item_completed"]
             assert len({e["item_id"] for e in stored}) == 1
             assert all("persistence" not in e["payload"] for e in stored)
+            write_completed = next(e for e in rows if e["event_type"] == "item_completed"
+                                   and e["item_type"] == "stage" and e["payload"].get("node") == "write")
+            assert stored[0]["seq"] < stored[1]["seq"] < write_completed["seq"]
             raw = "".join(e["payload"]["text"] for e in rows if e["item_id"] == stored[0]["item_id"]
                           and e["event_type"] == "content_delta")
             assert raw != stored[1]["payload"]["content"]

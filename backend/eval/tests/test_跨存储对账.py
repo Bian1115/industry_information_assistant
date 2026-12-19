@@ -1,4 +1,4 @@
-"""真实 PostgreSQL 研究恢复、章节复用与补交付；不调用外部模型。"""
+"""真实 PostgreSQL 研究恢复、阶段重跑与补交付；不调用外部模型。"""
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -188,7 +188,7 @@ class PostgreSQLResearchRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["research"]["status"],"completed")
         self.assertEqual(agents["writer"].calls,[])
 
-    async def test_saved_section_is_reused_with_new_graph(self):
+    async def test_unfinished_write_restarts_from_stage_entry_in_new_graph(self):
         scenario=Scenario(fail_section="sec_3")
         async def graph_for():
             return build_graph(make_agents(writer=scenario.writer()), self.saver, task_id=self.task_id,
@@ -201,12 +201,13 @@ class PostgreSQLResearchRecovery(unittest.IsolatedAsyncioTestCase):
             await first.ainvoke(pack_state(state), graph_config(self.task_id), durability="sync")
         snap=await first.aget_state(graph_config(self.task_id))
         raw=await self.saver.aget_tuple(snap.config)
-        chapters=[v for _,ch,v in raw.pending_writes if ch=="__return__" and isinstance(v,dict) and v.get("version")==1]
-        self.assertEqual(len(chapters),2)
+        self.assertEqual(snap.next, ("write",))
+        self.assertEqual(snap.values["research"]["draft_sections"], {})
+        self.assertFalse(any(channel == "__return__" for _,channel,_ in raw.pending_writes))
         resumed=await graph_for()
         result=await resumed.ainvoke(None, graph_config(self.task_id), durability="sync")
         self.assertEqual(result["research"]["status"],"completed")
-        self.assertEqual(scenario.calls["sec_1"],1); self.assertEqual(scenario.calls["sec_2"],1)
+        self.assertEqual(scenario.calls, {"sec_1": 2, "sec_2": 2, "sec_3": 2, "synthesis": 1})
 
 if __name__ == "__main__":
     unittest.main()

@@ -149,24 +149,6 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.counts())["next_event_seq"], 1)
         self.assertEqual(len(self.notifications), 1)
 
-    async def test_chapter_event_failure_rolls_back_task_result_and_seq(self):
-        config = await self.save(self.checkpoint())
-        intent = event_intent(self.saved_event("section", section_id="第一章", content="正文"))
-        artifact = {"version": 1, "input_hash": "固定输入", "content": "正文", "checkpoint_events": [intent]}
-        await self.reject_events()
-        with self.assertRaisesRegex(Exception, "注入事件写入失败"):
-            await self.saver.aput_writes(config, [("__return__", artifact)], "章节任务")
-        counts = await self.counts()
-        self.assertEqual((counts["writes"], counts["events"], counts["next_event_seq"]), (0, 0, 0))
-        await self.allow_events()
-        await self.saver.aput_writes(config, [("__return__", artifact)], "章节任务")
-        await self.saver.aput_writes(config, [("__return__", artifact)], "章节任务")
-        events = await read_committed(self.pool, self.lease, 0)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].payload["persistence"]["kind"], "task_result")
-        self.assertEqual(events[0].payload["persistence"]["task_id"], "章节任务")
-        self.assertEqual((await self.saver.aget_tuple(config)).pending_writes[0][2], artifact)
-
     async def test_node_pending_writes_do_not_announce_checkpoint_completion(self):
         config = await self.save(self.checkpoint())
         intent = event_intent(self.saved_event())
@@ -175,25 +157,6 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         cp = self.checkpoint([intent])
         await self.save(cp, config)
         self.assertEqual((await read_committed(self.pool, self.lease, 0))[0].payload["persistence"]["checkpoint_id"], cp["id"])
-
-    async def test_changed_task_candidate_does_not_publish_events_for_unsaved_result(self):
-        config = await self.save(self.checkpoint())
-        first = {"content": "原正文", "checkpoint_events": [event_intent(self.saved_event("section", content="原正文"))]}
-        await self.saver.aput_writes(config, [("__return__", first)], "章节任务")
-        changed = {"content": "新正文", "checkpoint_events": [event_intent(self.saved_event("section", content="新正文"))]}
-        with self.assertRaisesRegex(Exception, "章节任务结果已存在"):
-            await self.saver.aput_writes(config, [("__return__", changed)], "章节任务")
-        self.assertEqual((await self.counts())["events"], 1)
-        self.assertEqual((await self.saver.aget_tuple(config)).pending_writes[0][2], first)
-
-    async def test_changed_task_body_with_same_events_is_also_rejected(self):
-        config = await self.save(self.checkpoint())
-        first = {"content": "原正文", "checkpoint_events": [event_intent(self.saved_event("section", content="原正文"))]}
-        await self.saver.aput_writes(config, [("__return__", first)], "章节任务")
-        with self.assertRaisesRegex(Exception, "章节任务结果已存在"):
-            await self.saver.aput_writes(config, [("__return__", {**first, "content": "另一正文"})], "章节任务")
-        self.assertEqual((await self.counts())["events"], 1)
-        self.assertEqual((await self.saver.aget_tuple(config)).pending_writes[0][2], first)
 
     async def test_final_lease_check_failure_rolls_back_everything(self):
         original = module.require_lease
@@ -275,7 +238,7 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, {"research": 1, "analyze": 2})
         self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after])
 
-    async def test_writer_restores_chapter_results_without_new_chapter_events(self):
+    async def test_writer_stage_restart_deduplicates_committed_chapter_events(self):
         scenario = Scenario(fail_section="sec_3")
 
         async def collect(value):
@@ -288,14 +251,19 @@ class AtomicCheckpointEvents(unittest.IsolatedAsyncioTestCase):
             await collect(pack_state(initial_state()))
         before = [e for e in await read_committed(self.pool, self.lease, 0) if e.event_type == "item_completed" and e.item_type == "section"]
         self.assertEqual(len(before), 2)
-        await collect(None)
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE tasks SET attempt=2 WHERE id=%s", (self.task_id,))
+        from service.任务执行上下文 import TaskExecution, bind_execution
+        from service.research_control import ResearchCancellationToken
+        with bind_execution(TaskExecution(self.lease, 2, token=ResearchCancellationToken(self.task_id, self.sid))):
+            await collect(None)
         all_events = []
         while batch := await read_committed(self.pool, self.lease, all_events[-1].seq if all_events else 0):
             all_events.extend(batch)
         after = [e for e in all_events if e.event_type == "item_completed" and e.item_type == "section"]
         self.assertEqual(len(after), 3)
         self.assertEqual([(e.intent_id, e.seq) for e in before], [(e.intent_id, e.seq) for e in after[:2]])
-        self.assertEqual(scenario.calls, {"sec_1": 1, "sec_2": 1, "sec_3": 2, "synthesis": 1})
+        self.assertEqual(scenario.calls, {"sec_1": 2, "sec_2": 2, "sec_3": 2, "synthesis": 1})
         self.assertEqual([e.seq for e in all_events], list(range(1, len(all_events) + 1)))
 
 

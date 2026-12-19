@@ -181,7 +181,7 @@ class TraceValidationTests(unittest.TestCase):
 
 
 class RevisionCheckpointTests(unittest.IsolatedAsyncioTestCase):
-    async def test_section_restore_keeps_issue_records_without_duplicate_generation(self):
+    async def test_stage_restart_rebuilds_issue_records_once_without_history(self):
         from langgraph.checkpoint.memory import InMemorySaver
         from test_Writer章节检查点 import Scenario, initial_state, graph_for, collect
         state = initial_state()
@@ -202,10 +202,13 @@ class RevisionCheckpointTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "sec_3"):
             await collect(graph_for(saver, writer()), pack_state(state))
         graph = graph_for(saver, writer())
-        await collect(graph, None)
         from service.deep_research_v2.graph import graph_config
-        result = (await graph.aget_state(graph_config("章节恢复测试"))).values["research"]
-        self.assertEqual(scenario.calls["sec_1"], 1)
+        config = graph_config("章节恢复测试")
+        interrupted = (await graph.aget_state(config)).values["research"]
+        self.assertFalse(interrupted.get("writer_revision_records"))
+        await collect(graph, None)
+        result = (await graph.aget_state(config)).values["research"]
+        self.assertEqual(scenario.calls["sec_1"], 2)
         self.assertEqual(len(result["writer_revision_records"]), 1)
         self.assertEqual(result["writer_revision_records"][0]["issue_id"], "问题收入")
         self.assertEqual(result["writer_revision_records"][0]["status"], "addressed")

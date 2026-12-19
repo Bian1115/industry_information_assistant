@@ -10,7 +10,6 @@ import tempfile
 
 from service.web_document import index_document, sentence_records
 from .source_scope import url_in_scope
-from .checkpoint_events import read_batch_evidence
 from .研究流式输出 import DisplayItem, StreamingOutput
 from .流式JSON提取 import ElementStarted, ElementClosed, TextDelta
 
@@ -258,53 +257,13 @@ class EvidenceBatch:
         self.rows, self.model, self.output = rows, model, output
         self.root_hash, self.number = root_hash, number
         self.table_context, self.size, self.budget = table_context, size, budget
-        self.originals = {row["id"]: row for row in rows}
         self.existing = {fact["id"]: fact for fact in state.get("facts", [])}
         self.retained = {}
         self.page_item = page_item
         self.metrics = []
-        self.responses = []
 
     def identity(self, path):
         return digest([self.root_hash, path])
-
-    def restore(self, event, primary):
-        fact = event.get("fact")
-        path = event.get("split_path")
-        if (not isinstance(fact, dict) or event.get("root_hash") != self.root_hash
-                or event.get("batch_version") != BATCH_VERSION or not isinstance(path, str)
-                or len(path) > 2 or set(path) - {"0", "1"}
-                or event.get("input_hash") != self.identity(path)):
-            return
-        for side in path:
-            midpoint = len(primary) // 2
-            primary = primary[:midpoint] if side == "0" else primary[midpoint:]
-        allowed = {row["id"] for row in self.table_context(primary)}
-        try:
-            validate_fact(fact, {self.source["id"]: self.source},
-                          {section["id"] for section in self.state.get("outline", [])})
-            selected = fact["selected_sentence_ids"]
-            quotes = fact["supporting_quotes"]
-            if (not isinstance(selected, list) or not selected or selected != sorted(set(selected))
-                    or not set(selected) <= allowed
-                    or fact["id"] != fact_id(self.source["document_id"], selected)
-                    or event.get("evidence_id") != fact["id"]
-                    or not isinstance(fact.get("content"), str) or not fact["content"].strip()
-                    or fact["sentence_ids"] != [quote["id"] for quote in quotes]
-                    or fact["sentence_ids"] != sorted(set(fact["sentence_ids"]))
-                    or not set(selected) <= set(fact["sentence_ids"])
-                    or not isinstance(fact["related_sections"], list)
-                    or not isinstance(fact["requirement_ids"], list)
-                    or not set(fact["requirement_ids"]) <= {row.get("id") for row in
-                        (self.state.get("research_contract") or {}).get("explicit_requirements", [])}
-                    or not url_in_scope(self.source["url"], self.state.get("allowed_domains") or [])
-                    or any(quote != self.originals.get(quote["id"])
-                           or self.source["content"][quote["start"]:quote["end"]] != quote["text"]
-                           for quote in quotes)):
-                return
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return
-        self.keep(fact)
 
     def keep(self, fact):
         ident = fact["id"]
@@ -312,7 +271,7 @@ class EvidenceBatch:
         self.existing[ident] = self.retained[ident] = fact
         apply_facts(self.state, [fact])
 
-    async def request(self, stream, prompt, stats, open_items, path):
+    async def request(self, stream, prompt, stats, open_items):
         from service.agent_context import evidence_batch_input
         from .agents.base import attach_parse_result
 
@@ -339,7 +298,6 @@ class EvidenceBatch:
             attach_parse_result(False, "outline_evidence_invalid")
             raise InvalidEvidenceBatch("本批所有证据均未通过校验")
         attach_parse_result(True, "outline_evidence_json")
-        self.responses.append({"input_hash": self.identity(path), "content": response})
 
     async def reject(self, item, reason, stats):
         await item.durable(self.state, "evidence_rejected", reason_code=reason,
@@ -353,7 +311,6 @@ class EvidenceBatch:
             "input_budget": self.budget, "status": "started",
         }
         self.metrics.append(metrics)
-        # 批次缓存键包含节点尝试号，显示对象只用原文、批次位置和拆分路径。
         key = (self.source["document_id"], self.number, path)
         item = (self.page_item.child("webpage_batch", key) if self.page_item is not None
                 else DisplayItem.root(self.state, "webpage_batch", key))
@@ -414,7 +371,7 @@ class EvidenceBatch:
                 if metrics["input_tokens"] > self.budget:
                     stream.item.emit(self.state, "item_started", title=stream.title)
                     raise InvalidEvidenceBatch("加入已保留证据后，本批超过抽取输入预算")
-                await self.request(stream, prompt, stats, open_items, path)
+                await self.request(stream, prompt, stats, open_items)
             except InvalidEvidenceBatch as exc:
                 metrics.update(status="failed", error=str(exc), attempt=attempt + 1, **stats)
                 if attempt == 0 and metrics["input_tokens"] <= self.budget:
@@ -445,39 +402,22 @@ class EvidenceBatch:
 
 async def call_extraction_batch(agent, state, source, primary, *, rows, model, output, number,
                                 table_context, size, budget, page_item):
-    """完整批次产物优先。只有缓存调用体实际运行时才查询中途提交的证据。"""
-    from langgraph.config import get_config
-    from langgraph.func import task
-
+    """从当前原文运行批次，模型调用入口负责复用已完成的请求。"""
     group = table_context(primary)
+    # 证据完成事件用此哈希标识批次输入。
     root_hash = digest([BATCH_VERSION, PROMPT_VERSION, SYSTEM, source["document_id"],
-                        state.get("_node"), state.get("iteration"), state.get("_attempt"), number,
+                        state.get("_node"), state.get("iteration"), number,
                         render_prompt(state, group), [row["id"] for row in primary], model, output, budget])
+    batch = EvidenceBatch(agent, state, source, rows, model, output, root_hash=root_hash,
+                          number=number, table_context=table_context, size=size, budget=budget, page_item=page_item)
 
-    async def invoke(payload):
-        batch = EvidenceBatch(agent, state, source, rows, model, output, root_hash=payload["root_hash"],
-                              number=number, table_context=table_context, size=size, budget=budget, page_item=page_item)
-        for event in await read_batch_evidence(root_hash, BATCH_VERSION):
-            batch.restore(event, primary)
-        try:
-            await batch.run_group(primary, group, "")
-        except InvalidEvidenceBatch:
-            state.setdefault("evidence_extraction_metrics", []).extend(batch.metrics)
-            raise
-        return {"version": BATCH_VERSION, "root_hash": root_hash, "responses": batch.responses,
-                "facts": list(batch.retained.values()), "metrics": batch.metrics}
-
+    invoke = batch.run_group
     try:
-        config = get_config()
-    except RuntimeError:
-        config = {}
-    if config.get("configurable", {}).get("__pregel_call"):
-        invoke = task(name="outline_evidence_batch_v2")(invoke)
-    artifact = await invoke({"root_hash": root_hash})
-    if artifact["version"] != BATCH_VERSION or artifact["root_hash"] != root_hash:
-        raise ValueError("已保存抽取批次与当前正文、大纲或模型配置不一致")
-    apply_facts(state, artifact["facts"])
-    state.setdefault("evidence_extraction_metrics", []).extend(artifact["metrics"])
+        await invoke(primary, group, "")
+    except InvalidEvidenceBatch:
+        state.setdefault("evidence_extraction_metrics", []).extend(batch.metrics)
+        raise
+    state.setdefault("evidence_extraction_metrics", []).extend(batch.metrics)
 
 
 async def extract_source(agent, state, source, *, page_item=None):

@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -18,6 +19,7 @@ from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_config
+from langgraph.func import task
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 from sqlalchemy.dialects import postgresql
@@ -34,14 +36,19 @@ from service.agent_history import AgentHistoryError, HistoryScope, PostgresAgent
 from service.context_policy import ContextPolicy, SummaryLifecycleSettings
 from service.deep_research_v2 import 调用回放 as replay
 from service.deep_research_v2.agents import base, scout, wizard
+from service.deep_research_v2.agents.writer import LeadWriter
 from service.deep_research_v2 import checkpoint_events
 from service.deep_research_v2.budget_ledger import bind_runtime_budget
 from service.deep_research_v2.graph import GraphState, graph_config, make_node
+from service.deep_research_v2.outline_evidence import extract_source
 from service.deep_research_v2.state import create_initial_state
 from service.summary_lifecycle import summarize_prose_first, pack_prose_summary
 from service.tool_runtime import ToolCallContext, ToolDefinition, ToolErrorCode, ToolRisk, ToolRuntime, ToolRuntimeError
 from test_空库基线迁移 import migrated_database
 from test_智能体独立历史 import CharCounter, MemoryStore, make_agent
+from test_流式步骤4证据逐条处理 import encode, material, proposal
+from eval.tests.test_Writer章节检查点 import initial_state as writer_state
+from eval.tests.test_Writer论断引用结构 import URL, claim, synthesis
 from 阶段3测试数据 import seed_task
 
 
@@ -347,6 +354,227 @@ async def test_make_node_rebinds_same_step_after_real_langgraph_failure():
     assert observed[1] == observed[2]
     assert len({call_id for _, _, call_id in observed}) == 3
     assert all(UUID(call_id).version == 5 for _, _, call_id in observed)
+
+
+@pytest.fixture
+def stage_replay():
+    store, saver = MemoryStore(), InMemorySaver()
+    store.find_call = AsyncMock(wraps=store.find_call)
+    config = graph_config(str(uuid4()))
+    hits = []
+
+    async def execute(action, state, phase):
+        try:
+            return await action(state)
+        finally:
+            hits.append(replay.hits()["llm"])
+
+    def compile_stage(node, phase, action, *, with_history=True):
+        builder = StateGraph(GraphState)
+        builder.add_node(node, make_node(
+            action, phase, node, task_id=config["configurable"]["thread_id"],
+            user_id=None, session_id="测试会话", execute_stage=execute,
+            history_store=store if with_history else None,
+        ))
+        builder.add_edge(START, node)
+        builder.add_edge(node, END)
+        return builder.compile(checkpointer=saver)
+
+    return SimpleNamespace(store=store, saver=saver, config=config, hits=hits, compile=compile_stage)
+
+
+def writer_using_provider(provider):
+    writer = LeadWriter.__new__(LeadWriter)
+    defaults = make_agent(name="LeadWriter")
+    writer.__dict__.update(vars(defaults))
+    writer._request_completion = provider
+    writer._verify_and_repair_citations = AsyncMock(return_value={"status": "passed"})
+    return writer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "node,interrupted,first_requests,remaining_requests",
+    [
+        ("write", "章节3", ["章节1", "章节1", "章节2", "章节3"], ["章节3", "合稿"]),
+        ("revise", "章节3", ["章节1", "章节1", "章节2", "章节3"], ["章节3", "修订", "合稿"]),
+        ("revise", "合稿", ["章节1", "章节1", "章节2", "章节3", "修订", "合稿"], ["合稿"]),
+    ],
+    ids=["写作在第三章中断", "修订补写在第三章中断", "修订成功后合稿中断"],
+)
+async def test_写作与修订重入时逐次复用模型结果(
+    monkeypatch, stage_replay, node, interrupted, first_requests, remaining_requests,
+):
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
+    state = writer_state()
+    state["quality_review_summary"] = "改善第三章逻辑"
+    run = stage_replay
+    requests = []
+    interrupted_once = False
+    revised_text = f"采纳的修订正文。[年度报告]({URL})"
+
+    async def provider(kwargs, on_delta):
+        nonlocal interrupted_once
+        system, prompt = [message["content"] for message in kwargs["messages"]]
+        if "自主修订" in system:
+            key = "修订"
+            result = {
+                "revised_sections": [{"section_id": "sec_3", "content": revised_text, "claims": []}],
+                "issue_responses": [{
+                    "issue_id": "review_summary", "status": "addressed",
+                    "locations": [{"section_id": "sec_3", "revised_quote": revised_text}],
+                    "change_description": "调整逻辑", "evidence_summary": "沿用原材料",
+                    "remaining_gaps": "无", "acceptance_check": "已定位修订后的正文", "evidence": [],
+                }],
+            }
+        elif "首尾" in system or "主编" in system:
+            key, result = "合稿", synthesis()
+        else:
+            key = next(f"章节{i}" for i in range(1, 4) if f"标题: 章节{i}\n" in prompt)
+            result = {"content": f"{key}正文：{claim()['report_quote']}", "claims": [claim()]}
+        requests.append(key)
+        if key == interrupted and not interrupted_once:
+            interrupted_once = True
+            raise RuntimeError("模型结果未返回，阶段中断")
+        if key == "章节1" and requests.count(key) == 1:
+            result = {}
+        return base._Completion(json.dumps(result, ensure_ascii=False), "stop", None)
+
+    provider = AsyncMock(side_effect=provider)
+
+    def graph_for(writer):
+        if node == "write":
+            return run.compile(node, "writing", writer.process)
+        return run.compile(node, "revising", writer._revise_report)
+
+    first_writer = writer_using_provider(provider)
+    first = graph_for(first_writer)
+    with pytest.raises(RuntimeError, match="阶段中断"):
+        await first.ainvoke({"research": state}, run.config, durability="sync")
+    snapshot = await first.aget_state(run.config)
+    assert snapshot.next == (node,)
+    assert snapshot.values["research"]["draft_sections"] == {}
+    assert requests == first_requests
+    lookup = run.store.find_call
+    original_ids = [call.args[2] for call in lookup.await_args_list]
+    assert len(original_ids) == len(set(original_ids)) == len(first_requests)
+    assert first_writer._verify_and_repair_citations.await_count == 0
+
+    requests.clear()
+    lookup.reset_mock()
+    new_writer = writer_using_provider(provider)
+    result = (await graph_for(new_writer).ainvoke(None, run.config, durability="sync"))["research"]
+    resumed_ids = [call.args[2] for call in lookup.await_args_list]
+    assert resumed_ids[:len(original_ids)] == original_ids
+    assert len(resumed_ids) == len(set(resumed_ids)) == (5 if node == "write" else 6)
+    assert run.hits == [0, len(original_ids) - 1]
+    assert requests == remaining_requests
+    assert set(result["draft_sections"]) == {"sec_1", "sec_2", "sec_3"}
+    assert result["section_claims"]["sec_1"][0]["claim"] == claim()["claim"]
+    if node == "revise":
+        assert result["draft_sections"]["sec_3"] == revised_text
+        assert result["writer_feedback_responses"][0]["status"] == "addressed"
+    new_writer._verify_and_repair_citations.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_已完成证据批次命中而部分输出的批次整批重抽(monkeypatch, stage_replay):
+    run = stage_replay
+
+    class SentenceCounter:
+        def count_messages(self, messages):
+            return 100 * len(json.loads(messages[-1]["content"])["sentences"])
+
+    monkeypatch.setattr("service.qwen_token_counter.get_qwen_token_counter", SentenceCounter)
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", SentenceCounter)
+    monkeypatch.setattr("service.agent_context.scoped_input_budget", lambda *args: 200)
+    first_requests, resumed_requests = [], []
+    events = []
+
+    def graph_for(requests, interrupted):
+        agent = make_agent()
+
+        async def provider(kwargs, on_delta):
+            prompt = json.loads(kwargs["messages"][-1]["content"])
+            assert "已保留的证据" not in prompt
+            numbers = [int(row["id"][1:]) for row in prompt["sentences"]]
+            requests.append(numbers)
+            if interrupted and numbers == [3, 4]:
+                await on_delta(encode([proposal(3)])[:-2] + ",")
+                raise RuntimeError("第二批只收到一条证据")
+            return base._Completion(encode([proposal(n) for n in numbers]), "stop", None)
+
+        agent._request_completion = AsyncMock(side_effect=provider)
+
+        async def action(state):
+            await extract_source(agent, state, state["raw_sources"][0])
+            return state
+
+        return run.compile("research", "researching", action)
+
+    state, _ = material()
+    first = graph_for(first_requests, True)
+    with pytest.raises(RuntimeError, match="只收到一条证据"):
+        async for event in first.astream({"research": state}, run.config, stream_mode="custom", durability="sync"):
+            events.append(event)
+    assert [event["payload"]["content"] for event in events if event["type"] == "content_completed"] == [
+        "证据 1", "证据 2", "证据 3",
+    ]
+    assert (await first.aget_state(run.config)).values["research"]["facts"] == []
+    assert first_requests == [[1, 2], [3, 4]]
+    lookup = run.store.find_call
+    first_ids = [call.args[2] for call in lookup.await_args_list]
+    assert len(set(first_ids)) == 2
+    assert not (await lookup(*lookup.await_args_list[-1].args))["outputs"]
+    lookup.reset_mock()
+
+    result = (await graph_for(resumed_requests, False).ainvoke(
+        None, run.config, durability="sync",
+    ))["research"]
+    assert [call.args[2] for call in lookup.await_args_list] == first_ids
+    assert resumed_requests == [[3, 4]]
+    assert run.hits == [0, 1]
+    assert [fact["selected_sentence_ids"] for fact in result["facts"]] == [[f"s{n:06}"] for n in range(1, 5)]
+    assert [metric["status"] for metric in result["evidence_extraction_metrics"]] == ["completed", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_旧任务返回值仍在待写入记录时从写作入口重跑(stage_replay, monkeypatch):
+    monkeypatch.setattr("service.qwen_token_counter.get_qwen_token_counter", CharCounter)
+    run = stage_replay
+
+    @task
+    async def old_section(section_id):
+        return {"version": 1, "section_id": section_id, "content": "旧检查点里的正文",
+                "claims": [], "checkpoint_events": []}
+
+    async def stopped_writer(state):
+        for section in state["outline"][:2]:
+            await old_section(section["id"])
+        raise RuntimeError("旧版写作节点中断")
+
+    state = writer_state()
+    old = run.compile("write", "writing", stopped_writer, with_history=False)
+    with pytest.raises(RuntimeError, match="旧版写作节点中断"):
+        await old.ainvoke({"research": state}, run.config, durability="sync")
+    checkpoint = await run.saver.aget_tuple(run.config)
+    assert sorted(value["section_id"] for _, channel, value in checkpoint.pending_writes if channel == "__return__") == [
+        "sec_1", "sec_2",
+    ]
+    assert checkpoint.checkpoint["channel_values"]["research"]["draft_sections"] == {}
+
+    body = {"content": f"重写的正文。[年度报告]({URL})", "claims": []}
+    provider = AsyncMock(side_effect=[
+        base._Completion(json.dumps(response, ensure_ascii=False), "stop", None)
+        for response in [body, body, body, synthesis([])]
+    ])
+    writer = writer_using_provider(provider)
+    result = (await run.compile("write", "writing", writer.process, with_history=False).ainvoke(
+        None, run.config, durability="sync",
+    ))["research"]
+    assert provider.await_count == 4
+    assert result["draft_sections"] == {section["id"]: body["content"] for section in state["outline"]}
+    assert result["phase"] == "reviewing"
 
 
 @pytest.fixture
