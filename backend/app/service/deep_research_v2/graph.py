@@ -20,12 +20,13 @@ from service.tool_runtime import ToolRuntime
 from service.agent_history import HistoryScope, bind_agent_history
 from service.research_control import ResearchCancelledError
 from service.research_events import TaskLeaseLost
+from service.任务执行上下文 import current_task_attempt
 from .agents import ChiefArchitect, CriticMaster, DataAnalyst, DeepScout, LeadWriter
 from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
 from .checkpoint_events import EVENTS_CHANNEL, bind_progress_state, drain_progress, event_intent, requires_commit
-from .调用回放 import bind_replay, identify_progress_event
+from .调用回放 import bind_replay, finish_replay, identify_progress_event
 from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
@@ -189,7 +190,13 @@ def make_node(
                 stage_model_retry.reset(marker)
             return result
 
-        with bind_replay(task_id, node_name), bind_progress_state(work):
+        def notice_resumed(llm_calls: int, tool_calls: int) -> None:
+            notice = DisplayItem.root(work, "notice", ("resumed_from_checkpoint", current_task_attempt()))
+            notice.emit(work, "item_completed",
+                        message=f"从断点继续：已复用 {llm_calls} 次模型调用、{tool_calls} 次工具调用",
+                        reused_llm_calls=llm_calls, reused_tool_calls=tool_calls)
+
+        with bind_replay(task_id, node_name, on_resume_live=notice_resumed), bind_progress_state(work):
             try:
                 result = await execute_stage(run_stage, work, phase)
             except (ResearchCancelledError, TaskLeaseLost):
@@ -198,6 +205,7 @@ def make_node(
                 if stage := work.get("_stage_item"):
                     stage.emit(work, "item_failed", reason=str(exc))
                 raise
+            finish_replay()
             await drain_progress(work)
         packed = pack_state(result)
         stage = work["_stage_item"]

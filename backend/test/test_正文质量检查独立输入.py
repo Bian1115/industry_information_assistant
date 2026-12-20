@@ -43,6 +43,7 @@ class IsolatedBodyCheckTests(unittest.IsolatedAsyncioTestCase):
                                   context_policy=root.snapshot())
         self.agent = DeepScout.__new__(DeepScout)
         self.agent.name = "DeepScout"
+        self.agent.model = "test-model"
         self.agent.logger = logging.getLogger("test.isolated-body-review")
         self.agent.parse_json_response = json.loads
         self.agent._call_llm_impl = AsyncMock(return_value=ANSWER)

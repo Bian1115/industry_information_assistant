@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import Request
 import sqlalchemy as sa
 from alembic import command
 from alembic.migration import MigrationContext
@@ -97,7 +98,7 @@ async def test_model_replay_returns_saved_content_without_budget_context_or_call
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prior", ["changed_input", "input_only", "different_invocation"])
+@pytest.mark.parametrize("prior", ["changed_input", "input_only", "different_invocation", "legacy_input"])
 async def test_model_reexecutes_when_no_matching_complete_invocation(replay_history, monkeypatch, prior):
     scope = replay_history
     agent = make_agent()
@@ -107,6 +108,9 @@ async def test_model_reexecutes_when_no_matching_complete_invocation(replay_hist
         call_id = replay.next_call_id("llm", agent.name)
     payload = {"system": "系统", "content": "旧输入" if prior == "changed_input" else "当前请求",
                "contract": scope.contract}
+    if prior != "legacy_input":
+        payload["request"] = {"model": agent.model, "json_mode": True, "temperature": 0.3,
+                              "max_tokens": 16000, "effective_max_tokens": min(16000, agent._output_limit())}
     await scope.store.append(scope, agent.name, "llm_input", payload, call_id)
     if prior != "input_only":
         output_scope = replace(scope, invocation_id=str(uuid4())) if prior == "different_invocation" else scope
@@ -117,6 +121,69 @@ async def test_model_reexecutes_when_no_matching_complete_invocation(replay_hist
         assert replay.hits()["llm"] == 0
     agent._request_completion.assert_awaited_once()
     assert (await scope.store.find_call(scope, agent.name, call_id))["outputs"][-1]["payload"]["content"] == "新响应"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    None, "model", "model_override", "max_tokens", "json_mode", "temperature", "output_limit",
+])
+async def test_模型请求配置决定是否命中(replay_history, monkeypatch, change):
+    scope = replay_history
+    agent = make_agent()
+    agent._output_limit = Mock(return_value=1000)
+    agent._request_completion = AsyncMock(side_effect=[
+        base._Completion("已保存响应", "stop", None), base._Completion("重新请求的响应", "stop", None),
+    ])
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
+    options = {"max_tokens": 1600}
+
+    with bind_agent_history(scope), replay.bind_replay(scope.task_id, "write"):
+        assert await agent.call_llm("系统", "当前请求", **options) == "已保存响应"
+    if change == "model":
+        agent.model = "新配置模型"
+    elif change == "output_limit":
+        agent._output_limit.return_value = 800
+    elif change:
+        options[change] = {"model_override": "单次指定模型", "max_tokens": 1200,
+                           "json_mode": False, "temperature": 0.6}[change]
+
+    restarted = replace(scope, invocation_id=str(uuid4()))
+    with bind_agent_history(restarted), replay.bind_replay(scope.task_id, "write"):
+        output = await agent.call_llm("系统", "当前请求", **options)
+        if change is None:
+            assert output == "已保存响应"
+            assert replay.hits()["llm"] == 1
+            agent._request_completion.assert_awaited_once()
+        else:
+            assert output == "重新请求的响应"
+            assert replay.hits()["llm"] == 0
+            assert agent._request_completion.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_备用模型成功后仍按配置模型命中(replay_history, monkeypatch):
+    scope = replay_history
+    agent = make_agent()
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
+    monkeypatch.setattr(base, "default_agent_max_attempts", lambda: 2)
+    monkeypatch.setattr(base, "default_fallback_model", lambda: "测试备用模型")
+    request_models = []
+
+    async def provider(kwargs, on_delta):
+        request_models.append(kwargs["model"])
+        if len(request_models) == 1:
+            raise base._RetryableRequestError(base.APIConnectionError(request=Request("POST", "https://test.invalid")))
+        return base._Completion("备用模型响应", "stop", None)
+
+    agent._request_completion = provider
+    monkeypatch.setattr(base.asyncio, "sleep", AsyncMock())
+    with bind_agent_history(scope), replay.bind_replay(scope.task_id, "write"):
+        assert await agent.call_llm("系统", "当前请求") == "备用模型响应"
+    restarted = replace(scope, invocation_id=str(uuid4()))
+    with bind_agent_history(restarted), replay.bind_replay(scope.task_id, "write"):
+        assert await agent.call_llm("系统", "当前请求") == "备用模型响应"
+        assert replay.hits()["llm"] == 1
+    assert request_models == [agent.model, "测试备用模型"]
 
 
 @pytest.mark.asyncio

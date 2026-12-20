@@ -9,6 +9,142 @@ const { createResearchStore } = await importResearchModule('研究过程仓库.t
 const samples = JSON.parse(await readFile(new URL('数据/研究事件样例-替身模型.json', import.meta.url)))
 const reduce = (events, taskId = events[0].task_id) => events.reduce(applyTaskEvent, emptyResearch(taskId))
 
+test('接管后在写作阶段展示续跑提示并接收补写章节，刷新重放结果相同', () => {
+  const chapter = { section_id: 'sec_1', index: 1, title: '第一章' }
+  const message = '从断点继续：已复用 1 次模型调用、0 次工具调用'
+  const rows = [
+    event(1, 'item_started', 'task', 'task:t', null, { task_attempt: 1 }),
+    event(2, 'item_started', 'stage', 'write', 'task:t', { task_attempt: 1, title: '写作', sections: [chapter] }),
+    event(3, 'item_started', 'section', 'chapter', 'write', { ...chapter, task_attempt: 1 }),
+    event(4, 'content_delta', 'section', 'chapter', 'write', { task_attempt: 1, text: '首轮的部分正文' }),
+    event(5, 'item_started', 'task', 'task:t', null, { task_attempt: 2, resumed: true }),
+    event(6, 'item_completed', 'notice', 'resumed_from_checkpoint:2', 'write',
+      { task_attempt: 2, message, reused_llm_calls: 1, reused_tool_calls: 0 }),
+    event(7, 'content_completed', 'section', 'chapter', 'write', { ...chapter, task_attempt: 2, content: '回放的完整正文' }),
+    event(8, 'item_completed', 'section', 'chapter', 'write', { ...chapter, task_attempt: 2 }),
+    event(9, 'item_completed', 'stage', 'write', 'task:t', { task_attempt: 2 }),
+    event(10, 'task_completed', 'task', 'task:t', null, { task_attempt: 2 }),
+  ]
+  let publish
+  const store = createResearchStore(callback => { publish = callback; return 1 })
+  rows.slice(0, 5).forEach(store.apply)
+  publish()
+  assert.equal(store.read('t').items.write.status, 'interrupted')
+
+  store.apply(rows[5])
+  publish()
+  const resumed = store.read('t')
+  assert.equal(resumed.items.write.status, 'running')
+  assert.equal(resumed.currentStage, 'write')
+  assert.equal(resumed.resumed, true)
+  const notice = childrenOf(resumed, 'write').find(item => item.kind === 'notice')
+  assert.equal(notice.status, 'completed')
+  assert.equal(notice.payload.message, message)
+  assert.equal(resumed.items.chapter.text, '首轮的部分正文')
+
+  rows.slice(6).forEach(store.apply)
+  publish()
+  const finished = store.read('t')
+  assert.equal(finished.items.write.status, 'completed')
+  assert.equal(currentChapters(finished)[0].current.status, 'completed')
+  assert.equal(currentChapters(finished)[0].current.text, '回放的完整正文')
+  assert.deepEqual(reduce(rows), finished)
+})
+
+const writtenChapter = (status) => [
+  event(1, 'item_started', 'stage', 'write', 'task:t', { task_attempt: 1 }),
+  event(2, 'item_started', 'section', 'chapter', 'write', { task_attempt: 1, section_id: 's1' }),
+  event(3, 'content_delta', 'section', 'chapter', 'write', { task_attempt: 1, text: '旧模型正文' }),
+  ...(status === 'interrupted' ? [] : [
+    event(4, status === 'failed' ? 'item_failed' : 'item_completed', 'section', 'chapter', 'write',
+      { task_attempt: 1, content: '旧模型正文' }),
+  ]),
+]
+
+for (const status of ['completed', 'interrupted', 'failed']) {
+  for (const type of ['item_started', 'content_delta']) {
+    test(`${status} 的章节收到新执行的 ${type} 后从空正文重新生成并完成`, () => {
+      const before = reduce([
+        ...writtenChapter(status),
+        event(5, 'item_started', 'task', 'task:t', null, { task_attempt: 2, resumed: true }),
+      ])
+      assert.equal(before.items.chapter.status, status)
+      const after = applyTaskEvent(before, event(6, type, 'section', 'chapter', 'write',
+        { task_attempt: 2, text: '新模型正文' }))
+      assert.equal(after.items.chapter.status, 'running')
+      assert.equal(after.items.chapter.text, type === 'content_delta' ? '新模型正文' : '')
+      assert.equal(after.items.chapter.outputComplete, undefined)
+      assert.equal(after.items.write.status, 'running')
+
+      const continued = applyTaskEvent(after, event(7, 'content_delta', 'section', 'chapter', 'write',
+        { task_attempt: 2, text: '后续片段' }))
+      assert.equal(continued.items.chapter.text, type === 'content_delta' ? '新模型正文后续片段' : '后续片段')
+      const complete = [
+        event(8, 'item_completed', 'section', 'chapter', 'write', { task_attempt: 2, content: '新模型正文与结尾' }),
+        event(9, 'item_completed', 'stage', 'write', 'task:t', { task_attempt: 2 }),
+      ].reduce(applyTaskEvent, continued)
+      assert.equal(complete.items.chapter.status, 'completed')
+      assert.equal(complete.items.chapter.text, '新模型正文与结尾')
+    })
+  }
+}
+
+test('回放命中的已完成章节保留原文和完成状态', () => {
+  // 账本跳过更早执行已提交的回放事件，回放入口也不会发布正文增量。
+  const resumed = reduce([
+    ...writtenChapter('completed'),
+    event(5, 'item_started', 'task', 'task:t', null, { task_attempt: 2, resumed: true }),
+    event(6, 'item_completed', 'notice', 'resumed_from_checkpoint:2', 'write',
+      { task_attempt: 2, reused_llm_calls: 1, reused_tool_calls: 0 }),
+    event(7, 'item_completed', 'stage', 'write', 'task:t', { task_attempt: 2 }),
+  ])
+  assert.equal(resumed.items.chapter.status, 'completed')
+  assert.equal(resumed.items.chapter.text, '旧模型正文')
+  assert.equal(resumed.items.chapter.taskAttempt, 1)
+})
+
+for (const content of ['新证据正文', '旧证据正文']) {
+  test(`重抽证据收到实时增量和本次完成事件后显示为已完成（${content}）`, () => {
+    const running = reduce([
+      event(1, 'item_started', 'stage', 'search', 'task:t', { task_attempt: 1 }),
+      event(2, 'item_started', 'evidence', 'fact', 'search', { task_attempt: 1 }),
+      event(3, 'content_delta', 'evidence', 'fact', 'search', { task_attempt: 1, text: '旧证据正文' }),
+      event(4, 'content_completed', 'evidence', 'fact', 'search',
+        { task_attempt: 1, evidence_id: 'e1', content: '旧证据正文' }),
+      event(5, 'content_delta', 'evidence', 'fact', 'search', { task_attempt: 2, text: content }),
+    ])
+    assert.equal(running.items.fact.status, 'running')
+    assert.equal(running.items.fact.text, content)
+    const completed = applyTaskEvent(running, event(6, 'content_completed', 'evidence', 'fact', 'search',
+      { task_attempt: 2, evidence_id: 'e1', content }))
+    assert.equal(completed.items.fact.status, 'completed')
+    assert.equal(completed.items.fact.text, content)
+    assert.equal(completed.items.fact.taskAttempt, 2)
+    assert.equal(completed.counts.facts, 1)
+  })
+}
+
+for (const kind of ['stage', 'evidence']) {
+  test(`失败阶段收到新执行的 ${kind} 事件后从进行中转为完成`, () => {
+    const previous = reduce([
+      event(1, 'item_started', 'stage', 'search', 'task:t', { task_attempt: 1 }),
+      event(2, 'item_started', 'webpage', 'page', 'search', { task_attempt: 1 }),
+      event(3, 'item_failed', 'stage', 'search', 'task:t', { task_attempt: 1, reason: '上次失败' }),
+      event(4, 'item_completed', 'evidence', 'saved', 'page', { task_attempt: 1 }),
+      event(5, 'item_started', 'task', 'task:t', null, { task_attempt: 2, resumed: true }),
+    ])
+    assert.equal(previous.items.search.status, 'failed')
+    const resumed = applyTaskEvent(previous, kind === 'stage'
+      ? event(6, 'retrying', 'stage', 'search', 'task:t', { task_attempt: 2, attempt: 2 })
+      : event(6, 'item_completed', 'evidence', 'added', 'page', { task_attempt: 2 }))
+    assert.equal(resumed.items.search.status, 'running')
+    assert.equal(resumed.items.search.taskAttempt, 2)
+    assert.equal(resumed.items.saved.status, 'completed')
+    const completed = applyTaskEvent(resumed, event(7, 'item_completed', 'stage', 'search', 'task:t', { task_attempt: 2 }))
+    assert.equal(completed.items.search.status, 'completed')
+  })
+}
+
 test('父对象晚到且同级交错时按大纲序号排序，无序号按首个事件排序', () => {
   const state = reduce([
     event(1, 'item_started', 'plan_section', 'b', 'parent', { index: 2 }),

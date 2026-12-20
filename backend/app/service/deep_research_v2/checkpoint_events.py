@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from service.research_events import (
     ResearchEventEnvelope, ResearchEventPersistenceError, make_research_event,
 )
+from .调用回放 import finish_replay
 
 EVENTS_CHANNEL = "checkpoint_events"
 _progress_sink = ContextVar("research_progress_sink", default=None)
@@ -165,6 +166,7 @@ def bind_progress_state(state):
 
 
 async def flush_before_call():
+    finish_replay()
     state = _progress_state.get()
     if state is not None:
         await drain_progress(state)
@@ -204,12 +206,15 @@ async def committed_stream(stream, recorder, saver, *, after_seq):
                 event = dict(value)
                 receipt = event.pop("_receipt_intent", None)
                 intent = event.pop("_progress_intent", None)
+                replay_intent = event.pop("_replay_progress_intent", None)
                 if requires_commit(event) and recorder.persist:
                     raise ResearchEventPersistenceError("完成事件绕过产物事务，拒绝直接发送")
                 result = None
                 if event:
                     if recorder.persist:
-                        result = await database_work(recorder.record, event, intent, progress=True)
+                        result = await database_work(
+                            recorder.record, event, intent, progress=True, replay_intent_id=replay_intent,
+                        )
                     else:
                         result = recorder.record(event, intent)
                 sink.acknowledge(receipt, result)

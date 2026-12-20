@@ -519,16 +519,25 @@ def test_PostgreSQL跨进程强杀后整批重抽并校验真实订阅(api, monk
     assert business(via_query) == business(resumed)
     assert [int(row["id"]) for row in all_events] == list(range(1, len(all_events) + 1))
     assert all_events[-1]["event"] == "task_failed"  # 测试专用图用终态关闭订阅，完整交付由真实验收入口覆盖
-    facts = [row for row in ledger(api.factory, task_id) if row.event_type == "content_completed"]
-    assert [row.payload["task_attempt"] for row in facts] == [1, 2]
-    assert len(facts) == 2
+    events = ledger(api.factory, task_id)
+    facts = [row for row in events if row.item_type == "evidence" and row.event_type == "content_completed"]
+    assert [row.payload["task_attempt"] for row in facts] == [1, 2, 2]
+    original, extracted_again, second = facts
+    assert original.item_id == extracted_again.item_id != second.item_id
+    assert original.intent_id != extracted_again.intent_id
+    for completed in (extracted_again, second):
+        assert any(row.event_type == "content_delta" and row.item_id == completed.item_id
+                   and row.payload["task_attempt"] == 2 and row.seq < completed.seq for row in events)
+    latest_facts = {row.item_id: row for row in facts}
     baseline_id = submit_research(api)
     subprocess.run([*command, "对照"], env=env, check=True, timeout=45)
-    baseline = [row for row in ledger(api.factory, baseline_id) if row.event_type == "content_completed"]
+    baseline = [row for row in ledger(api.factory, baseline_id)
+                if row.item_type == "evidence" and row.event_type == "content_completed"]
     keys = ("id", "content", "related_sections", "sentence_ids")
-    assert [[row.payload["fact"][key] for key in keys] for row in facts] == [
+    assert [row.payload["task_attempt"] for row in latest_facts.values()] == [2, 2]
+    assert [[row.payload["fact"][key] for key in keys] for row in latest_facts.values()] == [
         [row.payload["fact"][key] for key in keys] for row in baseline]
-    assert facts[0].seq < next(row.seq for row in ledger(api.factory, task_id)
+    assert original.seq < next(row.seq for row in events
                                if row.item_type == "evidence" and row.payload["task_attempt"] == 2)
 
 

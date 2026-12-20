@@ -193,9 +193,18 @@ class BaseAgent(ABC):
                 system_prompt, user_prompt, json_mode, temperature, max_tokens,
                 model_override=model_override, on_delta=on_delta, on_retry=on_retry, _from_call_llm=True,
             )
+        output_tokens = min(max_tokens, self._output_limit())
         payload = {
             "system": system_prompt, "content": user_prompt,
             "contract": scope.contract,
+            # 只用于回放和审计。真实重试降级到哪个模型不改变本次调用的身份。
+            "request": {
+                "model": model_override or self.model,
+                "json_mode": json_mode,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "effective_max_tokens": output_tokens,
+            },
         }
         if replay_is_bound():
             records = await scope.store.find_call(scope, self.name, call_id)
@@ -233,7 +242,7 @@ class BaseAgent(ABC):
                 with call_scope(call_id):
                     messages = await prepare_agent_messages(
                         self, scope, system_prompt, user_prompt, call_id,
-                        min(max_tokens, self._output_limit()), call_context=call_context,
+                        output_tokens, call_context=call_context,
                     )
                 request_number += 1
                 if request_number > 1 and retry_callback is not None:

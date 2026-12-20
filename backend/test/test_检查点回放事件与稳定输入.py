@@ -23,7 +23,7 @@ from service.config import ServiceConfig
 from service.deep_research_v2 import checkpoint_events, 研究流式输出, 调用回放 as replay
 from service.deep_research_v2.agents import base
 from service.deep_research_v2.graph import GraphState, graph_config, make_node
-from service.deep_research_v2.outline_evidence import fact_prompt_view
+from service.deep_research_v2.outline_evidence import extract_source, fact_prompt_view
 from service.deep_research_v2.state import add_data_points, create_initial_state, normalize_graph_nodes
 from service.deep_research_v2.流式JSON提取 import ElementClosed, TextDelta
 from service.deep_research_v2.研究流式输出 import DisplayItem, StreamingOutput
@@ -33,7 +33,8 @@ from service.tool_runtime import ToolCallContext, ToolDefinition, ToolRuntime
 from service.verification_trace import PREFIX
 from service.任务执行器 import claim_next_task
 from test_智能体独立历史 import CharCounter, MemoryStore, make_agent
-from test_检查点调用级回放 import ReplayToolArgs
+from test_检查点调用级回放 import ReplayToolArgs, claim, synthesis, writer_state, writer_using_provider
+from test_流式步骤4证据逐条处理 import Model, encode, material, proposal
 from test_空库基线迁移 import migrated_database
 from test_阶段3任务事件事务 import assert_sequences, execution
 
@@ -185,9 +186,14 @@ async def test_上下文只保留最新执行并标出未完成的旧调用(monk
         (previous, complete, "llm_output", "最新已完成输出"),
     ]
     for scope, call, kind, content in rows:
-        await store.append(scope, agent.name, kind, {"content": content}, call)
+        payload = {"content": content}
+        if kind == "llm_input":
+            payload["request"] = {"model": "仅审计可见的配置模型", "json_mode": True,
+                                  "temperature": 0.3, "max_tokens": 1600, "effective_max_tokens": 1000}
+        await store.append(scope, agent.name, kind, payload, call)
 
     messages = await prepare_agent_messages(agent, active, "系统", "本轮", str(uuid4()), 1000)
+    assert all("仅审计可见的配置模型" not in message["content"] for message in messages)
     history = json.loads(messages[1]["content"].split("\n", 1)[1])
     assert [(r["call_id"], r["kind"]) for r in history] == [
         (pending, "llm_input"), (complete, "llm_input"),
@@ -254,6 +260,8 @@ def 进度账本替身(monkeypatch):
     monkeypatch.setattr("core.database.SessionLocal", lambda: db)
     db.__enter__.return_value = db
     monkeypatch.setattr(研究流式输出, "current_task_attempt", lambda: task.attempt)
+    monkeypatch.setattr(replay, "current_task_attempt", lambda: task.attempt)
+    monkeypatch.setattr("service.deep_research_v2.graph.current_task_attempt", lambda: task.attempt)
 
     async def read_committed(connection, lease, after_seq):
         return [recorder._from_row(row) for row in rows.values() if row.seq > after_seq]
@@ -262,19 +270,20 @@ def 进度账本替身(monkeypatch):
     return task, recorder, rows
 
 
-def build_progress_graph(action, task, recorder, store):
+def build_progress_graph(action, task, recorder, store, *, saver=None, node="analyze", phase="analyzing"):
     async def execute(run, state, phase):
         state["_attempt"] = task.attempt
         return await asyncio.create_task(run(state))
 
-    saver = InMemorySaver()
+    if saver is None:
+        saver = InMemorySaver()
     saver.conn = None
     builder = StateGraph(GraphState)
-    builder.add_node("analyze", make_node(action, "analyzing", "analyze", task_id=recorder.task_id,
-                                          user_id=recorder.user_id, session_id=recorder.session_id,
-                                          execute_stage=execute, history_store=store))
-    builder.add_edge(START, "analyze")
-    builder.add_edge("analyze", END)
+    builder.add_node(node, make_node(action, phase, node, task_id=recorder.task_id,
+                                    user_id=recorder.user_id, session_id=recorder.session_id,
+                                    execute_stage=execute, history_store=store))
+    builder.add_edge(START, node)
+    builder.add_edge(node, END)
     return builder.compile(checkpointer=saver), saver
 
 
@@ -303,14 +312,14 @@ async def test_重跑跳过已提交进度并补写缺失事件随后发布实�
 
         async def observe(stream, event):
             if isinstance(event, TextDelta):
-                entry = stream.start(("rows", 0), title=f"执行器 {task.attempt}", announce=False)
+                entry = stream.start(("rows", 0), title="章节正文", announce=False)
                 await entry.buffer.append(event.text)
             if isinstance(event, ElementClosed):
                 await stream.items[("rows", 0)].buffer.finish()
 
         # 两个相同类型事件分别占用同一对象的第 1、2 个意图编号。
-        await item.durable(state, "item_started", title=f"准备 {task.attempt}")
-        stream = StreamingOutput(state, item, f"发起 {task.attempt}", observe,
+        await item.durable(state, "item_started", title="准备")
+        stream = StreamingOutput(state, item, "发起", observe,
                                  text_paths=(("rows", None, "正文"),), array_paths=(("rows",),))
         await stream.call(agent.call_llm, "系统", "相同调用")
         await item.durable(state, "content_completed", content="原模型结果")
@@ -327,13 +336,13 @@ async def test_重跑跳过已提交进度并补写缺失事件随后发布实�
     original_record = recorder.record
     recorded = []
 
-    def record(event, intent_id=None, *, progress=False):
+    def record(event, intent_id=None, *, progress=False, replay_intent_id=None):
         assert replay.current_stage_key() is None
-        assert not set(event).intersection({"_receipt_intent", "_progress_intent"})
+        assert not set(event).intersection({"_receipt_intent", "_progress_intent", "_replay_progress_intent"})
         recorded.append((event["type"], intent_id))
         if task.attempt == 1 and event["type"] == "content_completed":
             raise research_events.ResearchEventPersistenceError("结果保存后、完成事件保存前中断")
-        return original_record(event, intent_id, progress=progress)
+        return original_record(event, intent_id, progress=progress, replay_intent_id=replay_intent_id)
 
     monkeypatch.setattr(recorder, "record", record)
     initial = {"research": create_initial_state("离线测试", recorder.session_id, [])}
@@ -354,9 +363,14 @@ async def test_重跑跳过已提交进度并补写缺失事件随后发布实�
     )]
     assert stage_items[0] == stage_items[1]
     assert hit_counts == [{"llm": 1, "tool": 0}]
-    assert [e.event_type for e in added] == ["content_completed", "content_delta", "content_delta", "item_completed"]
-    assert [e.seq for e in added] == list(range(old_count + 1, old_count + 5))
-    assert [e.payload["task_attempt"] for e in added] == [2] * 4
+    assert [(e.item_type, e.event_type) for e in added] == [
+        ("section", "content_completed"), ("notice", "item_completed"),
+        ("section", "content_delta"), ("section", "content_delta"), ("section", "item_completed"),
+    ]
+    assert [e.seq for e in added] == list(range(old_count + 1, old_count + 6))
+    assert [e.payload["task_attempt"] for e in added] == [2] * 5
+    assert added[1].payload["reused_llm_calls"] == 1
+    assert added[1].payload["reused_tool_calls"] == 0
     assert "跳过旧执行已提交的进度事件" in caplog.text
     assert [entry[1] for entry in first_recorded if entry[0] == "item_started"] == [
         entry[1] for entry in recorded if entry[0] == "item_started"
@@ -364,11 +378,78 @@ async def test_重跑跳过已提交进度并补写缺失事件随后发布实�
     assert len({entry[1] for entry in recorded if entry[0] == "item_started"}) == 3
     old_deltas = [row for row in rows.values() if row.event_type == "content_delta" and row.seq <= old_count]
     assert len(old_deltas) == 1
-    assert all(UUID(e.intent_id).version == 4 for e in added[1:3])
-    assert len({old_deltas[0].intent_id, *(UUID(e.intent_id) for e in added[1:3])}) == 3
+    assert all(UUID(e.intent_id).version == 4 for e in added[2:4])
+    assert len({old_deltas[0].intent_id, *(UUID(e.intent_id) for e in added[2:4])}) == 3
     assert not any(key.startswith("_") for e in added for key in e.payload)
     assert agent._request_completion.await_count == 1
     tool.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_同一阶段先部分命中再全部命中两次提示均入账(进度账本替身, monkeypatch):
+    task, recorder, rows = 进度账本替身
+    agent = make_agent()
+    agent._request_completion = AsyncMock(return_value=base._Completion("模型结果", "stop", None))
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
+    requests = []
+    stages = []
+
+    def notices():
+        return [row for row in rows.values() if row.item_type == "notice"]
+
+    async def tool(args, context):
+        # 工具执行前，消费者必须已经把本次续跑提示写入账本。
+        assert len(notices()) == (0 if task.attempt == 1 else 1)
+        requests.append(args.query)
+        return args.query
+
+    definition = ToolDefinition("续跑测试工具", "返回原参数", ReplayToolArgs, tool)
+
+    async def action(state):
+        stages.append(state["_stage_item"].item_id)
+        await agent.call_llm("系统", "模型调用")
+        runtime = ToolRuntime()
+        context = ToolCallContext(metadata={"agent_name": agent.name})
+        with replay.call_scope("测试工具"):
+            await runtime.execute(definition, {"query": "已完成的工具"}, context)
+            if task.attempt == 1:
+                raise RuntimeError("阶段尚未完成")
+            await runtime.execute(definition, {"query": "首次实时工具"}, context)
+            await runtime.execute(definition, {"query": "第二次实时工具"}, context)
+        if task.attempt == 2:
+            raise RuntimeError("阶段尚未完成")
+        return state
+
+    graph, saver = build_progress_graph(action, task, recorder, MemoryStore())
+    config = graph_config(recorder.task_id)
+    initial = {"research": create_initial_state("离线测试", recorder.session_id, [])}
+
+    async def run(initial_input):
+        stream = graph.astream(initial_input, config, stream_mode="custom", durability="sync")
+        return [e async for e in checkpoint_events.committed_stream(
+            stream, recorder, saver, after_seq=task.next_event_seq,
+        )]
+
+    with pytest.raises(RuntimeError, match="阶段尚未完成"):
+        await run(initial)
+    assert notices() == []
+    task.attempt = 2
+    with pytest.raises(RuntimeError, match="阶段尚未完成"):
+        await run(None)
+    assert len(notices()) == 1
+    task.attempt = 3
+    added = await run(None)
+    assert [(event.item_type, event.event_type) for event in added] == [("notice", "item_completed")]
+    partial, complete = notices()
+    assert partial.item_id != complete.item_id and partial.intent_id != complete.intent_id
+    assert partial.parent_item_id == complete.parent_item_id == stages[0] == stages[1] == stages[2]
+    assert partial.payload["task_attempt"] == 2 and complete.payload["task_attempt"] == 3
+    assert partial.payload["message"] == "从断点继续：已复用 1 次模型调用、1 次工具调用"
+    assert complete.payload["message"] == "从断点继续：已复用 1 次模型调用、3 次工具调用"
+    assert (partial.payload["reused_llm_calls"], partial.payload["reused_tool_calls"]) == (1, 1)
+    assert (complete.payload["reused_llm_calls"], complete.payload["reused_tool_calls"]) == (1, 3)
+    assert requests == ["已完成的工具", "首次实时工具", "第二次实时工具"]
+    agent._request_completion.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -399,7 +480,7 @@ async def test_流式中断后接管重调跳过旧开始事件并写入新增�
         async def observe(stream, event):
             if isinstance(event, TextDelta):
                 child = stream.item.child("evidence", 1)
-                entry = stream.start(("rows", 0), child, title=f"第 {task.attempt} 次执行的预览")
+                entry = stream.start(("rows", 0), child, title="证据预览")
                 await entry.buffer.append(event.text)
             if isinstance(event, ElementClosed):
                 entry = stream.items[("rows", 0)]
@@ -416,8 +497,8 @@ async def test_流式中断后接管重调跳过旧开始事件并写入新增�
     config = graph_config(recorder.task_id)
     original_record = recorder.record
 
-    def record(event, intent_id=None, *, progress=False):
-        saved = original_record(event, intent_id, progress=progress)
+    def record(event, intent_id=None, *, progress=False, replay_intent_id=None):
+        saved = original_record(event, intent_id, progress=progress, replay_intent_id=replay_intent_id)
         if event["item_type"] == "evidence" and event["type"] == "item_started":
             child_starts.append((intent_id, event["item_id"], saved))
         if task.attempt == 1 and event["type"] == "content_delta":
@@ -448,12 +529,16 @@ async def test_流式中断后接管重调跳过旧开始事件并写入新增�
     original_start, repeated_start = child_starts
     assert original_start[:2] == repeated_start[:2]
     assert repeated_start[2] is None
-    assert rows[UUID(original_start[0])].payload["title"] == "第 1 次执行的预览"
-    assert [event.event_type for event in added] == ["content_delta", "content_completed"]
+    assert rows[UUID(original_start[0])].payload["title"] == "证据预览"
+    assert [(event.item_type, event.event_type) for event in added] == [
+        ("evidence", "content_delta"), ("evidence", "content_completed"),
+    ]
     assert [event.seq for event in added] == [old_count + 1, old_count + 2]
-    assert all(event.item_id == original_start[1] and event.payload["task_attempt"] == 2 for event in added)
-    assert added[0].payload["text"] == "接管后的完整正文"
-    assert UUID(added[0].intent_id).version == 4 and UUID(added[0].intent_id) != old_delta.intent_id
+    delta, completed = added
+    assert delta.item_id == completed.item_id == original_start[1]
+    assert all(event.payload["task_attempt"] == 2 for event in added)
+    assert delta.payload["text"] == "接管后的完整正文"
+    assert UUID(delta.intent_id).version == 4 and UUID(delta.intent_id) != old_delta.intent_id
     assert len(rows) == task.next_event_seq == old_count + 2
 
 
@@ -470,7 +555,167 @@ def test_同次执行重试可复用相同进度事件但拒绝内容冲突(进�
     assert len(rows) == task.next_event_seq == 1
 
 
-def test_PostgreSQL_回放跳过或补写并保留实时冲突检查(execution):
+@pytest.mark.parametrize("first_attempt", [1, 2], ids=["首轮提交", "接管后首次提交"])
+def test_实时重抽相同证据仍写入完成事件而回放跳过(进度账本替身, monkeypatch, first_attempt):
+    task, recorder, rows = 进度账本替身
+    monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": 3}})
+    item = DisplayItem("已完成证据", "evidence", None)
+
+    def mark(extracted_at, *, streamed):
+        with replay.bind_replay(recorder.task_id, "research"):
+            if streamed:
+                delta = item.event("content_delta", text="相同证据")
+                with replay.call_scope("发布模型增量"):
+                    assert replay.identify_progress_event(delta) == delta
+            return replay.identify_progress_event(item.event(
+                "content_completed", content="相同证据",
+                fact={"extracted_at": extracted_at, "provenance": {"extracted_at": extracted_at}},
+            ))
+
+    def submit(marked):
+        raw = {key: value for key, value in marked.items() if not key.startswith("_")}
+        return recorder.record(raw, marked["_progress_intent"], progress=True,
+                               replay_intent_id=marked.get("_replay_progress_intent"))
+
+    task.attempt = first_attempt
+    first = mark("首次抽取", streamed=True)
+    initial = submit(first)
+    assert initial.intent_id == first["_replay_progress_intent"]
+    assert submit(mark("首次抽取", streamed=True)) == initial
+
+    task.attempt += 1
+    without_delta = mark("只有回放时重新计算的时间", streamed=False)
+    assert without_delta["_progress_intent"] == initial.intent_id
+    assert submit(without_delta) is None
+    regenerated = mark("首次抽取", streamed=True)
+    assert regenerated["_progress_intent"] != first["_progress_intent"]
+    saved = submit(regenerated)
+    assert saved.intent_id == regenerated["_progress_intent"]
+    assert (saved.seq, saved.payload["task_attempt"]) == (2, task.attempt)
+    assert saved.payload["content"] == initial.payload["content"]
+    assert submit(mark("首次抽取", streamed=True)) == saved
+    with pytest.raises(research_events.ResearchEventPersistenceError, match="意图编号与已保存事件内容冲突"):
+        submit(mark("同次执行的不同时间", streamed=True))
+
+    task.attempt += 1
+    assert submit(mark("再回放时重新计算的时间", streamed=False)) is None
+    assert len(rows) == task.next_event_seq == 2
+
+
+@pytest.mark.asyncio
+async def test_整批重抽同一条证据在增量之后发布本次完成事件(进度账本替身, monkeypatch):
+    task, recorder, rows = 进度账本替身
+    monkeypatch.setattr("service.qwen_token_counter.get_qwen_token_counter", CharCounter)
+
+    async def action(state):
+        _, source = material()
+        proposals = [proposal()] if task.attempt == 1 else [proposal(), proposal(2)]
+        await extract_source(Model([encode(proposals)]), state, source)
+        if task.attempt == 1:
+            raise RuntimeError("只提交第一条证据")
+        return state
+
+    graph, saver = build_progress_graph(action, task, recorder, MemoryStore(), node="research", phase="researching")
+    config = graph_config(recorder.task_id)
+
+    async def collect(initial):
+        stream = graph.astream(initial, config, stream_mode="custom", durability="sync")
+        return [event async for event in checkpoint_events.committed_stream(
+            stream, recorder, saver, after_seq=task.next_event_seq,
+        )]
+
+    state, _ = material()
+    with pytest.raises(RuntimeError, match="只提交第一条证据"):
+        await collect({"research": state})
+    task.attempt = 2
+    added = await collect(None)
+    done = [row for row in rows.values() if row.item_type == "evidence" and row.event_type == "content_completed"]
+    first, repeated, second = done
+    assert first.item_id == repeated.item_id != second.item_id
+    assert first.intent_id != repeated.intent_id
+    assert [row.payload["task_attempt"] for row in done] == [1, 2, 2]
+    assert first.payload["content"] == repeated.payload["content"]
+    assert first.payload["fact"]["extracted_at"] != repeated.payload["fact"]["extracted_at"]
+    assert first.payload["fact"]["provenance"]["extracted_at"] != repeated.payload["fact"]["provenance"]["extracted_at"]
+    for completed in (repeated, second):
+        assert any(event.event_type == "content_delta" and event.item_id == completed.item_id
+                   and event.seq < completed.seq for event in added)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["新配置模型", "旧配置模型"], ids=["换模型重生成", "同模型回放"])
+async def test_写作恢复后的章节账本正文与最终报告一致(进度账本替身, monkeypatch, tmp_path, model):
+    task, recorder, rows = 进度账本替身
+    store, saver = MemoryStore(), InMemorySaver()
+    config = graph_config(recorder.task_id)
+    store.find_call = AsyncMock(wraps=store.find_call)
+    monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
+    requests = []
+
+    async def provider(kwargs, on_delta):
+        system, prompt = [message["content"] for message in kwargs["messages"]]
+        request_model = kwargs["model"]
+        if "首尾" in system or "主编" in system:
+            result = synthesis()
+        else:
+            chapter = next(f"章节{i}" for i in range(1, 4) if f"标题: 章节{i}\n" in prompt)
+            requests.append((request_model, chapter))
+            if task.attempt == 1 and chapter == "章节2":
+                raise RuntimeError("第二章中断")
+            result = {"content": f"{request_model}撰写的{chapter}正文：{claim()['report_quote']}", "claims": [claim()]}
+        content = json.dumps(result, ensure_ascii=False)
+        await on_delta(content)
+        return base._Completion(content, "stop", None)
+
+    def graph_for(request_model):
+        writer = writer_using_provider(provider)
+        writer.model = request_model
+        graph, _ = build_progress_graph(writer.process, task, recorder, store, saver=saver, node="write", phase="writing")
+        return graph
+
+    async def collect(graph, initial, after_seq):
+        stream = graph.astream(initial, config, stream_mode="custom", durability="sync")
+        return [event async for event in checkpoint_events.committed_stream(stream, recorder, saver, after_seq=after_seq)]
+
+    def chapter_completions(events):
+        return [event for event in events if event.item_type == "section" and event.event_type == "item_completed"
+                and event.payload["section_id"] == "sec_1"]
+
+    with pytest.raises(RuntimeError, match="第二章中断"):
+        await collect(graph_for("旧配置模型"), {"research": writer_state()}, 0)
+    original, = chapter_completions(rows.values())
+    original_call_id = store.find_call.await_args_list[0].args[2]
+    assert "旧配置模型撰写的章节1正文" in original.payload["content"]
+
+    task.attempt = 2
+    store.find_call.reset_mock()
+    graph = graph_for(model)
+    added = await collect(graph, None, task.next_event_seq)
+    assert store.find_call.await_args_list[0].args[2] == original_call_id
+    resumed = (await graph.aget_state(config)).values["research"]
+    if model == "新配置模型":
+        assert requests[2] == (model, "章节1")
+        replacement, = chapter_completions(added)
+        assert replacement.item_id == original.item_id and str(replacement.intent_id) != str(original.intent_id)
+        assert [(event.event_type, event.payload["task_attempt"]) for event in added
+                if event.item_id == original.item_id and event.event_type in {"item_started", "item_completed"}] == [
+                    ("item_completed", 2),
+                ]
+        assert any(event.item_id == original.item_id and event.event_type == "content_delta" for event in added)
+    else:
+        assert requests.count((model, "章节1")) == 1
+        assert all(event.item_id != original.item_id for event in added)
+        replacement = original
+
+    assert replacement.payload["content"] == resumed["draft_sections"]["sec_1"]
+    assert replacement.payload["content"] in resumed["final_report"]
+    (tmp_path / "写作事件与报告.json").write_text(json.dumps({
+        "事件": [recorder._from_row(row).to_wire() for row in rows.values()],
+        "章节显示编号": original.item_id, "章节正文": replacement.payload["content"], "最终报告": resumed["final_report"],
+    }, ensure_ascii=False), encoding="utf-8")
+
+
+def test_PostgreSQL_回放跳过或补写并保留实时冲突检查(execution, monkeypatch):
     _, factory, lease, recorder, turn = execution
     item = DisplayItem("离线验收章节", "section", None)
     intent = str(uuid4())
@@ -478,6 +723,12 @@ def test_PostgreSQL_回放跳过或补写并保留实时冲突检查(execution):
     changed = item.event("item_started", title="新标题")
     saved = recorder.record(original, intent, progress=True)
     assert (saved.seq, saved.payload["task_attempt"]) == (1, 1)
+    monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": 3}})
+    completed = item.event("content_completed", content="相同正文")
+    with replay.bind_replay(lease.task_id, "research"):
+        first_intent = replay.identify_progress_event(completed)["_progress_intent"]
+    first = recorder.record(completed, first_intent, progress=True)
+    assert (first.seq, first.payload["task_attempt"]) == (2, 1)
     with factory.begin() as db:
         db.get(Task, UUID(lease.task_id)).lease_until = utc_now() - timedelta(seconds=1)
     takeover = claim_next_task("research", "测试主机-2")
@@ -487,15 +738,22 @@ def test_PostgreSQL_回放跳过或补写并保留实时冲突检查(execution):
     )
     with pytest.raises(research_events.TaskLeaseLost):
         recorder.record(changed, intent, progress=True)
+    assert new_recorder.record(original, intent, progress=True) is None
     assert new_recorder.record(changed, intent, progress=True) is None
+    monkeypatch.setattr(replay, "current_task_attempt", lambda: takeover.attempt)
     delta = new_recorder.record(item.event("content_delta", text="接管新增量"), progress=True)
-    assert (delta.seq, delta.payload["task_attempt"]) == (2, 2)
-    completed_intent = str(uuid4())
-    completed = item.event("content_completed", content="接管完成")
-    assert new_recorder.record(completed, completed_intent, progress=True).seq == 3
+    assert (delta.seq, delta.payload["task_attempt"]) == (3, 2)
+    with replay.bind_replay(lease.task_id, "research"):
+        replay.identify_progress_event(item.event("content_delta", text="接管新增量"))
+        identified = replay.identify_progress_event(completed)
+    live_ids = {"intent_id": identified["_progress_intent"], "replay_intent_id": identified["_replay_progress_intent"]}
+    written = new_recorder.record(completed, **live_ids, progress=True)
+    assert (written.seq, written.payload["task_attempt"]) == (4, 2)
+    assert written.intent_id == identified["_progress_intent"]
+    assert new_recorder.record(completed, **live_ids, progress=True) == written
     with pytest.raises(research_events.ResearchEventPersistenceError, match="意图编号与已保存事件内容冲突"):
-        new_recorder.record(item.event("content_completed", content="同次执行的不同内容"), completed_intent, progress=True)
+        new_recorder.record(item.event("content_completed", content="同次执行的不同内容"), **live_ids, progress=True)
     with factory() as db:
         retained = db.query(TaskEvent).filter_by(task_id=UUID(lease.task_id), intent_id=UUID(intent)).one()
         assert (retained.seq, retained.payload["title"], retained.payload["task_attempt"]) == (1, "旧标题", 1)
-    assert_sequences(factory, lease.task_id, 3)
+    assert_sequences(factory, lease.task_id, 4)

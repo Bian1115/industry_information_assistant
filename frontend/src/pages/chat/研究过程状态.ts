@@ -52,6 +52,8 @@ const lifecycle = new Set(['item_started', 'content_delta', 'content_completed',
 const displayKinds = new Set(['stage', 'plan', 'plan_section', 'round', 'search', 'webpage', 'webpage_batch',
   'evidence', 'section', 'synthesis', 'citation_check', 'review', 'notice', 'report', 'revision', 'length_repair'])
 const interrupted = (item: ResearchItem) => item.status === 'running' ? { ...item, status: 'interrupted' as const } : item
+const resumesStage = (item: ResearchItem, taskAttempt: number) => taskAttempt > item.taskAttempt
+  && (item.status === 'failed' || item.status === 'interrupted')
 const placeholder = (id: string, seq: number): ResearchItem => ({
   id, firstSeq: seq, kind: '', parent: null, status: 'waiting', text: '', attempt: 0, taskAttempt: 0, payload: {},
 })
@@ -111,7 +113,16 @@ export function applyTaskEvent(state: ResearchState, event: TaskEnvelope): Resea
     ...previous, kind, parent, attempt: event.attempt, taskAttempt,
     payload: type === 'content_delta' ? previous.payload : { ...previous.payload, ...payload },
   }
-  if (opening || type === 'content_delta') item.status = 'running'
+  if (opening || type === 'content_delta') {
+    if (taskAttempt > previous.taskAttempt
+        && (previous.status === 'completed' || previous.status === 'interrupted' || previous.status === 'failed')) {
+      item.text = ''
+      item.outputComplete = undefined
+    }
+    item.status = 'running'
+  }
+  const stageResumed = kind === 'stage' && resumesStage(previous, taskAttempt)
+  if (stageResumed) item.status = 'running'
   if (type === 'content_delta') item.text += payload.text || ''
   if (type === 'content_completed' || type === 'item_completed') {
     if (typeof payload.content === 'string') item.text = payload.content
@@ -133,9 +144,18 @@ export function applyTaskEvent(state: ResearchState, event: TaskEnvelope): Resea
     if (payload.next_item_id) next.retrySources = { ...state.retrySources, [payload.next_item_id]: id }
   }
   next.items[id] = item
-  if (kind === 'stage' && opening) {
+  if (kind === 'stage' && (opening || stageResumed)) {
     next.currentStage = id
     if (Array.isArray(payload.sections)) next.sections = payload.sections
+  }
+  // 账本可能已跳过旧执行保存过的阶段开始事件，此时子对象也能表明该阶段已续跑。
+  let ancestor = parent ? next.items[parent] : undefined
+  while (ancestor && ancestor.kind !== 'stage') {
+    ancestor = ancestor.parent ? next.items[ancestor.parent] : undefined
+  }
+  if (ancestor && resumesStage(ancestor, taskAttempt)) {
+    next.items[ancestor.id] = { ...ancestor, status: 'running', taskAttempt }
+    next.currentStage = ancestor.id
   }
   if (kind === 'section' && sectionId && !state.chapterIds[sectionId]?.includes(id)) {
     next.chapterIds = { ...state.chapterIds, [sectionId]: [...(state.chapterIds[sectionId] || []), id] }

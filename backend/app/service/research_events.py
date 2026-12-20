@@ -225,7 +225,7 @@ class ResearchEventRecorder:
             parent_item_id=event.parent_item_id, item_type=event.item_type, attempt=event.attempt,
             payload=event.payload, created_at=as_utc(event.created_at).isoformat())
 
-    def _record_in_session(self, db, raw_event, intent_id, *, progress=False):
+    def _record_in_session(self, db, raw_event, intent_id, *, progress=False, replay_intent_id=None):
         from models.task import TaskEvent
         task = lock_task(db, self.task_id)
         validate_task_lease(db, task, self.lease)
@@ -239,8 +239,18 @@ class ResearchEventRecorder:
                 db.info["task_progress"] = True
             if "payload" in raw_event:
                 raw_event = {**raw_event, "payload": {**raw_event["payload"], "task_attempt": task.attempt}}
-        existing = db.query(TaskEvent).filter(TaskEvent.task_id == task.id,
-                                             TaskEvent.intent_id == uuid.UUID(intent_id)).first()
+        task_events = db.query(TaskEvent)
+
+        def find_event(identifier):
+            return task_events.filter(TaskEvent.task_id == task.id, TaskEvent.intent_id == uuid.UUID(identifier)).first()
+
+        existing = find_event(intent_id)
+        if progress and replay_intent_id is not None and existing is None:
+            # 首次提交占用回放编号，使后续回放能认出已提交事件。
+            # 实时重做已有事件时保留生产者给本次执行分配的编号。
+            first = find_event(replay_intent_id)
+            if first is None or first.payload.get("task_attempt") == task.attempt:
+                intent_id, existing = replay_intent_id, first
         if progress and existing is not None:
             saved_attempt = existing.payload.get("task_attempt")
             if type(saved_attempt) is int and saved_attempt < task.attempt:
@@ -269,7 +279,7 @@ class ResearchEventRecorder:
             return self.record(raw_event)
         return self._record_in_session(db, raw_event, intent_id or str(uuid.uuid4()))
 
-    def record(self, raw_event, intent_id=None, *, progress=False):
+    def record(self, raw_event, intent_id=None, *, progress=False, replay_intent_id=None):
         intent_id = str(intent_id or uuid.uuid4())
         if not self.persist:
             event = make_research_event(raw_event, task_id=self.task_id, seq=self._seq + 1, intent_id=intent_id)
@@ -280,7 +290,8 @@ class ResearchEventRecorder:
         for attempt in range(EVENT_PERSIST_RETRIES):
             with SessionLocal() as db:
                 try:
-                    event = self._record_in_session(db, raw_event, intent_id, progress=progress)
+                    event = self._record_in_session(db, raw_event, intent_id, progress=progress,
+                                                    replay_intent_id=replay_intent_id)
                     db.commit()
                     return event
                 except (TaskLeaseLost, ResearchEventPersistenceError):
