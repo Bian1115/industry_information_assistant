@@ -16,13 +16,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from service.deep_research_v2.agents import base
 from service.deep_research_v2.budget_ledger import bind_runtime_budget
+from service.deep_research_v2.流式JSON提取 import TextDelta
+from service.deep_research_v2.研究流式输出 import DisplayItem, StreamingOutput
 from service.research_control import ResearchCancellationToken, ResearchCancelledError, cancellation_context
 from service.research_events import TaskLeaseLost
 from service.任务执行上下文 import TaskExecution, bind_execution
 
 
-def chunk(content=None, finish=None, *, usage=None, empty_choices=False):
-    return NS(choices=[] if empty_choices else [NS(delta=NS(content=content), finish_reason=finish)], usage=usage)
+def chunk(content=None, finish=None, *, usage=None, empty_choices=False, refusal=None):
+    return NS(choices=[] if empty_choices else [NS(delta=NS(content=content, refusal=refusal), finish_reason=finish)],
+              usage=usage)
 
 
 class SDKStream:
@@ -69,6 +72,13 @@ def isolated_model(monkeypatch):
     monkeypatch.setattr("service.qwen_token_counter.get_qwen_token_counter",
                         lambda: NS(count_messages=lambda _: 30))
     return agent, create, trace
+
+
+@pytest.fixture
+def gpt_client(monkeypatch):
+    client = NS(chat=NS(completions=NS(create=AsyncMock())), close=AsyncMock())
+    monkeypatch.setattr(base.gpt_agent, "create_gpt_client", Mock(return_value=client))
+    return client
 
 
 @pytest.mark.asyncio
@@ -188,9 +198,19 @@ async def test_callback_and_parser_errors_do_not_enter_provider_retry(isolated_m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["cancelled", "lost", "shutdown", "outer", "stage_budget"])
-async def test_silent_stream_closes_and_waiters_exit_within_one_second(isolated_model, reason):
+@pytest.mark.parametrize("reason, model", [
+    pytest.param("cancelled", None, id="cancelled"),
+    pytest.param("lost", None, id="lost"),
+    pytest.param("shutdown", None, id="shutdown"),
+    pytest.param("outer", None, id="outer"),
+    pytest.param("stage_budget", None, id="stage_budget"),
+    pytest.param("cancelled", "gpt-6-astra", id="GPT取消"),
+])
+async def test_silent_stream_closes_and_waiters_exit_within_one_second(isolated_model, reason, model, gpt_client):
     agent, create, _ = isolated_model
+    if model:
+        agent.model = model
+        create = gpt_client.chat.completions.create
     waiting, exited, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def stall():
@@ -237,6 +257,7 @@ async def test_silent_stream_closes_and_waiters_exit_within_one_second(isolated_
     create.assert_awaited_once()
     callback.assert_awaited_once_with("首段")
     runtime.complete.assert_awaited_once_with("尝试", "预留", None)
+    assert gpt_client.close.await_count == int(model is not None)
 
 
 @pytest.mark.asyncio
@@ -317,22 +338,114 @@ async def test_real_sdk_decodes_sse_in_memory(isolated_model):
 
 
 @pytest.mark.asyncio
-async def test_gpt_uses_non_streaming_responses(isolated_model, monkeypatch):
-    agent, create, _ = isolated_model
-    from service import gpt_agent
-
-    response = NS(status="completed", output=[], output_text="GPT 完整正文",
-                  usage=NS(input_tokens=12, output_tokens=24, total_tokens=36))
-    gpt = NS(responses=NS(create=AsyncMock(return_value=response)), close=AsyncMock())
-    monkeypatch.setattr(gpt_agent, "create_gpt_client", lambda: gpt)
+@pytest.mark.parametrize("name, setting, value, expected", [
+    ("DeepScout", "SCOUT", None, "low"),
+    ("DeepScout", "SCOUT", "", "low"),
+    ("DeepScout", "SCOUT", "high", "high"),
+    ("LeadWriter", "WRITER", None, "medium"),
+    ("LeadWriter", "WRITER", "", "medium"),
+    ("LeadWriter", "WRITER", "xhigh", "xhigh"),
+], ids=["Scout未设置", "Scout空值", "Scout配置", "Writer未设置", "Writer空值", "Writer配置"])
+async def test_GPT流式增量及实际请求参数(isolated_model, monkeypatch, gpt_client, name, setting, value, expected):
+    agent, create, trace = isolated_model
+    agent.name = name
+    monkeypatch.setenv("RESEARCH_GPT_REASONING_SCOUT", "low")
+    monkeypatch.setenv("RESEARCH_GPT_REASONING_WRITER", "medium")
+    key = f"RESEARCH_GPT_REASONING_{setting}"
+    if value is None:
+        monkeypatch.delenv(key)
+    else:
+        monkeypatch.setenv(key, value)
+    usage = NS(prompt_tokens=12, completion_tokens=24, total_tokens=36,
+               completion_tokens_details=NS(reasoning_tokens=18))
+    stream = SDKStream(chunk('{"正文":"甲'), chunk('乙"}'), chunk(finish="stop"),
+                       chunk(usage=usage, empty_choices=True))
+    gpt_client.chat.completions.create.return_value = stream
     delta, retry = AsyncMock(), AsyncMock()
-    assert await agent.call_llm("系统", "问题", json_mode=False, model_override="gpt-6-astra",
-                                on_delta=delta, on_retry=retry) == "GPT 完整正文"
+    assert await agent.call_llm("系统", "问题", max_tokens=100, model_override="gpt-6-astra",
+                                on_delta=delta, on_retry=retry) == '{"正文":"甲乙"}'
     assert agent.last_finish_reason == "stop"
     assert agent.llm_total_tokens == 36
-    gpt.responses.create.assert_awaited_once()
-    assert "stream" not in gpt.responses.create.await_args.kwargs
-    gpt.close.assert_awaited_once()
+    assert trace.call_args.kwargs["usage"].completion_tokens == 24
+    gpt_client.chat.completions.create.assert_awaited_once_with(
+        model="gpt-6-astra", messages=[{"role": "system", "content": "系统"}, {"role": "user", "content": "问题"}],
+        stream=True, stream_options={"include_usage": True}, max_completion_tokens=100,
+        reasoning_effort=expected, response_format={"type": "json_object"}, store=False,
+    )
+    stream.close.assert_awaited_once()
+    gpt_client.close.assert_awaited_once()
     create.assert_not_awaited()
-    delta.assert_not_awaited()
+    assert delta.await_args_list == [call('{"正文":"甲'), call('乙"}')]
     retry.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["none", "max", "invalid"])
+async def test_GPT非法推理强度在创建客户端前报错(isolated_model, monkeypatch, gpt_client, effort):
+    agent, create, _ = isolated_model
+    agent.name = "DeepScout"
+    monkeypatch.setenv("RESEARCH_GPT_REASONING_SCOUT", effort)
+    with pytest.raises(ValueError, match=rf"RESEARCH_GPT_REASONING_SCOUT={effort!r} 无效"):
+        await agent.call_llm("系统", "问题", model_override="gpt-6-astra")
+    base.gpt_agent.create_gpt_client.assert_not_called()
+    gpt_client.chat.completions.create.assert_not_awaited()
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks, error", [
+    ([chunk("被截断的正文"), chunk(finish="length")], "GPT响应未完整完成：length"),
+    ([chunk("缺少结束块的正文")], "GPT响应未完整完成：None"),
+    ([chunk(refusal="拒绝原因"), chunk(finish="stop")], "GPT拒绝生成"),
+    ([chunk(""), chunk(finish="stop")], "GPT未返回正文"),
+], ids=["截断", "缺少结束原因", "拒答", "空正文"])
+async def test_GPT流式检查拒绝无效正文(isolated_model, gpt_client, chunks, error):
+    agent, _, _ = isolated_model
+    stream = SDKStream(*chunks)
+    gpt_client.chat.completions.create.return_value = stream
+    retry = AsyncMock()
+    with pytest.raises(ValueError, match=error) as failure:
+        await agent.call_llm("系统", "问题", model_override="gpt-6-astra", on_retry=retry)
+    assert type(failure.value) is ValueError
+    retry.assert_not_awaited()
+    stream.close.assert_awaited_once()
+    gpt_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_GPT块间超时发出重试事件并保持原模型(isolated_model, monkeypatch, gpt_client):
+    agent, fallback_create, trace = isolated_model
+    agent.model = "gpt-6-astra"
+
+    async def stall():
+        await asyncio.Future()
+
+    first = SDKStream(chunk('{"正文":"旧正文'), stall)
+    second = sdk_stream('{"正文":"新正文"}')
+    gpt_create = gpt_client.chat.completions.create
+    gpt_create.side_effect = [first, second]
+    monkeypatch.setattr(base, "default_timeout", lambda: NS(read=0.01))
+    monkeypatch.setattr(base.asyncio, "sleep", AsyncMock())
+    events = []
+
+    async def observe(output, event):
+        if isinstance(event, TextDelta):
+            await output.start(event.path, announce=False).buffer.append(event.text)
+
+    output = StreamingOutput({"_emit_event": events.append}, DisplayItem("写作", "section", None),
+                             "写作", observe, text_paths=(("正文",),))
+    assert await output.call(agent.call_llm, "系统", "问题") == '{"正文":"新正文"}'
+    assert [event["type"] for event in events] == [
+        "item_started", "content_delta", "retrying", "item_started", "content_delta",
+    ]
+    _, old_delta, retry, restarted, new_delta = events
+    assert retry["item_id"] == old_delta["item_id"]
+    assert retry["payload"]["next_item_id"] == restarted["item_id"] == new_delta["item_id"]
+    assert retry["payload"]["model_attempt"] == 2
+    assert new_delta["payload"]["text"] == "新正文"
+    assert [request.kwargs["model"] for request in gpt_create.await_args_list] == [agent.model, agent.model]
+    assert isinstance(trace.call_args_list[0].kwargs["error"], APITimeoutError)
+    first.close.assert_awaited_once()
+    second.close.assert_awaited_once()
+    assert gpt_client.close.await_count == 2
+    fallback_create.assert_not_awaited()

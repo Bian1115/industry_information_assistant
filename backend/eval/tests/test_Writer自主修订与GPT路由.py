@@ -1,7 +1,6 @@
 """自主跨章修订、原稿原子替换、首尾转交和GPT请求的离线回归。"""
 import copy
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +11,9 @@ from test_Writer论断引用结构 import make_state, make_writer, claim, URL
 from service.deep_research_v2.writer_revision import apply_revision, record_synthesis_responses
 from service.deep_research_v2.writer_input import build_revision_input, revision_evidence_ids
 from service.deep_research_v2.outline_evidence import validated_facts
-from service.gpt_agent import request_payload, complete
+import test_Writer显式上下文
+from test_智能体独立历史 import CharCounter
+from test_流式步骤4模型调用 import sdk_stream
 
 
 def fixture():
@@ -86,39 +87,47 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
 
 class GPTTests(unittest.IsolatedAsyncioTestCase):
     async def test_payload_and_usage(self):
-        kwargs={"model":"gpt-6-astra","messages":[{"role":"user","content":"JSON"}], "max_tokens":4000,
-                "temperature":0.3,"response_format":{"type":"json_object"}}
-        payload=request_payload(kwargs,"LeadWriter")
-        self.assertNotIn("temperature",payload)
+        writer = test_Writer显式上下文.WriterContextTests().writer()
+        writer.model = "gpt-6-astra"
+        usage = SimpleNamespace(prompt_tokens=12, completion_tokens=24, total_tokens=36)
+        create = AsyncMock(side_effect=[sdk_stream('{"ok":true}', usage), sdk_stream("截断", usage, finish="length")])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=AsyncMock())
+        with patch("service.gpt_agent.create_gpt_client", return_value=client), patch(
+            "service.qwen_token_counter.get_qwen_token_counter", return_value=CharCounter()
+        ):
+            self.assertEqual(await writer.call_llm("系统", "问题", max_tokens=100), '{"ok":true}')
+            self.assertEqual(writer.last_finish_reason, "stop")
+            self.assertEqual(writer.llm_total_tokens, 36)
+            with self.assertRaisesRegex(ValueError, "GPT响应未完整完成：length") as failure:
+                await writer.call_llm("系统", "问题", max_tokens=100)
+        self.assertIs(type(failure.exception), ValueError)
+        payload = create.await_args_list[0].kwargs
+        self.assertEqual(payload["max_completion_tokens"], 100)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertNotIn("temperature", payload)
         self.assertFalse(payload["store"])
-        self.assertNotIn("previous_response_id",payload)
-        client=SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=SimpleNamespace(
-            status="completed", output=[],output_text='{"ok":true}', usage=SimpleNamespace(input_tokens=12,output_tokens=24,total_tokens=36)))))
-        response=await complete(client,payload)
-        self.assertEqual(response.usage.completion_tokens,24)
-        self.assertEqual(response.choices[0].finish_reason,"stop")
-        client.responses.create.return_value.status="incomplete"
-        with self.assertRaises(ValueError): await complete(client,payload)
 
     async def test_gpt_and_summary_use_different_clients(self):
-        from service.deep_research_v2.agents.base import BaseAgent
-        from test_Writer显式上下文 import WriterContextTests
-        writer=WriterContextTests().writer()
-        fake=SimpleNamespace(close=AsyncMock())
-        kwargs={"model":"gpt-6-astra","messages":[],"max_tokens":100}
-        response = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="GPT 正文"), finish_reason="stop")],
-            usage=None,
-        )
-        with patch("service.gpt_agent.create_gpt_client",return_value=fake), patch(
-            "service.gpt_agent.complete", new_callable=AsyncMock, return_value=response
-        ) as gpt:
-            await writer._request_completion(kwargs)
-            gpt.assert_awaited_once(); fake.close.assert_awaited_once()
-            kwargs["model"]="qwen-plus"
-            await writer._request_completion(kwargs)
+        writer = test_Writer显式上下文.WriterContextTests().writer()
+        stream = sdk_stream("GPT 正文")
+        create = AsyncMock(return_value=stream)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=AsyncMock())
+        kwargs = {"model": "gpt-6-astra", "messages": [], "max_tokens": 100, "temperature": 0.3}
+        with patch("service.gpt_agent.create_gpt_client", return_value=client) as gpt_factory:
+            response = await writer._request_completion(kwargs)
+            self.assertEqual(response.content, "GPT 正文")
+            self.assertEqual(create.await_args.kwargs, writer._trace_request(kwargs))
+            self.assertNotIn("response_format", create.await_args.kwargs)
+            stream.close.assert_awaited_once()
+            client.close.assert_awaited_once()
+            writer.client.chat.completions.create.assert_not_awaited()
+            await writer._request_completion({**kwargs, "model": "qwen-plus"})
             writer.client.chat.completions.create.assert_awaited_once()
-            self.assertEqual(gpt.await_count,1)
+            self.assertEqual(writer.client.chat.completions.create.await_args.kwargs, {
+                **kwargs, "model": "qwen-plus", "stream": True, "stream_options": {"include_usage": True},
+            })
+            gpt_factory.assert_called_once()
+            create.assert_awaited_once()
 
 
 class RevisionRecoveryTests(unittest.IsolatedAsyncioTestCase):

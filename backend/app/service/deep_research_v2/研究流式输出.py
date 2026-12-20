@@ -156,7 +156,7 @@ class StreamingOutput:
         try:
             result = await call_llm(*args, on_delta=self.feed, on_retry=self.model_retry, **kwargs)
             if not self.raw and result:
-                # 调用回放和一次性响应只有完整正文。重建子对象事件，跳过文字增量。
+                # 调用命中回放时直接返回完整正文，用它重建子对象事件，跳过文字增量。
                 self.display_text = False
                 await self.feed(result)
         except MODEL_REQUEST_ERRORS as exc:

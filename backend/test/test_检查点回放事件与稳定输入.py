@@ -18,10 +18,11 @@ from core.time_utils import utc_now
 from models.task import Task, TaskEvent
 from service import research_events
 from service.agent_context import prepare_agent_messages
-from service.agent_history import HistoryScope, bind_agent_history
+from service.agent_history import HistoryScope, bind_agent_history, content_hash
 from service.config import ServiceConfig
 from service.deep_research_v2 import checkpoint_events, 研究流式输出, 调用回放 as replay
 from service.deep_research_v2.agents import base
+from service.deep_research_v2.agents.writer import LeadWriter
 from service.deep_research_v2.graph import GraphState, graph_config, make_node
 from service.deep_research_v2.outline_evidence import extract_source, fact_prompt_view
 from service.deep_research_v2.state import add_data_points, create_initial_state, normalize_graph_nodes
@@ -34,6 +35,7 @@ from service.verification_trace import PREFIX
 from service.任务执行器 import claim_next_task
 from test_智能体独立历史 import CharCounter, MemoryStore, make_agent
 from test_检查点调用级回放 import ReplayToolArgs, claim, synthesis, writer_state, writer_using_provider
+from test_流式步骤4模型调用 import SDKStream, chunk, sdk_stream
 from test_流式步骤4证据逐条处理 import Model, encode, material, proposal
 from test_空库基线迁移 import migrated_database
 from test_阶段3任务事件事务 import assert_sequences, execution
@@ -164,6 +166,44 @@ async def test_模型重试后的完成对象在回放中沿用原编号(monkeyp
     retry = repeated[1]
     assert retry["payload"]["next_item_id"] == repeated[3]["parent_item_id"] == repeated[-1]["item_id"]
     assert repeated[-1]["attempt"] == 2
+
+
+@pytest.mark.asyncio
+async def test_GPT直接模型调用只命中流式请求哈希(monkeypatch):
+    monkeypatch.setattr(replay, "get_config", lambda: {"metadata": {"langgraph_step": 4}})
+    scope = HistoryScope(MemoryStore(), str(uuid4()), "会话", None)
+    call_id = str(uuid4())
+    agent = make_agent(name="LeadWriter")
+    agent.model = "gpt-6-astra"
+    monkeypatch.setenv("RESEARCH_GPT_REASONING_WRITER", "medium")
+    messages = [{"role": "system", "content": "系统"}, {"role": "user", "content": "问题"}]
+    old_request = {"model": agent.model, "input": messages, "store": False, "max_output_tokens": 100,
+                   "reasoning": {"effort": "medium"}}
+    await scope.store.append(scope, agent.name, "llm_response", {
+        "request_hash": content_hash(old_request), "content": "旧 Responses 正文",
+    }, call_id)
+    create = AsyncMock(return_value=sdk_stream("新流式正文"))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=AsyncMock())
+    monkeypatch.setattr(base.gpt_agent, "create_gpt_client", Mock(return_value=client))
+    delta = AsyncMock()
+
+    with bind_agent_history(scope), replay.bind_replay(scope.task_id, "write"):
+        assert await agent._call_llm_impl("系统", "问题", json_mode=False, max_tokens=100,
+                                          history_call_id=call_id, on_delta=delta) == "新流式正文"
+        assert replay.hits()["llm"] == 0
+        delta.assert_awaited_once_with("新流式正文")
+        delta.reset_mock()
+        assert await agent._call_llm_impl("系统", "问题", json_mode=False, max_tokens=100,
+                                          history_call_id=call_id, on_delta=delta) == "新流式正文"
+        assert replay.hits()["llm"] == 1
+        delta.assert_not_awaited()
+
+    create.assert_awaited_once()
+    rows = (await scope.store.load(scope, agent.name))["messages"]
+    logged, = [row["payload"] for row in rows if row["kind"] == "llm_request"]
+    assert logged["request"] == create.await_args.kwargs
+    assert rows[-1]["payload"]["request_hash"] == logged["request_hash"] == content_hash(logged["request"])
+    assert logged["request_hash"] != content_hash(old_request)
 
 
 @pytest.mark.asyncio
@@ -643,8 +683,13 @@ async def test_整批重抽同一条证据在增量之后发布本次完成事�
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["新配置模型", "旧配置模型"], ids=["换模型重生成", "同模型回放"])
-async def test_写作恢复后的章节账本正文与最终报告一致(进度账本替身, monkeypatch, tmp_path, model):
+@pytest.mark.parametrize("initial_model, model", [
+    pytest.param("qwen-plus", "qwen-max", id="换模型重生成"),
+    pytest.param("qwen-plus", "qwen-plus", id="同模型回放"),
+    pytest.param("gpt-6-astra", "gpt-6.1-sol", id="GPT换模型重生成"),
+    pytest.param("gpt-6-astra", "gpt-6-astra", id="GPT同模型回放"),
+])
+async def test_写作恢复后的章节账本正文与最终报告一致(进度账本替身, monkeypatch, tmp_path, initial_model, model):
     task, recorder, rows = 进度账本替身
     store, saver = MemoryStore(), InMemorySaver()
     config = graph_config(recorder.task_id)
@@ -652,7 +697,7 @@ async def test_写作恢复后的章节账本正文与最终报告一致(进度�
     monkeypatch.setattr("service.agent_context.get_qwen_token_counter", CharCounter)
     requests = []
 
-    async def provider(kwargs, on_delta):
+    async def create_stream(**kwargs):
         system, prompt = [message["content"] for message in kwargs["messages"]]
         request_model = kwargs["model"]
         if "首尾" in system or "主编" in system:
@@ -664,12 +709,20 @@ async def test_写作恢复后的章节账本正文与最终报告一致(进度�
                 raise RuntimeError("第二章中断")
             result = {"content": f"{request_model}撰写的{chapter}正文：{claim()['report_quote']}", "claims": [claim()]}
         content = json.dumps(result, ensure_ascii=False)
-        await on_delta(content)
-        return base._Completion(content, "stop", None)
+        split = len(content) // 2
+        return SDKStream(chunk(content[:split]), chunk(content[split:]), chunk(finish="stop"))
+
+    def client():
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_stream)), close=AsyncMock())
+
+    monkeypatch.setattr(base.gpt_agent, "create_gpt_client", client)
 
     def graph_for(request_model):
-        writer = writer_using_provider(provider)
+        writer = LeadWriter.__new__(LeadWriter)
+        writer.__dict__.update(vars(make_agent(name="LeadWriter")))
+        writer._verify_and_repair_citations = AsyncMock(return_value={"status": "passed"})
         writer.model = request_model
+        writer.client = client()
         graph, _ = build_progress_graph(writer.process, task, recorder, store, saver=saver, node="write", phase="writing")
         return graph
 
@@ -682,10 +735,10 @@ async def test_写作恢复后的章节账本正文与最终报告一致(进度�
                 and event.payload["section_id"] == "sec_1"]
 
     with pytest.raises(RuntimeError, match="第二章中断"):
-        await collect(graph_for("旧配置模型"), {"research": writer_state()}, 0)
+        await collect(graph_for(initial_model), {"research": writer_state()}, 0)
     original, = chapter_completions(rows.values())
     original_call_id = store.find_call.await_args_list[0].args[2]
-    assert "旧配置模型撰写的章节1正文" in original.payload["content"]
+    assert f"{initial_model}撰写的章节1正文" in original.payload["content"]
 
     task.attempt = 2
     store.find_call.reset_mock()
@@ -693,7 +746,7 @@ async def test_写作恢复后的章节账本正文与最终报告一致(进度�
     added = await collect(graph, None, task.next_event_seq)
     assert store.find_call.await_args_list[0].args[2] == original_call_id
     resumed = (await graph.aget_state(config)).values["research"]
-    if model == "新配置模型":
+    if model != initial_model:
         assert requests[2] == (model, "章节1")
         replacement, = chapter_completions(added)
         assert replacement.item_id == original.item_id and str(replacement.intent_id) != str(original.intent_id)
@@ -701,7 +754,8 @@ async def test_写作恢复后的章节账本正文与最终报告一致(进度�
                 if event.item_id == original.item_id and event.event_type in {"item_started", "item_completed"}] == [
                     ("item_completed", 2),
                 ]
-        assert any(event.item_id == original.item_id and event.event_type == "content_delta" for event in added)
+        assert any(event.item_id == original.item_id and event.event_type == "content_delta"
+                   and event.payload["task_attempt"] == 2 and event.seq < replacement.seq for event in added)
     else:
         assert requests.count((model, "章节1")) == 1
         assert all(event.item_id != original.item_id for event in added)

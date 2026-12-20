@@ -10,11 +10,13 @@ DeepResearch V2.0 - Agent 基类
 import json
 import logging
 import asyncio
+import os
 import random
 import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Dict, Any, Optional, List, Union
 from datetime import datetime
@@ -34,6 +36,7 @@ from service.llm_client import (
     default_max_output_tokens,
     default_timeout,
 )
+from service import gpt_agent
 from service.context_policy import policy_for_scope
 from service.research_control import (
     get_current_cancellation_token,
@@ -94,6 +97,20 @@ def _check_request_control(execution, token):
         if token.failure is not None:
             raise token.failure
         token.raise_if_cancelled()
+
+
+def _stream_request_parameters(kwargs, agent_name):
+    parameters = {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+    if kwargs["model"].startswith("gpt-"):
+        role, default = ("SCOUT", "low") if agent_name == "DeepScout" else ("WRITER", "medium")
+        key = f"RESEARCH_GPT_REASONING_{role}"
+        effort = os.getenv(key) or default
+        if effort not in {"low", "medium", "high", "xhigh"}:
+            raise ValueError(f"{key}={effort!r} 无效，允许的值为 low、medium、high、xhigh")
+        parameters["max_completion_tokens"] = parameters.pop("max_tokens")
+        parameters.pop("temperature", None)
+        parameters.update(reasoning_effort=effort, store=False)
+    return parameters
 
 
 class BaseAgent(ABC):
@@ -317,27 +334,11 @@ class BaseAgent(ABC):
             raise
 
     def _trace_request(self, kwargs):
-        if kwargs["model"].startswith("gpt-"):
-            from service.gpt_agent import request_payload
-            return request_payload(kwargs, self.name)
-        return {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+        return _stream_request_parameters(kwargs, self.name)
 
     async def _request_completion(self, kwargs, on_delta=None):
-        if kwargs["model"].startswith("gpt-"):
-            from service.gpt_agent import create_gpt_client, request_payload, complete
-            # 专用连接与原客户端分开；Scout 的独立摘要模型仍使用原供应商。
-            client = create_gpt_client()
-            try:
-                try:
-                    response = await complete(client, request_payload(kwargs, self.name))
-                except _SDK_RETRYABLE_ERRORS as exc:
-                    raise _RetryableRequestError(exc) from exc
-            finally:
-                await client.close()
-            choice = response.choices[0]
-            return _Completion(choice.message.content, getattr(choice, "finish_reason", None),
-                               getattr(response, "usage", None))
-
+        parameters = _stream_request_parameters(kwargs, self.name)
+        is_gpt = kwargs["model"].startswith("gpt-")
         execution = current_execution()
         token = get_current_cancellation_token() or (execution.token if execution else None)
         read_timeout = default_timeout().read
@@ -345,11 +346,23 @@ class BaseAgent(ABC):
         finish_reason = None
         usage = None
         saw_choice = False
-        try:
-            stream = await self.client.chat.completions.create(**self._trace_request(kwargs))
-        except _SDK_RETRYABLE_ERRORS as exc:
-            raise _RetryableRequestError(exc) from exc
-        try:
+        async with AsyncExitStack() as resources:
+            client = self.client
+            if is_gpt:
+                client = gpt_agent.create_gpt_client()
+                resources.push_async_callback(client.close)
+            try:
+                stream = await client.chat.completions.create(**parameters)
+            except _SDK_RETRYABLE_ERRORS as exc:
+                raise _RetryableRequestError(exc) from exc
+
+            async def close_stream():
+                try:
+                    await stream.close()
+                except Exception:
+                    self.logger.warning("关闭模型响应流失败", exc_info=True)
+
+            resources.push_async_callback(close_stream)
             # SDK 流持有原始 HTTP 请求，供归一后的连接或读取异常携带。
             raw_response = getattr(stream, "response", None)
             request = raw_response.request if raw_response is not None else httpx.Request("POST", "/chat/completions")
@@ -382,22 +395,25 @@ class BaseAgent(ABC):
                 choice = chunk.choices[0]
                 if choice.finish_reason is not None:
                     finish_reason = choice.finish_reason
+                if is_gpt and getattr(choice.delta, "refusal", None) is not None:
+                    raise ValueError("GPT拒绝生成")
                 fragment = getattr(choice.delta, "content", None)
                 if fragment is not None:
                     fragments.append(fragment)
                     if fragment and on_delta is not None:
                         _check_request_control(execution, token)
                         await on_delta(fragment)
-        finally:
-            try:
-                await stream.close()
-            except Exception:
-                self.logger.warning("关闭模型响应流失败", exc_info=True)
         if not saw_choice:
             raise ValueError("模型响应流未返回 choices")
+        content = "".join(fragments) if fragments else None
+        if is_gpt:
+            if finish_reason != "stop":
+                raise ValueError(f"GPT响应未完整完成：{finish_reason}")
+            if not content:
+                raise ValueError("GPT未返回正文")
         if usage is None:
             self.logger.warning("模型 %s 未返回流式用量，按未知用量结算", kwargs["model"])
-        return _Completion("".join(fragments) if fragments else None, finish_reason, usage)
+        return _Completion(content, finish_reason, usage)
 
     async def _call_llm_impl(
         self,
@@ -471,7 +487,7 @@ class BaseAgent(ABC):
             previous_error = None
 
             for attempt in range(max_attempts):
-                if attempt > 0 and on_retry is not None and not request_model.startswith("gpt-"):
+                if attempt > 0 and on_retry is not None:
                     _check_request_control(execution, token)
                     await on_retry(attempt + 1, previous_error)
                 await flush_before_call()
@@ -498,9 +514,10 @@ class BaseAgent(ABC):
                         budget_ticket.update(call_id=history_call_id, attempt=attempt + 1)
                     if history_call_id:
                         from service.verification_trace import read_links
+                        traced_request = self._trace_request(kwargs)
                         await record_agent_message(self.name, "llm_request", {
-                            "attempt": attempt + 1, "request": self._trace_request(kwargs),
-                            "request_hash": content_hash(self._trace_request(kwargs)), "history_read_links": read_links(kwargs["messages"]),
+                            "attempt": attempt + 1, "request": traced_request,
+                            "request_hash": content_hash(traced_request), "history_read_links": read_links(kwargs["messages"]),
                         }, history_call_id)
                     if runtime_scope is not None:
                         from service.qwen_token_counter import get_qwen_token_counter
