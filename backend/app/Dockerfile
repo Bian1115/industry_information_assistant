@@ -1,32 +1,32 @@
 FROM python:3.11.7-slim
 
-# 设置工作目录
-WORKDIR /app
+WORKDIR /srv/backend/app
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/srv/backend:/srv/backend/app \
+    QWEN_TOKENIZER_MODEL=/opt/qwen-tokenizer
 
-# 设置环境变量
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-# 设置Python模块搜索路径
-ENV PYTHONPATH=/
-ENV QWEN_TOKENIZER_MODEL=/opt/qwen-tokenizer
+COPY requirements.txt requirements-Langfuse埋点.txt 镜像依赖约束.txt /srv/backend/
+# 先从 PyTorch 索引安装 CPU wheel，再由 PyPI 解析其余运行依赖。
+RUN pip install --no-cache-dir --no-deps --index-url https://download.pytorch.org/whl/cpu \
+        -c /srv/backend/镜像依赖约束.txt 'torch>=2.6,<3' \
+    && pip install --no-cache-dir -c /srv/backend/镜像依赖约束.txt -r /srv/backend/requirements.txt
 
+# 构建时验证静态 HTML 和文本 PDF 所需的模块能在镜像内导入。
+RUN python -c "import trafilatura; from lxml.html.clean import Cleaner; from bs4 import BeautifulSoup; from PyPDF2 import PdfReader"
 
-# 配置pip使用清华镜像源
-RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-    && pip config set global.trusted-host pypi.tuna.tsinghua.edu.cn
+ARG INSTALL_LANGFUSE=0
+RUN if [ "$INSTALL_LANGFUSE" = 1 ]; then \
+        pip install --no-cache-dir -c /srv/backend/镜像依赖约束.txt -r /srv/backend/requirements-Langfuse埋点.txt; \
+    fi
 
-# 复制代码到容器
-COPY . /app/
+COPY app/ /srv/backend/app/
+COPY eval/__init__.py /srv/backend/eval/__init__.py
+COPY eval/runtime/ /srv/backend/eval/runtime/
 
-# 安装依赖
-RUN pip install --no-cache-dir -r requirements.txt
-
-# 镜像构建阶段只下载并校验 Qwen tokenizer，不下载模型权重；运行时完全离线计数。
+# 构建时下载 tokenizer 并从本地文件自检，应用启动时再预热。
 RUN python scripts/download_qwen_tokenizer.py --output "$QWEN_TOKENIZER_MODEL" \
     && python -c "from transformers import AutoTokenizer; import os; AutoTokenizer.from_pretrained(os.environ['QWEN_TOKENIZER_MODEL'], use_fast=True, local_files_only=True)"
 
-# 暴露端口
 EXPOSE 8000
-
-# 启动命令
-CMD ["uvicorn", "app_main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "scripts/容器启动.py"]

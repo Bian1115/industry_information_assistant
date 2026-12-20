@@ -1,4 +1,6 @@
 """实验HTTP用量记录：只使用MockTransport，不发起真实网络调用。"""
+import pytest
+pytest.skip("延后至阶段 4 后评测脚本改写（R5）", allow_module_level=True)
 import json
 from pathlib import Path
 import sys

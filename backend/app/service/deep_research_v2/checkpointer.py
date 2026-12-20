@@ -27,7 +27,6 @@ from psycopg_pool import AsyncConnectionPool
 
 logger = logging.getLogger("DeepResearchCheckpointer")
 _connection_locks = WeakKeyDictionary()
-_write_artifacts = ContextVar("checkpoint_write_artifacts", default=())
 _write_events = ContextVar("checkpoint_commit_events", default=None)
 
 
@@ -57,7 +56,7 @@ def business_database_url() -> str:
 def checkpoint_database_url() -> str:
     """检查点使用的 PostgreSQL 连接串；密钥不会被写进日志。
 
-    检查点与 research_runs 必须同库，才能在同一事务内校验 fencing。
+    检查点与 tasks 必须同库，才能在同一事务内校验 fencing。
     显式连接串可使用不同数据库账号，但不能指向独立实例或不同 search_path。
     """
     explicit = os.getenv("RESEARCH_CHECKPOINT_DATABASE_URL", "").strip()
@@ -73,23 +72,25 @@ def checkpoint_database_url() -> str:
 
 
 async def require_lease(cur, lease, *, lock=True):
-    """锁住权威运行行后校验；锁等待结束再用数据库时钟判断到期。"""
-    from service.research_events import ResearchRunLeaseLost
+    """锁住任务行后只以当前 token 判权；期限仅供执行器领取。"""
+    from service.research_events import TaskLeaseLost
+    from service.任务执行上下文 import check_execution
+    check_execution(lease.task_id, lease.fencing_token)
     await cur.execute(
-        "SELECT session_id, user_id, owner_id, fencing_token FROM research_runs WHERE run_id = %s"
-        + (" FOR UPDATE" if lock else ""), (lease.run_id,),
+        "SELECT session_id, user_id, owner_id, fencing_token FROM tasks WHERE id = %s"
+        + (" FOR UPDATE" if lock else ""), (lease.task_id,),
     )
     row = await cur.fetchone()
-    if (row is None or row["session_id"] != lease.session_id
+    if (row is None or str(row["session_id"]) != str(lease.session_id)
             or (str(row["user_id"]) if row["user_id"] else None) != lease.user_id
-            or row["owner_id"] != lease.owner_id or row["fencing_token"] != lease.fencing_token):
-        raise ResearchRunLeaseLost("执行租约已被接管，拒绝持久化研究结果")
+            or row["fencing_token"] != lease.fencing_token):
+        raise TaskLeaseLost("执行租约已被接管，拒绝持久化研究结果")
     await cur.execute(
-        "SELECT (lease_until AT TIME ZONE 'UTC') > clock_timestamp() AS valid "
-        "FROM research_runs WHERE run_id = %s", (lease.run_id,),
+        "SELECT status='running' AS valid "
+        "FROM tasks WHERE id = %s", (lease.task_id,),
     )
     if not (await cur.fetchone())["valid"]:
-        raise ResearchRunLeaseLost("执行租约已到期，拒绝持久化研究结果")
+        raise TaskLeaseLost("任务不处于运行状态，拒绝持久化研究结果")
 
 
 @asynccontextmanager
@@ -97,9 +98,11 @@ async def lease_transaction(conn, lease):
     """校验、写入及提交共用一个连接和行锁；接管必须等该事务结束。"""
     async with shared_connection(conn) as connection:
         async with connection.transaction(), connection.cursor(binary=True, row_factory=dict_row) as cur:
+            await cur.execute("SET LOCAL lock_timeout = '3s'")
+            await cur.execute("SET LOCAL statement_timeout = '5s'")
             await require_lease(cur, lease)
             yield cur
-            # 写入期间也可能自然过期；回滚全部 blob、pending writes 和 checkpoint。
+            # 提交前再检查本地停写标记；失权则回滚 blob、pending writes 和 checkpoint。
             await require_lease(cur, lease, lock=False)
 
 
@@ -109,7 +112,6 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
     def __init__(self, conn, *, lease=None, serde=None):
         super().__init__(conn, serde=serde)
         self.lease = lease
-        self.storage_coordinator = None
         self.event_turn_id = None
         self.on_events_committed = None
 
@@ -117,13 +119,12 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
         return type(self)(self.conn, lease=lease, serde=self.serde)
 
     def _require_thread(self, config):
-        if self.lease is None or config["configurable"]["thread_id"] != self.lease.run_id:
+        if self.lease is None or config["configurable"]["thread_id"] != self.lease.task_id:
             raise ValueError("检查点写入必须绑定当前 run 的执行租约")
 
     async def aput(self, config, checkpoint, metadata, new_versions):
         self._require_thread(config)
         from .checkpoint_events import EVENTS_CHANNEL
-        token = _write_artifacts.set(tuple(checkpoint.get("channel_values", {}).values()))
         event_token = _write_events.set((
             checkpoint.get("channel_values", {}).get(EVENTS_CHANNEL, []),
             {"kind": "checkpoint", "checkpoint_id": checkpoint["id"],
@@ -133,26 +134,10 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
             return await super().aput(config, checkpoint, metadata, new_versions)
         finally:
             _write_events.reset(event_token)
-            _write_artifacts.reset(token)
 
     async def aput_writes(self, config, writes, task_id, task_path=""):
         self._require_thread(config)
-        from .checkpoint_events import EVENTS_CHANNEL
-        # 节点完成通知等待完整快照；章节 task 返回值与 pending write 一起提交。
-        intents = [intent for channel, value in writes
-                   if channel == "__return__" and isinstance(value, dict)
-                   for intent in value.get(EVENTS_CHANNEL, [])]
-        token = _write_artifacts.set(tuple(value for _, value in writes))
-        event_token = _write_events.set((intents, {
-            "kind": "task_result", "checkpoint_id": config["configurable"]["checkpoint_id"],
-            "checkpoint_ns": config["configurable"].get("checkpoint_ns", ""),
-            "task_id": task_id,
-        }))
-        try:
-            return await super().aput_writes(config, writes, task_id, task_path)
-        finally:
-            _write_events.reset(event_token)
-            _write_artifacts.reset(token)
+        return await super().aput_writes(config, writes, task_id, task_path)
 
     @asynccontextmanager
     async def _cursor(self, *, pipeline=False):
@@ -160,33 +145,10 @@ class LeaseFencedPostgresSaver(AsyncPostgresSaver):
             inserted = 0
             # PostgreSQL pipeline 自动提交不能维持业务行锁，写操作改为显式事务。
             async with self.lock, lease_transaction(self.conn, self.lease) as cur:
-                from .storage_reconciliation import StorageCoordinator, artifacts
-                for value in _write_artifacts.get():
-                    for artifact in artifacts(value):
-                        if self.storage_coordinator is not None or artifact.get("storage_manifest") or artifact.get("storage_protocol"):
-                            coordinator = self.storage_coordinator or StorageCoordinator(self.conn, self.lease.run_id, lease=self.lease)
-                            await coordinator.validate(cur, artifact)
                 yield cur
                 pending = _write_events.get()
                 if pending is not None:
                     from .checkpoint_events import append_events
-                    intents, reference = pending
-                    if intents and reference["kind"] == "task_result":
-                        # 上游 saver 的重复 task 写入使用 ON CONFLICT DO NOTHING。
-                        # 必须确认实际保留的产物，不能为未被保存的候选结果发完成事件。
-                        await cur.execute(
-                            "SELECT type,blob FROM checkpoint_writes WHERE thread_id=%s "
-                            "AND checkpoint_ns=%s AND checkpoint_id=%s AND task_id=%s AND channel='__return__'",
-                            (self.lease.run_id, reference["checkpoint_ns"],
-                             reference["checkpoint_id"], reference["task_id"]),
-                        )
-                        stored = await cur.fetchone()
-                        artifact = self.serde.loads_typed((stored["type"], bytes(stored["blob"]))) if stored else None
-                        candidate = next((value for value in _write_artifacts.get()
-                                          if isinstance(value, dict) and value.get("checkpoint_events") == intents), None)
-                        if artifact is None or artifact != candidate:
-                            from service.research_events import ResearchEventPersistenceError
-                            raise ResearchEventPersistenceError("章节任务结果已存在且完成事件不同，拒绝追加新事件")
                     inserted = await append_events(cur, self.lease, *pending, turn_id=self.event_turn_id)
             # 只有退出 lease_transaction、COMMIT 成功后才唤醒发送器。
             if inserted and self.on_events_committed is not None:
@@ -227,6 +189,7 @@ async def checkpointer_lifespan(app: Any, database_url: Optional[str] = None):
     await pool.open()
     try:
         await pool.wait()
+
         app.state.research_checkpointer = LeaseFencedPostgresSaver(pool)
         app.state.research_checkpointer_pool = pool
         logger.info("LangGraph PostgreSQL 检查点连接池已就绪")
@@ -239,12 +202,9 @@ async def checkpointer_lifespan(app: Any, database_url: Optional[str] = None):
 
 
 async def prepare_checkpoint_schema(database_url: Optional[str] = None) -> None:
-    """部署时调用一次，创建或迁移 saver 所需的表结构。"""
-    async with AsyncPostgresSaver.from_conn_string(
-        database_url or checkpoint_database_url()
-    ) as saver:
-        await saver.setup()
-    logger.info("LangGraph 检查点表结构已就绪")
+    """部署建表实现与运行代码分开，迁移直接使用同一实现。"""
+    from core.checkpoint_schema import prepare_checkpoint_schema as prepare
+    await prepare(database_url or checkpoint_database_url())
 
 
 if __name__ == "__main__":  # pragma: no cover - 部署脚本入口

@@ -58,4 +58,10 @@ USER_ACTION.md
 # 评估体系：benchmark 数据与运行结果（体积大，不入库）
 backend/eval/data/
 backend/eval/schemas/*.txt
-backend/eval/longmemeval_s/*.local.json
+
+# 本地临时文件：数据库备份、验收脚本截图等
+tmp/
+
+# 本机反向代理部署凭据
+/部署/证书/
+/部署/后端.env

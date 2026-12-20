@@ -7,8 +7,6 @@ import 'axios'
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
-    /** 是否将顶层 status 解释为通用 API 信封；医学结果的 status 是业务状态。 */
-    serviceEnvelope?: boolean
     /**
      * 是否显示 loading 遮罩
      * plugins/loading.ts
@@ -27,24 +25,5 @@ declare module 'axios' {
      */
     cancelRepeat?: boolean
     repeatKey?: string
-
-    /**
-     * 展开接口数据
-     * 将 response.data.data 提升到 response.data
-     * plugins/service.ts
-     */
-    unwrap?: boolean
-  }
-
-  export interface AxiosResponse<T, D> {
-    /**
-     * 展开接口数据前的原始数据
-     * plugins/service.ts
-     */
-    _data?: {
-      code: number
-      msg: string
-      data: T
-    }
   }
 }

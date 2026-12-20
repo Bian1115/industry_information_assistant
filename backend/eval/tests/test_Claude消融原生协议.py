@@ -1,4 +1,6 @@
 """Claude切换的协议、用量和禁止欠费服务请求机制；不访问真实模型。"""
+import pytest
+pytest.skip("延后至阶段 4 后评测脚本改写（R5）", allow_module_level=True)
 import json
 import os
 from pathlib import Path

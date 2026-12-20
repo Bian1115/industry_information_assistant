@@ -3,35 +3,23 @@
  * 未经授权，禁止转售或仿制。
  */
 
-import IconFile from '@/assets/component/file.svg'
 import IconSend from '@/assets/component/send.svg'
 import { deviceActions, deviceState, ExecutionMode, SearchMode } from '@/store/device'
 import { knowledgeActions, knowledgeState } from '@/store/knowledge'
 import { Button, Input, Space, Dropdown, Checkbox, Tag, Segmented } from 'antd'
-import { FileOutlined, LoadingOutlined, SyncOutlined, CheckCircleOutlined, SearchOutlined, DownOutlined, DatabaseOutlined } from '@ant-design/icons'
+import { SearchOutlined, DownOutlined, DatabaseOutlined } from '@ant-design/icons'
 import classNames from 'classnames'
-import { PropsWithChildren, useState, useRef, useEffect } from 'react'
+import { PropsWithChildren, useState, useEffect } from 'react'
 import { useSnapshot } from 'valtio'
-import { Attachment } from '@/api/session'
 import './index.scss'
-
-export interface AttachmentInfo {
-  id: string
-  filename: string
-  status: 'uploading' | 'pending' | 'processing' | 'completed' | 'failed'
-  file?: File
-}
 
 export default function ComSender(
   props: PropsWithChildren<{
     className?: string
     loading?: boolean
-    attachments?: AttachmentInfo[]
-    onSend?: (value: string, attachmentIds?: string[]) => void | Promise<void>
+    onSend?: (value: string) => void | Promise<void>
     onStop?: () => void | Promise<void>
     onContract?: () => void
-    onUploadAttachment?: (file: File) => Promise<Attachment | null>
-    onRemoveAttachment?: (id: string) => void
   }>,
 ) {
   const {
@@ -40,15 +28,11 @@ export default function ComSender(
     onStop,
     onContract,
     loading,
-    attachments = [],
-    onUploadAttachment,
-    onRemoveAttachment,
     ...rest
   } = props
   const [value, setValue] = useState('')
   const device = useSnapshot(deviceState)
   const knowledge = useSnapshot(knowledgeState)
-  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // 拉取知识库列表供选择器使用；失败不阻断输入框（未登录时接口会 401）
   useEffect(() => {
@@ -71,15 +55,10 @@ export default function ComSender(
 
   async function send() {
     if (loading) return
-    if (!value && attachments.length === 0) return
-
-    // 过滤出已完成的附件
-    const completedAttachmentIds = attachments
-      .filter(att => att.status === 'completed')
-      .map(att => att.id)
+    if (!value) return
 
     setValue('')
-    await onSend?.(value, completedAttachmentIds.length > 0 ? completedAttachmentIds : undefined)
+    await onSend?.(value)
   }
 
   function handlePressEnter(e: any) {
@@ -93,84 +72,8 @@ export default function ComSender(
     }
   }
 
-  function handleFileClick() {
-    fileInputRef.current?.click()
-  }
-
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = e.target.files
-    if (!files || files.length === 0) return
-
-    const file = files[0]
-    if (onUploadAttachment) {
-      await onUploadAttachment(file)
-    }
-
-    // 清空 input 以便可以重复选择同一文件
-    e.target.value = ''
-  }
-
-  function getStatusColor(status: string) {
-    switch (status) {
-      case 'uploading':
-      case 'pending':
-      case 'processing':
-        return 'processing'
-      case 'completed':
-        return 'success'
-      case 'failed':
-        return 'error'
-      default:
-        return 'default'
-    }
-  }
-
-  function getStatusText(status: string) {
-    switch (status) {
-      case 'uploading':
-        return '上传中'
-      case 'pending':
-        return '等待处理'
-      case 'processing':
-        return '处理中'
-      case 'completed':
-        return '就绪'
-      case 'failed':
-        return '失败'
-      default:
-        return ''
-    }
-  }
-
   return (
     <div className={classNames('com-sender', className)} {...rest}>
-      {/* 附件列表 */}
-      {attachments.length > 0 && (
-        <div className="com-sender__attachments">
-          {attachments.map((att) => (
-            <Tag
-              key={att.id}
-              color={getStatusColor(att.status)}
-              closable
-              onClose={() => onRemoveAttachment?.(att.id)}
-              className="com-sender__attachment-tag"
-            >
-              {att.status === 'uploading' ? (
-                <LoadingOutlined style={{ marginRight: 4 }} />
-              ) : att.status === 'pending' || att.status === 'processing' ? (
-                <SyncOutlined spin style={{ marginRight: 4 }} />
-              ) : att.status === 'completed' ? (
-                <CheckCircleOutlined style={{ marginRight: 4 }} />
-              ) : (
-                <FileOutlined style={{ marginRight: 4 }} />
-              )}
-              <span className="attachment-filename">{att.filename}</span>
-              <span className="attachment-status">({getStatusText(att.status)})</span>
-            </Tag>
-          ))}
-        </div>
-      )}
-
       <Input.TextArea
         value={value}
         onChange={(e) => setValue(e.target.value)}
@@ -182,18 +85,6 @@ export default function ComSender(
 
       <div className="com-sender__actions">
         <Space className="com-sender__actions-left" size={12}>
-          <input
-            ref={fileInputRef}
-            type="file"
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.bmp"
-          />
-          <Button variant="text" color="default" onClick={handleFileClick} disabled={device.executionMode === 'research'} title="附件可在快速问答或资料知识库中使用">
-            <img src={IconFile} />
-            附件
-          </Button>
-
           <Segmented
             value={device.executionMode}
             options={[

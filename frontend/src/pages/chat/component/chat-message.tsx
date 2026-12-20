@@ -8,6 +8,8 @@ import { ChatRole } from '@/configs'
 import classNames from 'classnames'
 import styles from './chat-message.module.scss'
 import { Result } from './result'
+import type { ResearchStore } from '../研究过程仓库'
+import type { ConnectionNotice } from './研究过程/连接状态'
 import { useEffect, useRef } from 'react'
 
 function UserMessage(props: { item: API.ChatItem; resolvedQuery?: string }) {
@@ -20,15 +22,13 @@ function UserMessage(props: { item: API.ChatItem; resolvedQuery?: string }) {
   )
 }
 
-function AssistantMessage(props: {
-  item: API.ChatItem
-  isEnd?: boolean
-  onSend?: (text: string) => void
-  onOpenCiations?: () => void
-  onStepClick?: (stepId: string) => void
-}) {
-  const { item, isEnd, onSend, onStepClick } = props
+interface TaskDisplay {
+  store: ResearchStore
+  onOpenHistory: (taskId: string) => void
+  onReconnect: (taskId: string) => void
+}
 
+function AssistantMessage({ item, notice, ...display }: TaskDisplay & { item: API.ChatItem; notice: ConnectionNotice }) {
   return (
     <div
       className={classNames(
@@ -36,22 +36,21 @@ function AssistantMessage(props: {
         styles['chat-message-item--assistant'],
       )}
     >
-      <Result item={item} isEnd={isEnd} onSend={onSend} onStepClick={onStepClick} />
+      <Result item={item} notice={notice} {...display} />
 
       {item.loading ? <ComSpinner /> : null}
     </div>
   )
 }
 
-export default function ChatMessage(props: {
+export default function ChatMessage({
+  list, resolvedQueries = {}, activeRunId, notices, ...display
+}: TaskDisplay & {
   list: API.ChatItem[]
   resolvedQueries?: Record<string, string>
   activeRunId?: string | null
-  onSend?: (text: string) => void
-  onOpenCiations?: (item: API.ChatItem) => void
-  onStepClick?: (stepId: string) => void
+  notices: Record<string, ConnectionNotice>
 }) {
-  const { list, onSend, onOpenCiations, onStepClick, resolvedQueries = {}, activeRunId } = props
   const containerRef = useRef<HTMLDivElement>(null)
   const focusedRunRef = useRef<string | null>(null)
   const activeQuery = activeRunId ? resolvedQueries[activeRunId] : undefined
@@ -69,7 +68,7 @@ export default function ChatMessage(props: {
 
   return (
     <div className={styles['chat-message']} ref={containerRef}>
-      {list.map((item, index) => {
+      {list.map(item => {
         if (item.role === ChatRole.User) {
           return <UserMessage key={item.id} item={item} resolvedQuery={item.runId ? resolvedQueries[item.runId] : undefined} />
         }
@@ -78,10 +77,8 @@ export default function ChatMessage(props: {
           <AssistantMessage
             key={item.id}
             item={item}
-            isEnd={list.length - 1 === index}
-            onSend={onSend}
-            onOpenCiations={() => onOpenCiations?.(item)}
-            onStepClick={onStepClick}
+            notice={item.runId ? notices[item.runId] : undefined}
+            {...display}
           />
         )
       })}

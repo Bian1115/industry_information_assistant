@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from service import retrieval_service as retrieval
-from service.session_evidence_rag import SessionEvidenceSettings
+from service.knowledge_retrieval_settings import KnowledgeRetrievalSettings
 
 
 class Counter:
@@ -55,29 +55,29 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_third_page_evidence_survives_coarse_and_reranking(self):
         rows = chunks(384)
         audit, api = {}, RankingAPI()
-        result, milvus, lexical, embed = self.coarse(rows, rows, SessionEvidenceSettings(), audit=audit)
+        result, milvus, lexical, embed = self.coarse(rows, rows, KnowledgeRetrievalSettings(), audit=audit)
         self.assertEqual(len(result), 384)
         self.assertEqual([c.kwargs["offset"] for c in milvus.search.call_args_list], [0, 128, 256])
         self.assertEqual([c.kwargs["offset"] for c in lexical.call_args_list], [0, 128, 256])
         self.assertTrue(all(c.kwargs["top_k"] == 128 for c in milvus.search.call_args_list))
         embed.assert_called_once_with(["研究"])
         selected = await retrieval.rerank_knowledge_candidates("研究", result,
-            settings=SessionEvidenceSettings(), counter=Counter(), api=api, audit=audit)
+            settings=KnowledgeRetrievalSettings(), counter=Counter(), api=api, audit=audit)
         self.assertEqual([r["chunk_index"] for r in selected], list(range(383, 375, -1)))
         self.assertEqual(audit["rerank_scored_candidate_count"], 384)
         self.assertIn("0383", api.calls[-1])
         self.assertEqual(len(audit["coarse_pages"]), 3)
 
     async def test_two_disjoint_routes_are_capped_after_fusion(self):
-        result, *_ = self.coarse(chunks(384), chunks(384, start=384), SessionEvidenceSettings())
+        result, *_ = self.coarse(chunks(384), chunks(384, start=384), KnowledgeRetrievalSettings())
         self.assertEqual(len(result), 384)
         self.assertEqual(len({r["chunk_id"] for r in result}), 384)
         self.assertTrue(any(r["chunk_index"] >= 384 for r in result))
 
     async def test_environment_parameters_are_shared_instead_of_old_ten(self):
-        with patch.dict(os.environ, {"SESSION_EVIDENCE_COARSE_PAGE_SIZE": "16",
-                                    "SESSION_EVIDENCE_COARSE_PAGES": "2",
-                                    "SESSION_EVIDENCE_RRF_K": "12"}):
+        with patch.dict(os.environ, {"KNOWLEDGE_RETRIEVAL_COARSE_PAGE_SIZE": "16",
+                                    "KNOWLEDGE_RETRIEVAL_COARSE_PAGES": "2",
+                                    "KNOWLEDGE_RETRIEVAL_RRF_K": "12"}):
             audit = {}
             result, milvus, _, _ = self.coarse(chunks(80), chunks(80), audit=audit)
         self.assertEqual(len(result), 32)
@@ -86,20 +86,20 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit["coarse_candidate_limit"], 32)
 
     async def test_partial_last_page_stops_without_padding(self):
-        result, milvus, lexical, _ = self.coarse(chunks(140), chunks(140), SessionEvidenceSettings())
+        result, milvus, lexical, _ = self.coarse(chunks(140), chunks(140), KnowledgeRetrievalSettings())
         self.assertEqual(len(result), 140)
         self.assertEqual(milvus.search.call_count, 2)
         self.assertEqual(lexical.call_count, 2)
 
     async def test_embedding_failure_still_returns_keyword_pages(self):
-        result, milvus, lexical, _ = self.coarse([], chunks(270), SessionEvidenceSettings(),
+        result, milvus, lexical, _ = self.coarse([], chunks(270), KnowledgeRetrievalSettings(),
             embedding_error=RuntimeError("模拟向量故障"))
         self.assertEqual(len(result), 270)
         milvus.search.assert_not_called()
         self.assertEqual(lexical.call_count, 3)
 
     async def test_keyword_failure_still_returns_all_dense_pages(self):
-        result, milvus, lexical, _ = self.coarse(chunks(384), [], SessionEvidenceSettings(),
+        result, milvus, lexical, _ = self.coarse(chunks(384), [], KnowledgeRetrievalSettings(),
             lexical_error=RuntimeError("模拟关键词故障"))
         self.assertEqual(len(result), 384)
         self.assertEqual(milvus.search.call_count, 3)
@@ -109,7 +109,7 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
         docs = [{"content": f"{i:04d}" + "原" * 1020} for i in range(384)]
         api, audit = RankingAPI(), {}
         result = await retrieval.rerank_knowledge_candidates("研究", docs,
-            settings=SessionEvidenceSettings(), counter=Counter(), api=api, audit=audit)
+            settings=KnowledgeRetrievalSettings(), counter=Counter(), api=api, audit=audit)
         self.assertEqual(int(result[0]["content"][:4]), 383)
         self.assertEqual(audit["rerank_scored_candidate_count"], 384)
         self.assertGreater(audit["rerank_rounds"], 1)
@@ -120,7 +120,7 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
         api = Mock(rerank=AsyncMock(side_effect=RuntimeError("模拟精排故障")))
         audit = {}
         docs = [{"content": f"{i:04d}" + "原" * 30} for i in range(20)]
-        settings = SessionEvidenceSettings(context_tokens=128, context_top_k=3)
+        settings = KnowledgeRetrievalSettings(context_tokens=128, context_top_k=3)
         result = await retrieval.rerank_knowledge_candidates("研究", docs,
             settings=settings, counter=Counter(), api=api, audit=audit)
         self.assertEqual(audit["rerank_status"], "failed")
@@ -131,7 +131,7 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_oversized_query_fails_explicitly_without_api_call(self):
         api, audit = RankingAPI(), {}
         result = await retrieval.rerank_knowledge_candidates("问" * 4001, [{"content": "0000"}],
-            settings=SessionEvidenceSettings(), counter=Counter(), api=api, audit=audit)
+            settings=KnowledgeRetrievalSettings(), counter=Counter(), api=api, audit=audit)
         self.assertEqual(api.calls, [])
         self.assertEqual(audit["rerank_scored_candidate_count"], 0)
         self.assertIn("rerank_error_reason", audit)
@@ -140,7 +140,7 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_rerank_indexes_cannot_bind_wrong_text(self):
         api = Mock(rerank=AsyncMock(return_value=[{"index": 900}]))
         result = await retrieval.rerank_knowledge_candidates("研究", [{"content": "0000"}],
-            settings=SessionEvidenceSettings(), counter=Counter(), api=api)
+            settings=KnowledgeRetrievalSettings(), counter=Counter(), api=api)
         self.assertEqual(result[0]["content"], "0000")
 
     async def test_chat_worker_reuses_shared_reranker_and_closes_client(self):
@@ -149,7 +149,7 @@ class PagingTests(unittest.IsolatedAsyncioTestCase):
         service.token_counter = Counter()
         api = RankingAPI()
         with patch("service.summary_temporary_retrieval.RetrievalAPI", return_value=api), \
-             patch.object(retrieval, "knowledge_retrieval_settings", return_value=SessionEvidenceSettings()):
+             patch.object(retrieval, "knowledge_retrieval_settings", return_value=KnowledgeRetrievalSettings()):
             result = await asyncio.to_thread(service.rerank_documents, "研究",
                 [{"content": f"{i:04d}"} for i in range(384)])
         self.assertEqual(result[0]["content"], "0383")

@@ -31,7 +31,6 @@ def make_scout():
     scout = DeepScout.__new__(DeepScout)
     scout.name = "DeepScout"
     scout.logger = logging.getLogger("test.补搜任务执行")
-    scout.add_message = Mock()
     scout._execute_search = AsyncMock(return_value=[{
         "url": "https://example.gov.cn/report",
         "reader_verified": True,
@@ -41,7 +40,6 @@ def make_scout():
     scout._analyze_supplementary_results = AsyncMock(return_value={"extracted_facts": []})
     scout._ingest_search_analysis = Mock()
     scout._store_collected_sources = AsyncMock()
-    scout._emit_search_results_event = Mock()
     scout._update_evidence_coverage = Mock()
     return scout
 

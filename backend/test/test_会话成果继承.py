@@ -70,7 +70,7 @@ class ContextTests(unittest.TestCase):
     def test_indexed_source_hash_validates_and_tampering_is_rejected(self):
         parent = parent_artifacts(parent_snapshot(), "session")
         state = create_initial_state("继续", "session", ["example.gov.cn"])
-        state["parent_run_id"] = "parent"
+        state["parent_task_id"] = "parent"
         inherit_artifacts(state, parent)
         self.assertEqual(len(state["facts"]), 1)
         self.assertEqual(state["facts"][0]["sentence_ids"], ["s000002"])
@@ -118,7 +118,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
     async def initial(self, snapshot=None, domains=None, overrides=None, parent_id="parent", query=None):
         graph = SimpleNamespace(aget_state=AsyncMock(return_value=snapshot or parent_snapshot()))
         query = query or ("取消字数限制" if parent_id else "项目运营分析")
-        candidates = [{"artifact_ref": "report:parent", "run_id": parent_id,
+        candidates = [{"artifact_ref": "report:parent", "task_id": parent_id,
                        "report_hash": report_hash((snapshot or parent_snapshot()).values["research"]["final_report"])}] if parent_id else []
         task = validate_decision({"topic_relation": "continue" if parent_id else "new",
             "depends_on_history": bool(parent_id), "target_artifact_ref": "report:parent" if parent_id else None,
@@ -131,14 +131,14 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         with patch("service.session_task_service.authorize_artifact") as authorize:
             output = await service()._graph_input(graph, graph_config("child"), resume=False,
                 query=query, session_id="session", research_context=context,
-                allowed_domains=domains, user_id="user", run_id="child", agent_compression=overrides)
+                allowed_domains=domains, user_id="user", task_id="child", agent_compression=overrides)
         return output["research"], graph, authorize
 
     async def test_session_task_installs_parent_context_and_committed_contract(self):
         state, graph, authorize = await self.initial()
         authorize.assert_called_once()
         graph.aget_state.assert_awaited_once_with(graph_config("parent"))
-        self.assertEqual(state["parent_run_id"], "parent")
+        self.assertEqual(state["parent_task_id"], "parent")
         self.assertNotIn("router_config", state)
         self.assertNotIn("followup_route", state)
         self.assertEqual(state["research_contract"]["contract_update"]["status"], "committed")
@@ -155,7 +155,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         state, graph, _ = await self.initial(parent_id=None)
         graph.aget_state.assert_not_awaited()
         self.assertNotIn("session_parent", state)
-        self.assertNotIn("parent_run_id", state)
+        self.assertNotIn("parent_task_id", state)
 
     async def test_inheritance_can_be_disabled_and_domain_override_remains_current(self):
         with patch.dict(os.environ, {"SESSION_RESEARCH_INHERITANCE_ENABLED": "0"}), self.assertRaises(SessionTaskClarification):
@@ -209,14 +209,14 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_followup_without_session_task_cannot_use_architect_legacy_entry(self):
         for context in ({"conversation_context": [{"role": "user", "content": "项目运营分析"}]},
-                        {"memory_context": [{"content": "历史要求"}]}, {"is_follow_up": True}):
+                        {"is_follow_up": True}):
             with self.subTest(context=context):
                 graph = SimpleNamespace(aget_state=AsyncMock())
                 with patch("service.deep_research_v2.followup_context.latest_parent_run") as locate:
                     with self.assertRaisesRegex(SessionTaskClarification, "会话层"):
                         await service()._graph_input(graph, graph_config("child"), resume=False,
                             query="取消字数限制", session_id="session", research_context=context,
-                            allowed_domains=None, user_id="user", run_id="child")
+                            allowed_domains=None, user_id="user", task_id="child")
                 locate.assert_not_called()
                 graph.aget_state.assert_not_awaited()
 

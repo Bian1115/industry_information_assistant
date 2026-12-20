@@ -1,7 +1,7 @@
 # Copyright © 2026 深圳市深维智见教育科技有限公司 版权所有
 # 未经授权，禁止转售或仿制。
 
-"""会话过期、记忆、语义上下文与网页缓存后台维护调度。"""
+"""会话过期与网页缓存后台维护调度。"""
 import asyncio
 import logging
 from typing import Optional
@@ -39,24 +39,6 @@ class SchedulerService:
                 coalesce=True,
             )
             self._scheduler.add_job(
-                self._process_memory_jobs,
-                IntervalTrigger(seconds=5),
-                id="memory_outbox_worker",
-                name="记忆与语义上下文 Outbox Worker",
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-            )
-            self._scheduler.add_job(
-                self._reconcile_memory_state,
-                IntervalTrigger(minutes=10),
-                id="memory_state_reconciliation",
-                name="长期记忆一致性检查",
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-            )
-            self._scheduler.add_job(
                 self._cleanup_web_reader_cache,
                 IntervalTrigger(minutes=10),
                 id="web_reader_cache_cleanup",
@@ -68,28 +50,12 @@ class SchedulerService:
 
             self._scheduler.start()
             logger.info("定时任务调度器已启动")
-            logger.info("已添加每5秒执行的记忆与语义上下文 Outbox Worker")
 
     def stop(self):
         """停止调度器"""
         if self._scheduler and self._scheduler.running:
             self._scheduler.shutdown()
             logger.info("定时任务调度器已停止")
-
-    async def _process_memory_jobs(self):
-        """在工作线程处理记忆、语义摘要、Embedding 和 Milvus 调用。"""
-        from service.memory_service import process_memory_jobs
-
-        processed = await asyncio.to_thread(process_memory_jobs, 10)
-        if processed:
-            logger.info("本轮处理长期记忆任务 %s 个", processed)
-
-    async def _reconcile_memory_state(self):
-        from service.memory_service import reconcile_memory_state
-
-        result = await asyncio.to_thread(reconcile_memory_state)
-        if result.get("stale_memories"):
-            logger.warning("长期记忆一致性修复: %s", result)
 
     async def _cleanup_web_reader_cache(self):
         from service.web_reader_service import WebReaderService
@@ -103,14 +69,12 @@ class SchedulerService:
 
     async def _cleanup_expired_sessions(self):
         from service.session_retention_service import cleanup_expired_sessions
-        from service.session_evidence_lifecycle import cleanup_expired_evidence, process_evidence_purges
 
-        await asyncio.to_thread(cleanup_expired_evidence)
 
-        removed = await asyncio.to_thread(cleanup_expired_sessions)
-        await asyncio.to_thread(process_evidence_purges)
-        if removed:
-            logger.info("已清理 %s 个过期会话及其消息", removed)
+        result = await asyncio.to_thread(cleanup_expired_sessions)
+        logger.info("会话清理 数据库删除=%s 补清完成=%s 补清失败=%s 跳过锁=%s 跳过会话=%s 回收=%s 错误=%s",
+                    result.db_deleted, result.purges_done, result.purges_failed, result.skipped_locked,
+                    result.skipped_sessions, result.pruned, result.errors)
 
     def get_jobs_info(self) -> list:
         """获取所有任务信息"""

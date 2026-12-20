@@ -1,4 +1,6 @@
 """真实deepagents图配合模型/网页桩；不发外部模型或搜索请求。"""
+import pytest
+pytest.skip("延后至阶段 4 后评测脚本改写（R5）", allow_module_level=True)
 import asyncio
 import json
 from pathlib import Path

@@ -73,7 +73,7 @@ def citation_metrics(state):
 
 def clone_stores(a, b, state):
     counts = ORIGINAL_CLONE(a, b, state)
-    # 新版跨存储协议需要为新运行建立自己的权威预算基线；公共前缀只计一次实际请求。
+    # 为新运行建立自己的权威预算基线；公共前缀只计一次实际请求。
     from core.database import SessionLocal
     from models.research_budget import ResearchBudget
     with SessionLocal.begin() as db:
@@ -84,8 +84,6 @@ def clone_stores(a, b, state):
             db.add(ResearchBudget(run_id=b["run_id"], policy=deepcopy(source.policy),
                 baseline={"runtime_budget": baseline, "node_attempts": deepcopy(state.get("node_attempts") or {})}))
             counts["shared_prefix_budget_baselines"] = 1
-    state.pop("storage_manifest", None)
-    state.pop("storage_protocol", None)
     return counts
 
 
@@ -102,16 +100,11 @@ def fork_graph_adapter(original):
             async def aupdate_state(self, config, value, **update):
                 from service.research_events import acquire_research_run_lease, release_research_run_lease
                 from service.deep_research_v2.checkpointer import for_execution
-                from service.deep_research_v2.storage_reconciliation import StorageCoordinator
                 lease = await asyncio.to_thread(acquire_research_run_lease, run_id=kwargs["run_id"],
                     session_id=kwargs["session_id"], user_id=kwargs["user_id"])
                 try:
                     fenced = for_execution(saver, lease)
-                    storage = StorageCoordinator(fenced.conn, kwargs["run_id"], lease=lease)
-                    fenced.storage_coordinator = storage
-                    options = {**kwargs, "storage_coordinator": storage}
-                    production = original(agents, fenced, **options)
-                    value = {"research": await storage.seal(value["research"], node="write")}
+                    production = original(agents, fenced, **kwargs)
                     return await production.aupdate_state(config, value, **update)
                 finally:
                     await asyncio.to_thread(release_research_run_lease, lease, "paused")

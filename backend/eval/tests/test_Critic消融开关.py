@@ -70,7 +70,7 @@ class CriticAblationTests(unittest.TestCase):
         async def run():
             saver = InMemorySaver()
             a_agents = make_agents()
-            args = dict(run_id="A", user_id="user-1", session_id="sess-1", execute_stage=passthrough_stage)
+            args = dict(task_id="A", user_id="user-1", session_id="sess-1", execute_stage=passthrough_stage)
             prefix = build_graph(a_agents, saver, **args, interrupt_before=["review"])
             await prefix.ainvoke(pack_state(self.state()), graph_config("A"))
             initial = await prefix.aget_state(graph_config("A"))
@@ -79,7 +79,7 @@ class CriticAblationTests(unittest.TestCase):
             b = deepcopy(initial.values["research"])
             b.update(critic_enabled=False, session_id="sess-B")
             b_agents = make_agents()
-            b_graph = build_graph(b_agents, saver, run_id="B", user_id="user-1", session_id="sess-B", execute_stage=passthrough_stage)
+            b_graph = build_graph(b_agents, saver, task_id="B", user_id="user-1", session_id="sess-B", execute_stage=passthrough_stage)
             await b_graph.aupdate_state(graph_config("B"), pack_state(b), as_node="write")
             self.assertEqual((await b_graph.aget_state(graph_config("B"))).next, ("finish",))
             await b_graph.ainvoke(None, graph_config("B"))

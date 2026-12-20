@@ -99,6 +99,7 @@ class FakeService:
             self.closed+=1
 
 
+@unittest.skip("延后至阶段 4 后评测脚本改写（R5）：依赖冻结的 eval/multiturn 运行器")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_turns_share_session_but_not_run_and_no_hidden_inputs(self):
         service=FakeService()

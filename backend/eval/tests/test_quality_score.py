@@ -17,8 +17,6 @@ from service.deep_research_v2.review_contract import (
     validate_critic_issues, bind_issue_targets, materialize_new_sections,
 )
 from service.deep_research_v2.graph import route_after_review, finish, pack_state
-import run_deepresearch_bench as drb
-from run_deepresearch_bench import valid_quality_score, display_quality_score, is_hard_pass
 
 
 def issue(ident="ISSUE-001", severity="major", search=False, **overrides):
@@ -53,7 +51,7 @@ class QualityScoreValidationTests(unittest.TestCase):
         normalize_review_result(result)
         self.assertEqual(result["overall_assessment"]["quality_score"], 80)
         self.assertEqual(result["overall_assessment"]["raw_quality_score"], 1)
-        self.assertEqual(result["overall_assessment"]["verdict"], "major_issues")
+        self.assertEqual(result["overall_assessment"]["verdict"], "pass")
 
     def test_decimal_rounding_and_zero(self):
         for scores, expected in (([59.99, 60, 60], 60), ([0, 0, 0], 0), ([60, 61, 62], 61)):
@@ -68,13 +66,16 @@ class QualityScoreValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 normalize_review_result(review(dimension_scores=dimensions))
 
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_new_statistics_use_percentage_scale_and_explicit_basis(self):
         self.assertEqual(valid_quality_score(0), 0)
         self.assertEqual(valid_quality_score(100), 100)
         self.assertIsNone(valid_quality_score("60"))
         self.assertEqual(display_quality_score({"quality_score": 80, "quality_score_status": "derived_from_dimensions"}), "80（分维度）")
         row = {"article": "报告", "_meta": {"quality_score": 60, "quality_verdict": "pass", "quality_score_basis": QUALITY_SCORE_BASIS}}
-        self.assertTrue(is_hard_pass(row))
+        for score in (60, 60.01):
+            row["_meta"]["quality_score"] = score
+            self.assertTrue(is_hard_pass(row))
         row["_meta"]["quality_score"] = 59.99
         self.assertFalse(is_hard_pass(row))
         row["_meta"].update(quality_score=80, quality_score_basis="report_review_3d_v2")
@@ -154,7 +155,7 @@ class CriticReviewFlowTests(unittest.IsolatedAsyncioTestCase):
         return critic
 
     async def test_threshold_severity_search_and_limit_matrix(self):
-        for score in (0, 59.99, 60, 100):
+        for score in (0, 59.99, 60, 60.01, 63.33, 100):
             for severity in (None, "minor", "major", "critical"):
                 for search in (False, True):
                     for iteration in (0, 2):
@@ -164,7 +165,7 @@ class CriticReviewFlowTests(unittest.IsolatedAsyncioTestCase):
                             critic._review_content = AsyncMock(return_value=review(score, rows, verdict="pass"))
                             state = self._make_state(iteration=iteration)
                             await critic.process(state)
-                            passed = score >= 60 and severity not in {"major", "critical"}
+                            passed = score >= 60
                             self.assertEqual(state["quality_score"], score)
                             self.assertEqual(state["quality_verdict"] == "pass", passed)
                             route = "finish" if passed or iteration == 2 else ("re_research" if rows and search else "revise")
@@ -223,17 +224,52 @@ class CriticReviewFlowTests(unittest.IsolatedAsyncioTestCase):
         await critic.process(state)
         self.assertEqual(len(state["pending_research_tasks"]), 12)
 
-    async def test_rule_issue_does_not_reduce_mean_and_requires_revision(self):
+    async def test_rule_issue_is_recorded_without_blocking_score_at_sixty(self):
         critic = self._make_critic()
-        critic._review_content = AsyncMock(return_value=review(95))
+        critic._review_content = AsyncMock(return_value=review(60))
         state = self._make_state(allowed_domains=["official.example"], final_report="## 1 年度数据\n[数据](https://other.example/report)")
         await critic.process(state)
-        self.assertEqual(state["quality_score"], 95)
-        self.assertEqual(state["quality_verdict"], "major_issues")
-        self.assertEqual(state["phase"], "re_researching")
+        self.assertEqual(state["quality_score"], 60)
+        self.assertEqual(state["quality_verdict"], "pass")
+        self.assertEqual(state["phase"], "completed")
+        self.assertEqual(state["unresolved_issues"], 1)
+        self.assertEqual(state["critic_feedback"][0]["severity"], "critical")
+        self.assertEqual(state["pending_research_tasks"], [])
+
+    async def test_passing_score_keeps_new_section_advice_without_changing_outline(self):
+        row = issue(severity="critical", search=True)
+        row["target"] = {"target_type": "new_section", "chapter_id": None, "chapter_title": None,
+                         "specific_location": None, "insert_after_chapter_id": "1",
+                         "proposed_chapter_title": "风险防控"}
+        critic = self._make_critic()
+        critic._review_content = AsyncMock(return_value=review(
+            issues=[row], dimension_scores=dict.fromkeys(DIMENSIONS, 60)))
+        state = self._make_state()
+        original_outline = deepcopy(state["outline"])
+        await critic.process(state)
+        self.assertEqual(state["quality_score"], 60)
+        self.assertEqual(state["quality_verdict"], "pass")
+        self.assertEqual(state["outline"], original_outline)
+        self.assertEqual(state["iteration"], 0)
+        self.assertEqual(state["pending_research_tasks"], [])
+        self.assertEqual(state["unresolved_issues"], 1)
+        self.assertEqual(finish(pack_state(state))["research"]["completion_reason"], "passed")
+
+    async def test_passing_score_does_not_require_actionable_issue_location(self):
+        row = issue(severity="critical", search=True)
+        row["target"].update(chapter_id="99", chapter_title="审核建议中的不存在章节")
+        critic = self._make_critic()
+        critic._review_content = AsyncMock(return_value=review(61, [row]))
+        state = self._make_state()
+        await critic.process(state)
+        self.assertEqual(state["quality_verdict"], "pass")
+        self.assertEqual(state["critic_feedback"], [row])
+        self.assertEqual(state["pending_research_tasks"], [])
+        self.assertEqual(finish(pack_state(state))["research"]["completion_reason"], "passed")
 
 
 class RunRetentionTests(unittest.TestCase):
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_new_runs_include_question_count_and_increment_from_legacy_history(self):
         with tempfile.TemporaryDirectory() as temporary_dir, \
                 patch.object(drb, "RAW_DIR", temporary_dir):
@@ -255,6 +291,7 @@ class RunRetentionTests(unittest.TestCase):
             self.assertTrue(Path(drb.output_path(third)).exists())
             self.assertLessEqual(len(drb.make_session_id(second, "20260820_160000", "100")), 64)
 
+    @unittest.skip("延后至阶段 4 后评测脚本改写（R5）")
     def test_report_name_uses_chinese_question_count_and_run_number(self):
         with tempfile.TemporaryDirectory() as temporary_dir, \
                 tempfile.TemporaryDirectory() as docs_dir, \

@@ -13,10 +13,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 APP_DIR = BACKEND_DIR / "app"
 sys.path.insert(0, str(APP_DIR))
 
-from service.deep_research_v2.agents.scout import (  # noqa: E402
-    DeepScout,
-    expand_search_queries,
-)
+from service.deep_research_v2.agents.architect import ChiefArchitect  # noqa: E402
+from service.deep_research_v2.agents.scout import DeepScout  # noqa: E402
 from service.deep_research_v2.agents.writer import (  # noqa: E402
     InsufficientEvidenceError,
     LeadWriter,
@@ -56,7 +54,7 @@ class EvidenceGateTests(unittest.IsolatedAsyncioTestCase):
             await writer._write_report(state)
 
         self.assertIn("未获得任何可用原文", state["errors"][0])
-        self.assertEqual(emitted[0]["content"]["error_code"], "insufficient_evidence")
+        self.assertEqual(emitted[0]["payload"]["error_code"], "insufficient_evidence")
 
     def test_unknown_and_placeholder_links_are_not_kept(self):
         writer = make_writer()
@@ -86,13 +84,14 @@ class SectionRevisionTests(unittest.IsolatedAsyncioTestCase):
         )
         writer.call_llm = AsyncMock(side_effect=[
             json.dumps({
-                "revised_content": revised,
-                "addressed_issues": ["issue_a"],
-                "unable_to_address": [],
-                "citations": [],
+                "revised_sections": [{"section_id":"sec_1", "content":revised, "claims":[]}],
+                "issue_responses": [{"issue_id":"issue_a", "status":"addressed",
+                    "locations":[{"section_id":"sec_1", "revised_quote":revised}],
+                    "change_description":"按反馈修订", "evidence":[], "evidence_summary":"格式修改",
+                    "remaining_gaps":"无", "acceptance_check":"已修改"}],
             }, ensure_ascii=False),
             json.dumps({
-                "executive_summary": "摘要",
+                "executive_summary": "摘要", "claims": [],
                 "conclusions": ["结论"],
                 "outlook": "展望",
                 "references": [],
@@ -141,6 +140,9 @@ class SectionRevisionTests(unittest.IsolatedAsyncioTestCase):
             "messages": [],
         }
 
+        from test_Writer论断引用结构 import make_state
+        material = make_state()
+        state.update(facts=material['facts'], raw_sources=material['raw_sources'])
         await writer._revise_report(state)
 
         self.assertEqual(state["draft_sections"]["sec_1"], revised)
@@ -149,66 +151,73 @@ class SectionRevisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(untouched, state["final_report"])
         self.assertNotEqual(state["final_report"], revised)
         self.assertEqual(state["critic_feedback"][0]["issue_id"], "issue_a")
-        self.assertEqual(state["writer_revision_records"][0]["status"], "not_reported")
-        # 旧 addressed_issues 自报不提供定位和依据，不能关闭审核问题。
+        self.assertEqual(state["writer_feedback_responses"][0]["status"], "addressed")
+        # Writer回应仅表示已处理，仍待Critic复审。
         self.assertTrue(state["quality_gates"]["report"]["passed"])
         # 已移除引用核验：修订只剩"逐章改写 + 首尾合成"两次模型调用。
         self.assertEqual(writer.call_llm.await_count, 2)
 
 
 class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
-    def test_outline_search_string_is_split_into_independent_queries(self):
-        combined = (
-            "全球保险公司综合实力排名 2023”， “Fortune Global 500 insurance 2023”， "
-            "“Brand Finance insurance brands 2023”， “世界十大保险公司排名”"
-        )
+    async def test_architect_query_array_reaches_search_backend_without_splitting(self):
+        queries = [
+            '"Boucheron" "2021 collection" "high jewelry"',
+            '"Cartier" "2022 high jewelry" "Panthère" OR "Magnetism"',
+            '"Van Cleef & Arpels" "2023 collection"',
+        ]
+        architect = ChiefArchitect.__new__(ChiefArchitect)
+        architect.name = "ChiefArchitect"
+        architect.logger = logging.getLogger("test.architect.query_array")
+        architect.call_llm = AsyncMock(return_value=json.dumps({
+            "outline": [{"id": f"sec_{i}", "title": f"研究章节{i}",
+                         "search_queries": queries} for i in range(1, 5)],
+            "research_contract": {},
+        }, ensure_ascii=False))
+        state = {"query": "研究珠宝设计趋势", "errors": [], "allowed_domains": []}
 
-        self.assertEqual(expand_search_queries([combined]), [
-            "全球保险公司综合实力排名 2023",
-            "Fortune Global 500 insurance 2023",
-            "Brand Finance insurance brands 2023",
-            "世界十大保险公司排名",
-        ])
+        await architect._initial_planning(state)
 
-    async def test_supplementary_extraction_receives_exact_urls_and_dates(self):
-        from service.web_document import index_document
+        self.assertEqual(state["outline"][0]["search_queries"], queries)
         scout = DeepScout.__new__(DeepScout)
         scout.name = "DeepScout"
-        scout.logger = logging.getLogger("test.scout")
-        scout.call_llm = AsyncMock(return_value='{"extracted_facts": []}')
-        scout.parse_json_response = lambda response: {"extracted_facts": []}
+        scout.logger = logging.getLogger("test.scout.query_array")
+        # 保留真实章节研究和搜索入口，只替换发给外部搜索服务的调用。
+        scout._execute_search_once = AsyncMock(return_value=[])
+        await scout._research_section(state, state["outline"][0])
 
-        await scout._analyze_supplementary_results(
-            "比较保险公司",
-            "Ping An annual report",
-            [{
-                "title": "2023 Annual Report",
-                "url": "https://group.pingan.com/resource/annual-report-2023.pdf",
-                "site_name": "Ping An",
-                "date": "2024-03-21",
-                "summary": "The group published its financial results.",
-                "full_content": "The group published its financial results.",
-                "reader_verified": True,
-                "body_quality": {"status": "passed"},
-                **index_document("The group published its financial results.",
-                                 "https://group.pingan.com/resource/annual-report-2023.pdf"),
-            }],
-        )
+        self.assertEqual([call.args[0] for call in scout._execute_search_once.await_args_list], queries[:2])
+        self.assertEqual(state["outline"][0]["search_queries"], queries)
 
-        prompt = scout.call_llm.await_args.kwargs["user_prompt"]
-        self.assertIn(
-            "https://group.pingan.com/resource/annual-report-2023.pdf",
-            prompt,
-        )
-        self.assertIn("2024-03-21", prompt)
-        self.assertIn("必须逐字复制", prompt)
+    async def test_quoted_comma_remains_part_of_one_query(self):
+        query = '"lithium, iron phosphate", "battery cost"；"2025 outlook"'
+        scout = DeepScout.__new__(DeepScout)
+        scout.name = "DeepScout"
+        scout.logger = logging.getLogger("test.scout.query_punctuation")
+        scout._execute_search_once = AsyncMock(return_value=[])
+        state = {"allowed_domains": []}
+
+        await scout._research_section(state, {
+            "id": "sec_1", "title": "电池成本", "search_queries": [query],
+        })
+
+        scout._execute_search_once.assert_awaited_once_with(query, count=10, state=state)
+
+    async def test_extraction_uses_numbered_body_and_binds_program_url(self):
+        from test_大纲证据状态 import material
+        from service.deep_research_v2.outline_evidence import extract_source
+        state, source = material()
+        scout = DeepScout.__new__(DeepScout)
+        scout.name = 'DeepScout'
+        scout.call_llm = AsyncMock(return_value='{"facts":[{"content":"收入10亿元","sentence_ids":["s000001"],"related_sections":["a"]}]}')
+        await extract_source(scout,state,source)
+        self.assertIn('s000001', scout.call_llm.await_args.args[1])
+        self.assertEqual(state['facts'][0]['source_url'],source['url'])
 
     async def test_all_pending_sections_are_researched_in_batches(self):
         scout = DeepScout.__new__(DeepScout)
         scout.name = "DeepScout"
         scout.logger = logging.getLogger("test.scout")
         scout._research_section = AsyncMock()
-        scout._emit_search_results_event = lambda state: None
         scout.web_reader = None
         state = {
             "phase": ResearchPhase.RESEARCHING.value,
@@ -231,7 +240,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.logger = logging.getLogger("test.scout")
         scout._max_queries_per_section = 3
         scout._max_deep_queries_per_section = 1
-        scout.add_message = lambda *args, **kwargs: None
 
         async def search(query, count=10, **kwargs):
             return [{
@@ -240,7 +248,7 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
                 "site_name": "官方",
             }]
 
-        async def enrich(state, results, section_id, limit):
+        async def enrich(state, results, section_id, limit, *, display_key):
             for result in results:
                 result["reader_verified"] = True
                 result["full_content"] = "已验证正文" * 300
@@ -276,8 +284,8 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
 
         await scout._research_section(state, section)
 
-        self.assertEqual(scout._execute_search.await_count, 2)
-        self.assertEqual([call.args[0] for call in scout._execute_search.await_args_list], ["查询一", "查询二"])
+        self.assertEqual(scout._execute_search.await_count, 3)
+        self.assertEqual([call.args[0] for call in scout._execute_search.await_args_list[:2]], ["查询一", "查询二"])
         # 原文直写已取消事实分析驱动的自动追搜，不因旧分析字段递归扩张。
         scout._analyze_search_results.assert_not_awaited()
         scout._execute_deep_search.assert_not_awaited()
@@ -291,11 +299,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.tool_runtime = SimpleNamespace(
             execute=AsyncMock(return_value=SimpleNamespace(value=[]))
         )
-        emitted = []
-        scout.add_message = lambda state, event_type, content: emitted.append({
-            "type": event_type,
-            "content": content,
-        })
         # 预算按"实际发出的一次搜索请求"计数；单个允许网站时一次入口调用
         # 正好发出一次请求。
         state = {"allowed_domains": ["example.gov.cn"]}
@@ -320,7 +323,6 @@ class ScoutCoverageTests(unittest.IsolatedAsyncioTestCase):
         scout.tool_runtime = SimpleNamespace(
             execute=AsyncMock(return_value=SimpleNamespace(value=[]))
         )
-        scout.add_message = lambda state, event_type, content: None
         state = {
             "messages": [],
             "allowed_domains": ["example.gov.cn"],
@@ -348,28 +350,12 @@ class IndustrialQualityPipelineTests(unittest.TestCase):
         for key in ("required_metrics", "required_entities", "critical_sections", "acceptance"):
             self.assertNotIn(key, context)
 
-    def test_search_summary_fact_is_removed_and_full_text_fact_is_bound(self):
-        state = {
-            "raw_sources": [{
-                "id": "source_1", "source_url": "https://example.gov.cn/report",
-                "content": "原始报告正文" * 200, "extractor": "trafilatura",
-                "title": "官方报告",
-            }],
-            "facts": [
-                {"id": "keep", "content": "可验证事实", "source_url": "https://example.gov.cn/report", "source_type": "official", "related_sections": ["sec_1"]},
-                {"id": "drop", "content": "仅摘要事实", "source_url": "https://docin.com/p/1", "source_type": "report", "related_sections": ["sec_1"]},
-            ],
-            "data_points": [
-                {"name": "总资产", "value": 10, "source": "https://example.gov.cn/report"},
-                {"name": "收入", "value": 20, "source": "https://docin.com/p/1"},
-            ],
-        }
-        stats = bind_verified_evidence(state)
-        self.assertEqual(stats["facts_removed"], 1)
-        self.assertEqual([fact["id"] for fact in state["facts"]], ["keep"])
-        self.assertEqual(len(build_evidence_view(state)), 1)
-        self.assertNotIn("evidence_ledger", state)
-        self.assertEqual([point["name"] for point in state["data_points"]], ["总资产"])
+    def test_search_summary_cannot_become_inline_evidence(self):
+        from test_Writer论断引用结构 import make_state
+        state = make_state()
+        state['facts'][0].pop('supporting_quotes')
+        with self.assertRaises(ValueError):
+            bind_verified_evidence(state)
 
     def test_report_gate_covers_source_scope(self):
         state = {
@@ -433,6 +419,8 @@ class IndustrialQualityPipelineTests(unittest.TestCase):
             ],
         }
 
+        for index, point in enumerate(state['data_points']):
+            point['id'] = f'input_{index}'
         result = run_deterministic_analysis(state)
 
         scores = [point for point in result["derived_points"] if point["name"] == "综合得分"]
@@ -457,6 +445,8 @@ class IndustrialQualityPipelineTests(unittest.TestCase):
             ],
         }
 
+        for index, point in enumerate(state['data_points']):
+            point['id'] = f'input_{index}'
         result = run_deterministic_analysis(state)
 
         ranks = [point for point in result["derived_points"] if point["name"] == "资产排名"]

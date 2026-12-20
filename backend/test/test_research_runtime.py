@@ -14,13 +14,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from pydantic import BaseModel
+from test_流式步骤4模型调用 import sdk_stream
 
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP_DIR))
-service_package = types.ModuleType("service")
-service_package.__path__ = [str(APP_DIR / "service")]
-sys.modules.setdefault("service", service_package)
 
 from service.context_compaction import compact_messages
 from service.research_control import (
@@ -30,15 +28,16 @@ from service.research_control import (
 )
 from config.llm_config import get_config
 from service.deep_research_v2.state import GRAPH_VERSION
+from service.任务执行器 import claim_next_task
+from service.research_events import task_event
 from service.research_events import (
     ResearchEventPersistenceError,
     ResearchEventRecorder,
-    ResearchRunLease,
-    ResearchRunLeaseConflict,
-    ResearchRunLeaseLost,
-    acquire_research_run_lease,
+    TaskLease,
+    TaskLeaseConflict,
+    TaskLeaseLost,
     make_research_event,
-    release_research_run_lease,
+    release_task_lease,
     replay_events,
 )
 from service.tool_runtime import (
@@ -109,7 +108,7 @@ class ToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approval.exception.code, ToolErrorCode.APPROVAL_REQUIRED.value)
 
     async def test_local_cancellation_stops_before_execution(self):
-        token = ResearchCancellationToken(run_id="run-1", session_id="session-1")
+        token = ResearchCancellationToken(task_id="run-1", session_id="session-1")
         token.cancel()
         called = False
 
@@ -143,9 +142,7 @@ class LlmCancellationTests(unittest.IsolatedAsyncioTestCase):
                 requested_max_tokens.append(kwargs["max_tokens"])
                 if len(requested_models) == 1:
                     raise APITimeoutError(request=httpx.Request("POST", "https://example.test"))
-                message = types.SimpleNamespace(content="ok")
-                choice = types.SimpleNamespace(message=message)
-                return types.SimpleNamespace(choices=[choice], usage=None)
+                return sdk_stream("ok")
 
         class DummyAgent(BaseAgent):
             async def process(self, state):
@@ -307,14 +304,6 @@ class MultiTurnResearchContextTests(unittest.TestCase):
                 "conversation_context": [
                     {"role": "user", "content": "研究中国储能市场"},
                 ],
-                "memory_context": [
-                    {
-                        "memory_id": "memory-1",
-                        "memory_type": "summary",
-                        "content": "用户关注中国储能市场",
-                    },
-                ],
-                "used_memory_ids": ["memory-1"],
                 "is_follow_up": True,
             },
         )
@@ -323,9 +312,7 @@ class MultiTurnResearchContextTests(unittest.TestCase):
             state["query"], "分析中国储能企业未来三年的海外机会"
         )
         self.assertEqual(state["original_query"], "继续分析海外机会")
-        self.assertEqual(
-            state["context_resolution"]["used_memory_ids"], ["memory-1"]
-        )
+        self.assertTrue(state["context_resolution"]["is_follow_up"])
 
     def test_planning_context_marks_history_as_non_evidence(self):
         from service.research_context_service import render_planning_context
@@ -334,62 +321,11 @@ class MultiTurnResearchContextTests(unittest.TestCase):
             "conversation_context": [
                 {"role": "assistant", "content": "上一轮报告"},
             ],
-            "memory_context": [
-                {
-                    "memory_id": "memory-1",
-                    "memory_type": "summary",
-                    "content": "历史摘要",
-                },
-            ],
         })
 
         self.assertIn("不是本轮事实证据", rendered)
-        self.assertIn("memory_id=memory-1", rendered)
+        self.assertIn("上一轮报告", rendered)
 
-    def test_query_resolution_filters_unretrieved_memory_ids(self):
-        from service.research_context_service import (
-            ResearchContext,
-            ResearchContextService,
-        )
-
-        response = types.SimpleNamespace(choices=[types.SimpleNamespace(
-            message=types.SimpleNamespace(content=json.dumps({
-                "topic_relation": "continue", "depends_on_history": True,
-                "operations": [{"kind": "research", "quote": "继续分析海外机会"}],
-                "resolved_query": "分析中国储能企业的海外机会",
-                "used_memory_ids": ["memory-1", "fabricated-memory"],
-                "assumptions": ["海外指中国企业出海市场"],
-                "unresolved_references": [],
-            }, ensure_ascii=False))
-        )])
-        client = types.SimpleNamespace(
-            chat=types.SimpleNamespace(
-                completions=types.SimpleNamespace(create=lambda **_: response)
-            )
-        )
-        context = ResearchContext(
-            original_query="继续分析海外机会",
-            resolved_query="继续分析海外机会",
-            memory_context=[{
-                "memory_id": "memory-1",
-                "memory_type": "summary",
-                "content": "用户此前研究中国储能市场",
-            }],
-        )
-
-        with patch(
-            "service.research_context_service.create_openai_client",
-            return_value=client,
-        ):
-            ResearchContextService.__new__(ResearchContextService)._resolve_query(
-                context
-            )
-
-        self.assertTrue(context.is_follow_up)
-        self.assertEqual(
-            context.resolved_query, "分析中国储能企业的海外机会"
-        )
-        self.assertEqual(context.used_memory_ids, ["memory-1"])
 
     def test_architect_requires_current_run_fact_verification(self):
         from service.deep_research_v2.agents.architect import ChiefArchitect
@@ -402,149 +338,51 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
     async def test_sse_recording_has_monotonic_sequence_and_replay_shape(self):
         recorder = ResearchEventRecorder(
             session_id="session-1",
-            run_id="run-1",
+            task_id="run-1",
             turn_id=None,
             persist=False,
         )
-        first = recorder.record({"type": "research_start", "query": "市场"})
-        second = recorder.record({"type": "phase", "phase": "researching"})
+        from service.deep_research_v2.研究流式输出 import DisplayItem
+        first = recorder.record(task_event("run-1", 1, "item_started", query="市场"))
+        stage = DisplayItem.stage({}, "run-1", "research")
+        second = recorder.record(stage.event("item_started", phase="researching"))
 
         self.assertEqual([first.seq, second.seq], [1, 2])
-        self.assertEqual(first.to_wire()["data"], {"query": "市场"})
-        self.assertEqual(first.to_wire()["query"], "市场")
-
-        stored = types.SimpleNamespace(
-            event_id=first.event_id,
-            event_type=first.type,
-            session_id=first.session_id,
-            run_id=first.run_id,
-            turn_id=None,
-            seq=first.seq,
-            occurred_at=datetime.fromisoformat(first.timestamp.replace("Z", "+00:00")).replace(tzinfo=None),
-            payload=first.data,
-        )
+        self.assertEqual(first.to_wire()["payload"], {"query": "市场", "task_attempt": 1})
+        self.assertNotIn("query", first.to_wire())
+        stored = types.SimpleNamespace(**{**first.model_dump(),
+            "created_at": datetime.fromisoformat(first.created_at)})
         replayed = list(replay_events([stored]))
-        self.assertEqual(replayed[0]["type"], "research_start")
+        self.assertEqual(replayed[0]["event_type"], "item_started")
         self.assertEqual(replayed[0]["seq"], 1)
-        self.assertEqual(replayed[0]["data"], {"query": "市场"})
+        self.assertEqual(replayed[0]["payload"], {"query": "市场", "task_attempt": 1})
 
     async def test_service_transcript_snapshot_without_real_llm(self):
-        """服务层把图的 custom 事件逐条落账再发 SSE，最后才发完成事件。"""
-        from service.deep_research_v2 import service as service_module
-
-        service = service_module.DeepResearchV2Service.__new__(
-            service_module.DeepResearchV2Service
-        )
-        service.config = get_config()
-        service.checkpointer = object()
-
-        class FakeGraph:
-            async def astream(self, graph_input, config=None, **kwargs):
-                yield {"type": "phase", "phase": "planning", "content": "规划"}
-                yield {"type": "phase", "phase": "researching", "content": "搜索"}
-
-            async def aget_state(self, config):
-                return types.SimpleNamespace(
-                    next=(),
-                    config={"configurable": {"checkpoint_id": "cp-1"}},
-                    values={"research": {
-                        "status": "completed",
-                        "final_report": "报告",
-                        "allowed_domains": ["example.gov.cn"],
-                    }},
-                )
-
-        def fake_commit(snapshot):
-            return make_research_event(
-                {"type": "research_complete", "final_report": "报告"},
-                session_id="session-1", run_id="run-1", turn_id=None, seq=4,
-            )
-
-        with (
-            patch.dict(os.environ, {"RESEARCH_ALLOWED_DOMAINS": "example.gov.cn"}),
-            patch.object(service_module, "build_graph", return_value=FakeGraph()),
-            patch.object(service_module, "create_agents", return_value={}),
-            patch.object(service_module, "make_commit_result", return_value=fake_commit),
-            patch("service.deep_research_v2.followup_context.latest_parent_run", return_value=None),
-        ):
-            chunks = []
-            async for chunk in service.research(
-                query="行业问题",
-                session_id="session-1",
-                user_id="user-1",
-                run_id="run-1",
-                persist_events=False,
-                allowed_domains=["example.gov.cn"],
-            ):
-                chunks.append(chunk)
-
-        payloads = [
-            json.loads(chunk.removeprefix("data: ").strip())
-            for chunk in chunks[:-1]
-        ]
-        self.assertEqual(
-            [(item["seq"], item["type"]) for item in payloads],
-            [(1, "research_start"), (2, "phase"), (3, "phase"), (4, "research_complete")],
-        )
-        self.assertEqual(payloads[0]["data"]["graph_version"], GRAPH_VERSION)
-        self.assertEqual(chunks[-1], "data: [DONE]\n\n")
+        from service.deep_research_v2 import service as module
+        from langgraph.checkpoint.memory import InMemorySaver
+        from 阶段4测试数据 import claimed, offline_graph
+        from service.任务执行上下文 import bind_execution
+        service=module.DeepResearchV2Service(InMemorySaver())
+        task, execution=claimed()
+        snapshot=types.SimpleNamespace(next=(),tasks=(),config={'configurable':{'checkpoint_id':'cp-1'}},
+            values={'research':{'status':'completed','final_report':'报告','graph_version':GRAPH_VERSION}})
+        graph=types.SimpleNamespace(aget_state=AsyncMock(return_value=snapshot))
+        with patch.object(module,'build_graph',return_value=graph), patch.object(module,'create_agents',return_value={}), patch.object(module,'make_commit_result',return_value=lambda s:'完成'), offline_graph(service,{}),bind_execution(execution):
+            events=[e async for e in service.execute_leased(task,execution)]
+        self.assertTrue(events[0].payload['resumed'])
+        self.assertEqual(events[1:], ['完成'])
 
     async def test_persistence_failure_closes_stream_without_sending_event(self):
-        """事件落账失败必须停止执行并关闭流，不能当普通进度消息丢掉。"""
-        from service.deep_research_v2 import service as service_module
-
-        service = service_module.DeepResearchV2Service.__new__(
-            service_module.DeepResearchV2Service
-        )
-        service.config = get_config()
-        service.checkpointer = object()
-
-        class FakeGraph:
-            async def astream(self, graph_input, config=None, **kwargs):
-                yield {"type": "phase", "phase": "planning"}
-
-            async def aget_state(self, config):
-                return types.SimpleNamespace(next=("write",), config={}, values={})
-
-        lease = ResearchRunLease(
-            run_id="run-fail-closed",
-            session_id="session-fail-closed",
-            owner_id="owner-1",
-            fencing_token=1,
-            lease_until=datetime.utcnow() + timedelta(minutes=1),
-        )
-
-        with (
-            patch.dict(os.environ, {"RESEARCH_ALLOWED_DOMAINS": "example.gov.cn", "SESSION_EVIDENCE_ENABLED": "0"}),
-            patch.object(service_module, "build_graph", return_value=FakeGraph()),
-            patch.object(service_module, "create_agents", return_value={}),
-            patch.object(service_module, "make_commit_result", return_value=lambda s: None),
-            patch.object(service_module, "for_execution", return_value=types.SimpleNamespace(conn=None)),
-            patch.object(service_module, "StorageCoordinator", return_value=types.SimpleNamespace(
-                seal=AsyncMock(side_effect=lambda value, **kwargs: value))),
-            patch("service.deep_research_v2.followup_context.latest_parent_run", return_value=None),
-            patch.object(
-                ResearchEventRecorder,
-                "record",
-                side_effect=ResearchEventPersistenceError("injected db failure"),
-            ),
-            patch.object(
-                service_module, "release_research_run_lease", return_value=True
-            ),
-        ):
-            chunks = []
+        from service.deep_research_v2 import service as module
+        from langgraph.checkpoint.memory import InMemorySaver
+        from 阶段4测试数据 import claimed, offline_graph
+        from service.任务执行上下文 import bind_execution
+        service=module.DeepResearchV2Service(InMemorySaver())
+        task,execution=claimed()
+        graph=types.SimpleNamespace(aget_state=AsyncMock(return_value=types.SimpleNamespace(values={},next=())))
+        with patch.object(module,'build_graph',return_value=graph),patch.object(module,'create_agents',return_value={}),patch.object(module,'make_commit_result'),offline_graph(service,{}),bind_execution(execution),patch.object(ResearchEventRecorder,'record',side_effect=ResearchEventPersistenceError('写入失败')):
             with self.assertRaises(ResearchEventPersistenceError):
-                async for chunk in service.research(
-                    query="行业问题",
-                    session_id=lease.session_id,
-                    user_id="user-1",
-                    run_id=lease.run_id,
-                    lease=lease,
-                    allowed_domains=["example.gov.cn"],
-                ):
-                    chunks.append(chunk)
-
-        self.assertEqual(chunks, [])
+                [e async for e in service.execute_leased(task,execution)]
 
 
 @unittest.skipUnless(
@@ -553,255 +391,74 @@ class ResearchEventTests(unittest.IsolatedAsyncioTestCase):
 )
 class ResearchEventPostgreSQLTests(unittest.TestCase):
     def setUp(self):
-        self.run_id = f"event-reliability-{uuid.uuid4()}"
-        self.session_id = f"session-{uuid.uuid4()}"
+        from core.database import SessionLocal
+        from 阶段3测试数据 import seed_task
+        with SessionLocal.begin() as db:
+            task = seed_task(db)
+            self.task_id, self.session_id, self.user_id = map(str, (task.id, task.session_id, task.user_id))
 
     def tearDown(self):
         from core.database import SessionLocal
-        from models.research import AgentEvent, ResearchCheckpoint, ResearchRun
-
-        db = SessionLocal()
-        try:
-            db.query(ResearchCheckpoint).filter(
-                ResearchCheckpoint.run_id == self.run_id
-            ).delete(synchronize_session=False)
-            db.query(AgentEvent).filter(
-                AgentEvent.run_id == self.run_id
-            ).delete(synchronize_session=False)
-            db.query(ResearchRun).filter(
-                ResearchRun.run_id == self.run_id
-            ).delete(synchronize_session=False)
-            db.commit()
-        finally:
-            db.close()
+        from models import User
+        with SessionLocal.begin() as db:
+            db.delete(db.get(User, uuid.UUID(self.user_id)))
 
     def test_concurrent_recording_allocates_unique_monotonic_sequences(self):
         from core.database import SessionLocal
-        from models.research import AgentEvent
+        from models.task import TaskEvent
 
-        lease = acquire_research_run_lease(
-            run_id=self.run_id,
-            session_id=self.session_id,
-            user_id=None,
-            owner_id="owner-a",
-        )
+        lease = claim_next_task("research", "owner-a").lease
         recorder = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease,
         )
         with ThreadPoolExecutor(max_workers=8) as pool:
             envelopes = list(pool.map(
-                lambda index: recorder.record({"type": "phase", "index": index}),
+                lambda index: recorder.record(task_event(self.task_id, 1, "item_started", index=index)),
                 range(20),
             ))
 
         self.assertEqual(sorted(event.seq for event in envelopes), list(range(1, 21)))
         db = SessionLocal()
         try:
-            rows = db.query(AgentEvent).filter(
-                AgentEvent.run_id == self.run_id
-            ).order_by(AgentEvent.seq).all()
+            rows = db.query(TaskEvent).filter(
+                TaskEvent.task_id == self.task_id
+            ).order_by(TaskEvent.seq).all()
             self.assertEqual([row.seq for row in rows], list(range(1, 21)))
         finally:
             db.close()
-        self.assertTrue(release_research_run_lease(lease, "paused"))
+        self.assertTrue(release_task_lease(lease))
 
     def test_lease_conflict_and_fencing_reject_stale_writer(self):
-        lease_a = acquire_research_run_lease(
-            run_id=self.run_id,
-            session_id=self.session_id,
-            user_id=None,
-            owner_id="owner-a",
-        )
-        with self.assertRaises(ResearchRunLeaseConflict):
-            acquire_research_run_lease(
-                run_id=self.run_id,
-                session_id=self.session_id,
-                user_id=None,
-                owner_id="owner-b",
-            )
+        lease_a = claim_next_task("research", "owner-a").lease
+        self.assertIsNone(claim_next_task("research", "owner-b"))
 
-        self.assertTrue(release_research_run_lease(lease_a, "paused"))
-        lease_b = acquire_research_run_lease(
-            run_id=self.run_id,
-            session_id=self.session_id,
-            user_id=None,
-            owner_id="owner-b",
-        )
+        self.assertTrue(release_task_lease(lease_a))
+        lease_b = claim_next_task("research", "owner-b").lease
         self.assertGreater(lease_b.fencing_token, lease_a.fencing_token)
 
         stale = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease_a,
         )
-        with self.assertRaises(ResearchRunLeaseLost):
-            stale.record({"type": "phase", "phase": "stale"})
+        with self.assertRaises(TaskLeaseLost):
+            stale.record(task_event(self.task_id, 1, "item_started"))
 
         current = ResearchEventRecorder(
             session_id=self.session_id,
-            run_id=self.run_id,
+            task_id=self.task_id,
             persist=True,
+            user_id=self.user_id,
             lease=lease_b,
         )
-        self.assertEqual(current.record({"type": "phase"}).seq, 1)
-        self.assertTrue(release_research_run_lease(lease_b, "paused"))
-
-    def test_checkpoint_and_checkpoint_event_commit_atomically(self):
-        from core.database import SessionLocal
-        from models.research import AgentEvent, ResearchCheckpoint
-        from service.checkpoint_service import CheckpointService
-
-        lease = acquire_research_run_lease(
-            run_id=self.run_id,
-            session_id=self.session_id,
-            user_id=None,
-            owner_id="owner-checkpoint",
-        )
-        recorder = ResearchEventRecorder(
-            session_id=self.session_id,
-            run_id=self.run_id,
-            persist=True,
-            lease=lease,
-        )
-        state = {
-            "session_id": self.session_id,
-            "query": "测试原子检查点",
-            "phase": "researching",
-            "iteration": 0,
-            "resume_cursor": {
-                "version": 1,
-                "next_stage": "analyzing",
-                "exact": True,
-            },
-            "_run_id": self.run_id,
-            "_lease_owner_id": lease.owner_id,
-            "_fencing_token": lease.fencing_token,
-        }
-        result = CheckpointService().save_checkpoint(
-            self.session_id,
-            state,
-            event_recorder=recorder,
-            event_payload={
-                "type": "checkpoint_saved",
-                "resume_stage": "analyzing",
-            },
-        )
-        self.assertIsInstance(result, tuple)
-
-        db = SessionLocal()
-        try:
-            checkpoint = db.query(ResearchCheckpoint).filter(
-                ResearchCheckpoint.run_id == self.run_id
-            ).one()
-            event = db.query(AgentEvent).filter(
-                AgentEvent.run_id == self.run_id
-            ).one()
-            self.assertEqual(checkpoint.last_event_seq, event.seq)
-            self.assertEqual(event.event_type, "checkpoint_saved")
-        finally:
-            db.close()
-        self.assertTrue(release_research_run_lease(lease, "paused"))
-
-    def test_checkpoint_rolls_back_when_event_insert_fails(self):
-        from core.database import SessionLocal
-        from models.research import ResearchCheckpoint
-        from service.checkpoint_service import CheckpointService
-
-        lease = acquire_research_run_lease(
-            run_id=self.run_id,
-            session_id=self.session_id,
-            user_id=None,
-            owner_id="owner-rollback",
-        )
-        recorder = ResearchEventRecorder(
-            session_id=self.session_id,
-            run_id=self.run_id,
-            persist=True,
-            lease=lease,
-        )
-        state = {
-            "session_id": self.session_id,
-            "query": "测试事务回滚",
-            "phase": "planning",
-            "_run_id": self.run_id,
-            "_lease_owner_id": lease.owner_id,
-            "_fencing_token": lease.fencing_token,
-        }
-        with patch.object(
-            recorder,
-            "record_in_session",
-            side_effect=RuntimeError("injected event insert failure"),
-        ):
-            result = CheckpointService().save_checkpoint(
-                self.session_id,
-                state,
-                event_recorder=recorder,
-                event_payload={"type": "checkpoint_saved"},
-            )
-        self.assertIsNone(result)
-
-        db = SessionLocal()
-        try:
-            checkpoint = db.query(ResearchCheckpoint).filter(
-                ResearchCheckpoint.run_id == self.run_id
-            ).first()
-            self.assertIsNone(checkpoint)
-        finally:
-            db.close()
-        self.assertTrue(release_research_run_lease(lease, "paused"))
-
-
-class CheckpointCursorTests(unittest.TestCase):
-    """历史快照的只读读取。新运行的执行位置由 LangGraph 检查点负责，
-    对应覆盖见 backend/eval/tests/test_单主链路图.py。"""
-
-    def test_checkpoint_uses_latest_event_sequence_for_its_run(self):
-        from service.checkpoint_service import CheckpointService
-
-        class Query:
-            def filter(self, *args):
-                return self
-
-            def scalar(self):
-                return 17
-
-        class Db:
-            def query(self, *args):
-                return Query()
-
-        self.assertEqual(CheckpointService._latest_event_seq(Db(), "run-17"), 17)
-        self.assertEqual(CheckpointService._latest_event_seq(Db(), None), 0)
-
-    def test_checkpoint_wire_shape_exposes_event_cursor(self):
-        from models.research import ResearchCheckpoint
-
-        checkpoint = ResearchCheckpoint(
-            session_id="session-1",
-            run_id="run-1",
-            last_event_seq=9,
-            query="行业问题",
-            phase="researching",
-            iteration=1,
-            state_json={
-                "resume_cursor": {
-                    "version": 1,
-                    "next_stage": "analyzing",
-                    "exact": True,
-                },
-            },
-        )
-        payload = checkpoint.to_dict()
-        self.assertEqual(payload["run_id"], "run-1")
-        self.assertEqual(payload["last_event_seq"], 9)
-        self.assertEqual(payload["resume_stage"], "analyzing")
-        self.assertEqual(payload["checkpoint_version"], 1)
-        self.assertTrue(payload["exact_resume"])
-        # 历史快照必须明确标记为旧版本，避免被当成新图可续跑的状态。
-        self.assertTrue(payload["legacy_snapshot"])
+        self.assertEqual(current.record(task_event(self.task_id, 1, "item_started")).seq, 1)
+        self.assertTrue(release_task_lease(lease_b))
 
 
 # 阶段游标与旧工作流的精确续跑用例已删除：执行位置改由 LangGraph 检查点

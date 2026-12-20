@@ -1,0 +1,193 @@
+{
+  "题号": 31,
+  "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+  "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+  "report_sha256": "5a21e9cdac5b4e2328504260a5cfec365085f9122d3e74fac8e3a56e3acbfe8f",
+  "评分日期": "2026-11-21",
+  "scores": [
+    {
+      "criterion_id": "comprehensiveness:01",
+      "score": 6.5,
+      "reason": "国内活动规模、馆校合作和所有制均有涉及，但受众效果及区域差异缺少系统数据。",
+      "evidence_quote": "举办教育活动近23万场"
+    },
+    {
+      "criterion_id": "comprehensiveness:02",
+      "score": 5,
+      "reason": "美英法德分别呈现但多为一句一例，新韩合并且韩国缺少独立事实，覆盖不均。",
+      "evidence_quote": "新/韩"
+    },
+    {
+      "criterion_id": "comprehensiveness:03",
+      "score": 4.5,
+      "reason": "提出级别和所有制，但省级馆下沉案例放在市县级行，国外专业馆与行政级别混用。",
+      "evidence_quote": "辽宁省博物馆通过流动宣展车送入县乡学校"
+    },
+    {
+      "criterion_id": "comprehensiveness:04",
+      "score": 6.5,
+      "reason": "技术与教育理念均涉及，重点AIGC和馆校合作，终身学习、包容性展开不足。",
+      "evidence_quote": "科技演进与教育理念变革的双重驱动"
+    },
+    {
+      "criterion_id": "comprehensiveness:05",
+      "score": 4.5,
+      "reason": "中国未来方向仅数段及表格，缺少分类型实施路径，未充分体现详写。",
+      "evidence_quote": "中国特有路径"
+    },
+    {
+      "criterion_id": "insight:01",
+      "score": 4.5,
+      "reason": "描述各国做法但缺少财政、治理和教育制度的比较解释。",
+      "evidence_quote": "美英等国通过联盟与课标对接实现常态化"
+    },
+    {
+      "criterion_id": "insight:02",
+      "score": 4.5,
+      "reason": "揭示国有资源与非国有灵活性，但分类实例交叉，地方数量不能证明全国层级梯度。",
+      "evidence_quote": "以南京市为例"
+    },
+    {
+      "criterion_id": "insight:03",
+      "score": 5.5,
+      "reason": "讨论在场体验及幻觉风险，未说明学习成效如何测量、技术如何适配不同受众。",
+      "evidence_quote": "AI“信息幻觉”"
+    },
+    {
+      "criterion_id": "insight:04",
+      "score": 5,
+      "reason": "趋势与政策相关，但全面迈入2.0缺少条件、阶段和风险情景。",
+      "evidence_quote": "中国博物馆教育将全面迈入“智慧化+跨学科”的2.0时代"
+    },
+    {
+      "criterion_id": "insight:05",
+      "score": 6.5,
+      "reason": "结合双减、新课标和中小馆资源瓶颈，具有中国针对性。",
+      "evidence_quote": "“双减”与2022版新课标"
+    },
+    {
+      "criterion_id": "insight:06",
+      "score": 5.5,
+      "reason": "承认AI伦理与资金壁垒，但未提出特别深入的制度方案。",
+      "evidence_quote": "破解中小馆资金与技术壁垒"
+    },
+    {
+      "criterion_id": "instruction_following:01",
+      "score": 7,
+      "reason": "国内现状专章明确回应，质量与完整程度另计。",
+      "evidence_quote": "中国博物馆教育现状：多维分类体系下的实证分析"
+    },
+    {
+      "criterion_id": "instruction_following:02",
+      "score": 6,
+      "reason": "主要国家分列，但新韩合并且具体描述简略。",
+      "evidence_quote": "代表性国家现状"
+    },
+    {
+      "criterion_id": "instruction_following:03",
+      "score": 4.5,
+      "reason": "两个分类轴已提出，实际案例出现跨类别摆放，体系应用不够自洽。",
+      "evidence_quote": "分类维度交叉验证"
+    },
+    {
+      "criterion_id": "instruction_following:04",
+      "score": 7,
+      "reason": "明确连接科技及教育理念，没有遗漏要求。",
+      "evidence_quote": "技术驱动"
+    },
+    {
+      "criterion_id": "instruction_following:05",
+      "score": 4.5,
+      "reason": "中国未来虽有专段但篇幅和实施细节不足，详写未充分兑现。",
+      "evidence_quote": "在中国，“双减”"
+    },
+    {
+      "criterion_id": "instruction_following:06",
+      "score": 8,
+      "reason": "主体持续围绕教育，仅部分AI展览案例未说明教育效果。",
+      "evidence_quote": "馆校课程共建"
+    },
+    {
+      "criterion_id": "instruction_following:07",
+      "score": 7,
+      "reason": "三项要求都有处理，分类自洽与中国详写完成度较弱。",
+      "evidence_quote": "未来趋势研判"
+    },
+    {
+      "criterion_id": "readability:01",
+      "score": 8,
+      "reason": "从国外到国内再比较及趋势，结构容易跟进。",
+      "evidence_quote": "## 1 全球博物馆教育现状"
+    },
+    {
+      "criterion_id": "readability:02",
+      "score": 5.5,
+      "reason": "表格易检索，但国家缩写、新韩合并及层级案例错位降低分类清晰度。",
+      "evidence_quote": "行政级别"
+    },
+    {
+      "criterion_id": "readability:03",
+      "score": 7,
+      "reason": "句子简洁流畅，全球已深度融入等概括偏强。",
+      "evidence_quote": "全球博物馆教育已深度融入学校体系"
+    },
+    {
+      "criterion_id": "readability:04",
+      "score": 7,
+      "reason": "段落聚焦，部分案例从国家级跳到地方专业馆过渡不足。",
+      "evidence_quote": "分类体系与差异"
+    },
+    {
+      "criterion_id": "readability:05",
+      "score": 8,
+      "reason": "摘要、对照表和结论条目突出重点。",
+      "evidence_quote": "### 核心结论"
+    },
+    {
+      "criterion_id": "readability:06",
+      "score": 6,
+      "reason": "AIGC、具身认知、STEM等未充分解释。",
+      "evidence_quote": "AIGC与具身认知"
+    },
+    {
+      "criterion_id": "readability:07",
+      "score": 8,
+      "reason": "标题和表格清楚；参考文献有截断标题，文本格式尚可。",
+      "evidence_quote": "博物馆综合情况（"
+    },
+    {
+      "criterion_id": "readability:08",
+      "score": 5.5,
+      "reason": "提供出处和年份，但地方统计支撑全国判断的关系不明确。",
+      "evidence_quote": "2024年南京省级馆3家"
+    }
+  ],
+  "dimensions": {
+    "comprehensiveness": 5.325,
+    "insight": 5.125,
+    "instruction_following": 6.15,
+    "readability": 6.925000000000001
+  },
+  "dimension_weight": {
+    "readability": 0.13,
+    "insight": 0.27,
+    "comprehensiveness": 0.3,
+    "instruction_following": 0.3
+  },
+  "weighted_total": 5.7265,
+  "strengths": [
+    "国内外结构明确",
+    "讨论中国政策及技术伦理"
+  ],
+  "weaknesses": [
+    "国家比较浅",
+    "分类轴与案例不一致",
+    "中国未来部分不够详细"
+  ],
+  "fact_risks": [
+    "全国博物馆数量与2022年口径待核查",
+    "由省级馆下沉服务推断市县级馆自身能力缺少依据"
+  ],
+  "overall_comment": "适合入门概览，尚未完成自洽分类和中国未来路径的深入研究。",
+  "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+}

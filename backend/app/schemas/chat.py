@@ -24,12 +24,10 @@ class MessageResponse(BaseModel):
 
     id: str = Field(..., description="消息ID")
     session_id: str = Field(..., description="会话ID")
-    turn_id: Optional[str] = Field(None, description="问答轮次ID")
-    execution_mode: str = Field("chat", description="执行模式: chat, research")
-    run_id: Optional[str] = Field(None, description="DeepResearch 运行ID")
-    research_status: Optional[str] = Field(
-        None, description="研究状态: running, completed, failed, cancelled"
-    )
+    turn_id: str = Field(..., description="问答轮次ID")
+    task_id: Optional[str] = None
+    task_type: Optional[str] = None
+    task_status: Optional[str] = None
     role: str = Field(..., description="角色")
     content: str = Field(..., description="内容")
     thinking: Optional[str] = Field(None, description="思考过程")
@@ -83,37 +81,3 @@ class ChatResponse(BaseModel):
     content: str = Field(..., description="内容")
     thinking: Optional[bool] = Field(False, description="是否为思考过程")
 
-
-# ========== 聊天附件相关 Schema ==========
-
-class AttachmentResponse(BaseModel):
-    """附件响应"""
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str = Field(..., description="附件ID")
-    session_id: str = Field(..., description="会话ID")
-    message_id: Optional[str] = Field(None, description="消息ID")
-    filename: str = Field(..., description="文件名")
-    file_type: str = Field(..., description="文件类型")
-    file_size: int = Field(..., description="文件大小（字节）")
-    status: str = Field(..., description="处理状态: pending, processing, completed, failed")
-    error_message: Optional[str] = Field(None, description="错误信息")
-    created_at: datetime = Field(..., description="创建时间")
-
-class AttachmentListResponse(BaseModel):
-    """附件列表响应"""
-    attachments: List[AttachmentResponse] = Field(default_factory=list, description="附件列表")
-    total: int = Field(0, description="总数")
-
-
-class ChatWithAttachmentsRequest(BaseModel):
-    """带附件的聊天请求"""
-    session_id: UUID = Field(..., description="PostgreSQL 会话ID")
-    turn_id: UUID = Field(..., description="客户端生成的幂等轮次ID")
-    question: str = Field(..., description="用户问题")
-    attachment_ids: Optional[List[str]] = Field(None, description="附件ID列表")
-    search_knowledge: bool = Field(True, description="是否搜索知识库")
-    search_web: bool = Field(True, description="是否搜索网络")
-    kb_ids: Optional[List[str]] = Field(
-        None, description="指定检索的知识库ID列表；不传则检索当前用户的全部知识库"
-    ) 

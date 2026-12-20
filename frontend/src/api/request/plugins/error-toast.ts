@@ -4,7 +4,6 @@
  */
 
 import { AxiosRequestConfig, AxiosResponse, CanceledError } from 'axios'
-import { ResponseError } from '../error'
 import { IRequestPlugin } from './plugin'
 
 const NETWORK_ERROR_MAP = {
@@ -37,15 +36,15 @@ export const errorToastPlugin: IRequestPlugin = {
         // 该错误不应展示给用户
         if (error instanceof CanceledError) return Promise.reject(error)
 
+        // 401 由登录页或统一登录状态提示处理，避免迟到的旧请求重复弹错。
+        if (response?.status === 401) return Promise.reject(error)
         const status = response?.status ?? ''
         const message =
-          error instanceof ResponseError
-            ? error.message
-            : NETWORK_ERROR_MAP[status as keyof typeof NETWORK_ERROR_MAP] ||
-              response?.data?.message ||
-              response?.data?.error ||
-              error.message ||
-              'Request Error'
+          NETWORK_ERROR_MAP[status as keyof typeof NETWORK_ERROR_MAP] ||
+          response?.data?.message ||
+          response?.data?.error ||
+          error.message ||
+          'Request Error'
 
         window.$app.message.error(message)
 

@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "app"), str(Path(__file__).parent)]
+BACKEND = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(BACKEND / "app"), str(BACKEND / "test"), str(Path(__file__).parent)]
 from openai import APIConnectionError
 from service.deep_research_v2.agents import base as base_module
 from service.deep_research_v2.agents.base import BaseAgent
@@ -16,6 +17,7 @@ from service.deep_research_v2.budget_ledger import bind_runtime_budget
 from service.deep_research_v2.checkpointer import checkpoint_database_url, for_execution
 from service.deep_research_v2.stage_runtime import LeaseLostDuringStage, StageBudgetExceeded, make_execute_stage
 from test_单主链路图 import FakeAgent
+from test_流式步骤4模型调用 import sdk_stream
 
 
 class Agent(BaseAgent):
@@ -34,8 +36,8 @@ def fake_agent(responses):
 
 
 def response(usage=True):
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"result":1}'))],
-                           usage=SimpleNamespace(total_tokens=40, prompt_tokens=30, completion_tokens=10) if usage else None)
+    tokens = SimpleNamespace(total_tokens=40, prompt_tokens=30, completion_tokens=10) if usage else None
+    return sdk_stream('{"result":1}', tokens)
 
 
 class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):
@@ -47,7 +49,7 @@ class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):
             nonlocal valid
             valid = False
             return state
-        execute = make_execute_stage(run_id="离线租约", session_id="离线会话", check_lease=check)
+        execute = make_execute_stage(task_id="离线租约", session_id="离线会话", check_lease=check)
         with patch("service.deep_research_v2.stage_runtime.is_research_cancelled", return_value=False):
             with self.assertRaises(LeaseLostDuringStage):
                 await execute(action, {}, "init")
@@ -57,7 +59,7 @@ class RuntimeBudgetProtection(unittest.IsolatedAsyncioTestCase):
         async def action(state):
             agent.llm_total_tokens += 20
             return state
-        execute = make_execute_stage(run_id="离线预算", session_id="离线会话", agents_of=lambda p: agent)
+        execute = make_execute_stage(task_id="离线预算", session_id="离线会话", agents_of=lambda p: agent)
         with patch("service.deep_research_v2.stage_runtime.is_research_cancelled", return_value=False), patch.dict(
             os.environ, {"RESEARCH_MAX_LLM_TOKENS": "10"}
         ):
@@ -139,10 +141,7 @@ class LiveBudgetProjection(unittest.IsolatedAsyncioTestCase):
         with patch.object(service_module, "build_graph", return_value=graph), patch.object(
             service_module, "create_agents", return_value={}
         ), patch.object(service_module, "read_runtime_budget", new=AsyncMock(return_value=durable)):
-            with patch.object(service.checkpointer, "aget_tuple", new=AsyncMock(return_value=None)), patch.object(
-                service_module, "StorageCoordinator", return_value=SimpleNamespace(inspect=AsyncMock(
-                    return_value={"status":"consistent", "blocked":False}))) :
-                state = await service.read_state("预算投影测试")
+            state = await service.read_state("预算投影测试")
         self.assertEqual(state["runtime_budget"]["known_tokens"], 140)
         self.assertEqual(state["research"]["node_attempts"]["research"], 2)
         self.assertEqual(old["runtime_budget"]["known_tokens"], 40)

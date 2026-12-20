@@ -10,11 +10,11 @@
 3. policy_data - 政策数据
 """
 import uuid
-from datetime import datetime
-from sqlalchemy import Column, String, Text, DateTime, Float, Integer, Date
+from sqlalchemy import Column, String, Text, Float, Integer, Date
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from core.database import Base
+from core.time_utils import UTCDateTime, utc_now, db_now
 
 
 class IndustryStats(Base):
@@ -29,12 +29,12 @@ class IndustryStats(Base):
     year = Column(Integer, index=True, comment="年份")
     quarter = Column(Integer, comment="季度(1-4)")
     month = Column(Integer, comment="月份(1-12)")
-    region = Column(String(50), default="全国", comment="地区")
+    region = Column(String(50), server_default="全国", comment="地区")
     source = Column(String(200), comment="数据来源")
     source_url = Column(Text, comment="来源链接")
     notes = Column(Text, comment="备注说明")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     def to_dict(self):
         return {
@@ -77,8 +77,8 @@ class CompanyData(Base):
     # 元数据
     data_source = Column(String(200), comment="数据来源")
     extra_data = Column(JSONB, comment="扩展数据")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     def to_dict(self):
         return {
@@ -101,7 +101,7 @@ class PolicyData(Base):
     policy_name = Column(String(500), nullable=False, comment="政策名称")
     policy_number = Column(String(100), comment="政策文号")
     department = Column(String(200), nullable=False, index=True, comment="发布部门")
-    level = Column(String(50), default="国家级", comment="政策级别(国家级/省级/市级)")
+    level = Column(String(50), server_default="国家级", comment="政策级别(国家级/省级/市级)")
 
     # 时间
     publish_date = Column(Date, index=True, comment="发布日期")
@@ -119,8 +119,8 @@ class PolicyData(Base):
     impact_level = Column(String(20), comment="影响程度(重大/一般/轻微)")
     affected_entities = Column(JSONB, comment="受影响主体")
 
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     def to_dict(self):
         return {

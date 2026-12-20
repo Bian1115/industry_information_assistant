@@ -42,31 +42,4 @@ export default [
       }
     },
   },
-  {
-    url: '/api/research/stream',
-    method: 'post',
-    rawResponse: async (req, res) => {
-      const datas = fs
-        .readFileSync('./mock/data/deepsearch')
-        .toString()
-        .split('\n')
-
-      res.setHeader('Content-Type', 'text/event-stream')
-      res.setHeader('Cache-Control', 'no-cache')
-      res.setHeader('Connection', 'keep-alive')
-      res.flushHeaders()
-
-      for (let i = 0; i < datas.length; i += 1) {
-        await sleep(10)
-        res.write(datas[i])
-        res.write('\n')
-      }
-
-      res.end()
-
-      function sleep(ms: number) {
-        return new Promise((resolve) => setTimeout(resolve, ms))
-      }
-    },
-  },
 ] as MockMethod[]

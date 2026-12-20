@@ -131,7 +131,7 @@ class V2ScoutToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         state = {
             "session_id": "session-1",
-            "_run_id": "run-1",
+            "_task_id": "run-1",
             "_user_id": "user-1",
             "allowed_domains": ["a.example", "b.example"],
             "messages": [],
@@ -150,7 +150,7 @@ class V2ScoutToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         for _, _, context in runtime.calls:
             self.assertEqual(context.session_id, "session-1")
-            self.assertEqual(context.run_id, "run-1")
+            self.assertEqual(context.task_id, "run-1")
             self.assertEqual(context.user_id, "user-1")
             self.assertEqual(context.metadata["agent_name"], "DeepScout")
 
@@ -172,7 +172,7 @@ class V2ScoutToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         scout._update_web_reader_stats = lambda state: None
         state = {
             "session_id": "session-2",
-            "_run_id": "run-2",
+            "_task_id": "run-2",
             "raw_sources": [],
             "allowed_domains": ["official.example"],
         }
@@ -182,9 +182,12 @@ class V2ScoutToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "summary": "摘要",
         }]
 
-        await scout._enrich_results_with_full_text(
-            state, results, section_id="sec_1", limit=1
-        )
+        # 本用例只测工具编排；正式档案的 Task 权限由阶段4存储测试覆盖。
+        from service.deep_research_v2 import outline_evidence
+        with patch.object(outline_evidence, 'save_snapshot', outline_evidence._save_snapshot):
+            await scout._enrich_results_with_full_text(
+                state, results, section_id="sec_1", limit=1
+            )
 
         self.assertEqual(runtime.calls[0][0].name, "v2_web_fulltext_read")
         self.assertTrue(results[0]["reader_verified"])
@@ -220,7 +223,7 @@ class V2WizardToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         wizard = make_wizard(runtime)
         state = {
             "session_id": "session-3",
-            "_run_id": "run-3",
+            "_task_id": "run-3",
             "_user_id": "user-3",
         }
 
@@ -234,12 +237,12 @@ class V2WizardToolRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(definition.risk.value, "dangerous")
         self.assertIn("print(data)", raw_args["code"])
         self.assertTrue(context.approved)
-        self.assertEqual(context.run_id, "run-3")
+        self.assertEqual(context.task_id, "run-3")
         self.assertTrue(result["success"])
 
     async def test_actual_runtime_validates_sandbox_result(self):
         wizard = make_wizard(ToolRuntime())
-        state = {"session_id": "session-4", "_run_id": "run-4"}
+        state = {"session_id": "session-4", "_task_id": "run-4"}
         result = await wizard._execute_code(
             "data = {'x': [1, 2]}\nprint(data)\nvalue = 1\nvalue += 1",
             state=state,

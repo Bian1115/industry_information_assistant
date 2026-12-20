@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PRESET_DIR = BACKEND_DIR / "eval" / "configs" / "上下文压缩消融"
 AGENTS = ("ChiefArchitect", "DeepScout", "DataAnalyst", "LeadWriter", "CriticMaster")
-OUTPUT_LIMITS = dict(zip(AGENTS, (3000, 6000, 3000, 60000, 6000)))
+OUTPUT_LIMITS = dict(zip(AGENTS, (3000, 6000, 3000, 60000, 16000)))
 # 新运行的部署默认预算；250k 按 250,000 token 计，已有冻结配置不变。
 DEFAULT_CONTEXT_WINDOW = 250000
 DEFAULT_MAX_INPUT = 65536
@@ -70,9 +70,12 @@ class InputBudget(PolicyModel):
         return value
 
 
+REMOTE_NLI_MODELS = ("qwen3-max", "deepseek-v4-pro")
+
+
 class NLISettings(PolicyModel):
     # 旧模型名称仅供历史快照读取；运行入口拒绝执行旧后端。
-    model_id: Literal["qwen3-max", "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"] = "qwen3-max"
+    model_id: Literal["deepseek-v4-pro", "qwen3-max", "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"] = "deepseek-v4-pro"
     revision: str = "api-alias"
     model_dir: str = ""
     entailment_threshold: float = Field(default=0.85, gt=0.5, le=1)
@@ -88,8 +91,9 @@ class NLISettings(PolicyModel):
 
 
 def runtime_nli_settings() -> NLISettings:
-    """新运行使用Qwen核验；摘要与Writer冻结同一套独立预算。"""
+    """新运行使用配置的 API 核验模型；摘要与 Writer 冻结同一套独立预算。"""
     return NLISettings(
+        model_id=os.getenv("AGENT_NLI_MODEL", "deepseek-v4-pro"),
         max_length=int(os.getenv("AGENT_NLI_MAX_INPUT_TOKENS", "65536")),
         output_tokens=int(os.getenv("AGENT_NLI_MAX_OUTPUT_TOKENS", "4096")),
         safety_tokens=int(os.getenv("AGENT_NLI_SAFETY_TOKENS", "1024")),
@@ -261,7 +265,7 @@ class ContextPolicy(PolicyModel):
         elif self._legacy_nli_review_config and "review_confidence_threshold" not in self.nli.model_fields_set:
             # 恢复旧快照时保留历史哈希；复核标记使用固定默认值，不改变原放行条件。
             data["nli"].pop("review_confidence_threshold")
-        if self.nli is not None and self.nli.model_id != "qwen3-max":
+        if self.nli is not None and self.nli.model_id not in REMOTE_NLI_MODELS:
             for key in ("output_tokens", "safety_tokens"):
                 if key not in self.nli.model_fields_set:
                     data["nli"].pop(key)  # 旧冻结快照保持哈希，不偷偷改用新模型。
@@ -363,6 +367,26 @@ def legacy_policy() -> ContextPolicy:
         safety_tokens=int(os.getenv("AGENT_CONTEXT_SAFETY_TOKENS", str(DEFAULT_SAFETY_TOKENS))),
     )
     from service.llm_client import default_max_output_tokens
+    stage_budgets = {name: budget for name in AGENTS}
+    writer_keys = (
+        "AGENT_CONTEXT_WINDOW_LEADWRITER", "AGENT_CONTEXT_MAX_INPUT_LEADWRITER",
+        "AGENT_REASONING_RESERVE_TOKENS_LEADWRITER",
+    )
+    if any(key in os.environ for key in writer_keys):
+        writer_window = int(os.getenv(writer_keys[0], str(budget.context_window)))
+        writer_model_input = int(os.getenv(writer_keys[1], str(budget.max_input)))
+        reasoning_reserve = int(os.getenv(writer_keys[2], "0"))
+        if reasoning_reserve < 0:
+            raise ValueError("Writer思考预留不能为负数")
+        # 程序为Writer单独预留模型回答、思考及计数余量；将实际可用输入
+        # 冻结到现有阶段预算，后续调用和检查点恢复共同使用该数值。
+        writer_capacity = (writer_window - default_max_output_tokens("LeadWriter")
+                           - reasoning_reserve - budget.safety_tokens)
+        stage_budgets["LeadWriter"] = InputBudget(
+            context_window=writer_window,
+            max_input=min(writer_model_input, writer_capacity),
+            safety_tokens=budget.safety_tokens,
+        )
     strategy = os.getenv("AGENT_SUMMARY_STRATEGY", "claimify-v1")
     lifecycle = SummaryLifecycleSettings(
         claimify_enabled=os.getenv("AGENT_SUMMARY_CLAIMIFY_ENABLED", "0") == "1",
@@ -393,7 +417,7 @@ def legacy_policy() -> ContextPolicy:
         ) if checks_enabled else None,
         nli=runtime_nli_settings() if nli_enabled else None,
         replay_agents=[x.strip() for x in os.getenv("AGENT_HISTORY_REPLAY", "LeadWriter").split(",") if x.strip()],
-        stage_budgets={name: budget for name in AGENTS}, summary_budget=budget,
+        stage_budgets=stage_budgets, summary_budget=budget,
         output_limits={name: default_max_output_tokens(name) for name in AGENTS},
         summary_output_tokens=min(3000, int(os.getenv("AGENT_SUMMARY_OUTPUT_TOKENS", "3000"))),
         summary_max_chunks=int(os.getenv("AGENT_SUMMARY_MAX_CHUNKS", "8")),

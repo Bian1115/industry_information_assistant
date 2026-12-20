@@ -66,6 +66,9 @@ sys.path.insert(0, BACKEND_DIR)
 sys.path.insert(0, os.path.join(BACKEND_DIR, "app"))
 
 from dotenv import load_dotenv
+from eval.runtime.数据库护栏 import (
+    ProductionDatabaseError, validate_database_target, validate_sqlalchemy_target,
+)
 
 load_dotenv()
 
@@ -260,7 +263,7 @@ def output_path(model_name: str) -> str:
 
 
 def is_hard_pass(record: Dict[str, Any]) -> bool:
-    """当前三维百分制审核通过且分数至少 60，才满足本轮 hard-pass 目标。"""
+    """当前三维百分制审核通过且分数大于等于60，才满足本轮 hard-pass 目标。"""
     meta = record.get("_meta") or {}
     score = valid_quality_score(meta.get("quality_score"))
     return bool(
@@ -390,14 +393,24 @@ def make_session_id(model_name: str, run_id: str, task_id: str) -> str:
 
 @asynccontextmanager
 async def benchmark_service(max_iterations: int):
-    """在整轮评测期间持有生产检查点连接，不在评测中自动迁移数据库。"""
-    from service.deep_research_v2.checkpointer import checkpointer_lifespan
+    """在整轮评测期间持有检查点连接，不在评测中自动迁移数据库。"""
+    from core.database import engine
+    from service.deep_research_v2.checkpointer import (
+        business_database_url, checkpoint_database_url, checkpointer_lifespan,
+    )
     from service.deep_research_v2.service import DeepResearchV2Service
 
     if not 0 <= max_iterations <= 5:
         raise ValueError("max_iterations 必须在 0 到 5 之间")
+    validate_sqlalchemy_target(engine.url, source="DRB 业务 ORM")
+    validate_database_target(business_database_url(), source="DRB 业务数据库")
+    explicit = os.getenv("RESEARCH_CHECKPOINT_DATABASE_URL", "").strip()
+    if explicit:
+        validate_database_target(explicit, source="DRB 显式检查点连接")
+    checkpoint_url = checkpoint_database_url()
+    validate_database_target(checkpoint_url, source="DRB 检查点连接")
     app = SimpleNamespace(state=SimpleNamespace())
-    async with checkpointer_lifespan(app) as saver:
+    async with checkpointer_lifespan(app, database_url=checkpoint_url) as saver:
         service = DeepResearchV2Service(checkpointer=saver)
         # get_config 返回进程级单例；CLI 覆盖只作用于本轮服务。
         service.config = deepcopy(service.config)
@@ -422,7 +435,9 @@ def decode_service_event(chunk: str):
 
 async def run_one(service, task: Dict[str, Any], model_name: str, run_id: str,
                   timeout: int, no_refs: bool, artifact_dir=None) -> Dict[str, Any]:
-    """跑一道题，返回 DRB 要求的记录格式。"""
+    """跑一道题，返回 DRB 要求的记录格式；timeout=0 表示不限时。"""
+    if timeout < 0:
+        raise ValueError("单题超时秒数不能为负数；0 表示不限时")
     task_id = str(task["id"])
     prompt = task["prompt"]
     session_id = make_session_id(model_name, run_id, task_id)
@@ -490,9 +505,9 @@ async def run_one(service, task: Dict[str, Any], model_name: str, run_id: str,
             raise RuntimeError("研究流已结束，但未收到 research_complete")
 
     try:
-        await asyncio.wait_for(_consume(), timeout=timeout)
-    except asyncio.TimeoutError:
-        error = f"timeout after {timeout}s"
+        await asyncio.wait_for(_consume(), timeout=timeout if timeout > 0 else None)
+    except asyncio.TimeoutError as exc:
+        error = f"timeout after {timeout}s" if timeout > 0 else f"{type(exc).__name__}: {exc}"
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
 
@@ -564,7 +579,8 @@ async def run_bench(args):
     print(f"本轮 run_id : {run_id}")
     print(f"筛选        : lang={args.lang} topic={args.topic or '全部'}")
     print(f"选中题目    : {len(selected)}   已完成 {len(done)}   待跑 {len(pending)}")
-    print(f"并发        : {args.concurrency}   单题超时 {args.timeout}s")
+    timeout_label = f"{args.timeout}s" if args.timeout > 0 else "不限时"
+    print(f"并发        : {args.concurrency}   单题超时 {timeout_label}")
     print(f"完成标准    : {'hard pass（verdict=pass 且三维百分制评分>=60）' if args.require_pass else '文章非空'}")
     print(f"输出        : {output_path(args.model_name)}")
     print("=" * 70)
@@ -752,10 +768,10 @@ def _fetch_trace_stats(model_name: str):
     数据库不可用时返回 None——报告仍然能生成，只是少了追踪那一节，
     不能因为评估的附属功能失败就让整份报告产不出来。
     """
+    from core.database import SessionLocal
+    validate_sqlalchemy_target(SessionLocal.kw["bind"].url, source="DRB 追踪查询")
     try:
-        sys.path.insert(0, os.path.join(BACKEND_DIR, "app"))
         from sqlalchemy import func, case
-        from core.database import SessionLocal
         from eval.models import AgentRun
 
         like = f"drb_{model_name}_%"
@@ -981,7 +997,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="最多跑几道，0 表示不限")
     parser.add_argument("--concurrency", type=int, default=1,
                         help="并发数，默认 1（每题都会大量调用搜索 API）")
-    parser.add_argument("--timeout", type=int, default=1800, help="单题超时秒数，默认 1800")
+    parser.add_argument("--timeout", type=int, default=0, help="单题超时秒数，0 表示不限时（默认）")
     parser.add_argument("--max-iterations", type=int, default=2, choices=range(6),
                         help="研究最大迭代轮数，默认 2")
     parser.add_argument("--no-refs", action="store_true",
@@ -1035,6 +1051,8 @@ def _maybe_report(args):
         doc = write_report(args.model_name, stamp)
         if doc:
             print(f"\n📄 结果文档已生成: {doc}")
+    except ProductionDatabaseError:
+        raise
     except Exception as e:
         # 报告生成失败不该影响跑题结果，JSONL 才是权威数据
         print(f"⚠️  报告生成失败（不影响结果文件）: {e}")

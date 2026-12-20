@@ -26,7 +26,6 @@ class IsolatedReviewInputTests(unittest.IsolatedAsyncioTestCase):
         with patch("service.agent_context.get_qwen_token_counter", return_value=CharCounter()), \
              patch("service.deep_research_v2.agents.base.record_llm_call"), \
              patch("service.deep_research_v2.agents.base.flush_pending"), \
-             patch("service.session_evidence_rag.fit_evidence_prompt", side_effect=AssertionError("不应裁剪完整报告")), \
              bind_agent_history(scope), isolated_agent_input():
             await agent.call_llm("审核系统规则", "用户问题、大纲和完整报告")
         sent = agent.client.chat.completions.create.call_args.kwargs["messages"]
@@ -76,6 +75,8 @@ class NewChapterWritingTests(unittest.IsolatedAsyncioTestCase):
             scout = make_scout()
             await scout._supplementary_research(state)
             self.assertEqual(scout._enrich_results_with_full_text.call_args.kwargs["section_id"], new_id)
+            # 模拟模型抽取已将现有原文证据绑定到新章。
+            state["facts"][0]["related_sections"].append(new_id)
             await writer._write_report(state)
         else:
             await writer._revise_report(state)
@@ -84,8 +85,10 @@ class NewChapterWritingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## 3 风险", state["final_report"])
         self.assertIn(row["modification"], writer.call_llm.await_args_list[0].kwargs["user_prompt"])
 
-    async def test_new_chapter_without_search_is_written(self):
-        await self.scenario(False)
+    async def test_new_chapter_without_evidence_is_not_invented(self):
+        from service.deep_research_v2.agents.writer import InsufficientEvidenceError
+        with self.assertRaises(InsufficientEvidenceError):
+            await self.scenario(False)
 
     async def test_new_chapter_with_search_receives_evidence_and_is_written(self):
         await self.scenario(True)

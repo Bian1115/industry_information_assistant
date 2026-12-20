@@ -13,7 +13,6 @@ DeepResearch V2.0 - 数据分析师 Agent (DataAnalyst)
 
 import uuid
 from typing import Dict, Any, List
-from datetime import datetime
 
 from ..evidence import fact_views
 from .base import BaseAgent
@@ -274,15 +273,6 @@ class DataAnalyst(BaseAgent):
         """执行数据分析"""
         self.logger.info("Starting data analysis...")
 
-        # 发送开始事件
-        self.add_message(state, "research_step", {
-            "step_id": f"step_analyze_{uuid.uuid4().hex[:8]}",
-            "step_type": "analyzing",
-            "title": "数据分析",
-            "subtitle": "检查已有结构化数据",
-            "status": "running",
-            "stats": {"results_count": 0, "charts_count": 0, "entities_count": 0}
-        })
 
         # 写作前不再从正文/历史事实生成新的语义摘要；原文直接由 Writer 检索。
         # 已保存的结构化数据仍可用于显式图表请求，程序计算由主图执行。
@@ -300,26 +290,8 @@ class DataAnalyst(BaseAgent):
             self.logger.info(f"[DataAnalyst] 生成了 {len(charts)} 个 ECharts 图表，准备发送 charts 事件")
             for i, chart in enumerate(charts):
                 self.logger.info(f"[DataAnalyst] 图表 {i+1}: id={chart.get('id')}, title={chart.get('title')}, has_echarts_option={bool(chart.get('echarts_option'))}")
-            # 发送图表事件
-            self.add_message(state, "charts", {
-                "charts": charts
-            })
             self.logger.info(f"[DataAnalyst] ✅ charts 事件已发送")
 
-        # 发送完成事件
-        self.add_message(state, "research_step", {
-            "step_type": "analyzing",
-            "title": "数据分析",
-            "subtitle": "检查已有结构化数据",
-            "status": "completed",
-            "stats": {
-                "results_count": len(state.get("facts", [])),
-                "charts_count": len(charts) if charts else 0,
-                # 报合并后的总数，而不是本次 LLM 吐出的原始节点数 ——
-                # 后者会把 scout 发现的实体漏掉，而且没去重
-                "entities_count": len(state.get("knowledge_graph", {}).get("nodes", []))
-            }
-        })
 
         return state
 

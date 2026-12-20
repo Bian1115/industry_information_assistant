@@ -4,11 +4,12 @@
 """用户认证路由"""
 from typing import Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi import APIRouter, Depends, HTTPException, Response, Security, status
+from fastapi.security import APIKeyCookie
 from sqlalchemy.orm import Session
 
 from core.database import get_db
+from core.cookie_auth import AUTH_COOKIE_NAME, set_login_cookie, clear_login_cookie
 from core.security import (
     verify_password,
     get_password_hash,
@@ -20,13 +21,13 @@ from schemas.user import (
     UserCreate,
     UserLogin,
     UserResponse,
-    TokenResponse,
+    AuthResponse,
     PasswordChange,
 )
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
+cookie_scheme = APIKeyCookie(name=AUTH_COOKIE_NAME, auto_error=False)
 
 
 def get_user_by_username(db: Session, username: str) -> Optional[User]:
@@ -62,7 +63,7 @@ def authenticate_user(db: Session, username: str, password: str) -> Optional[Use
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    token: Optional[str] = Security(cookie_scheme),
     db: Session = Depends(get_db)
 ) -> Optional[User]:
     """获取当前用户（可选认证）"""
@@ -74,21 +75,20 @@ async def get_current_user(
         return None
 
     user = get_user_by_id(db, token_data.user_id)
-    if user is None:
+    if user is None or user.token_version != token_data.token_version or not user.is_active:
         return None
 
     return user
 
 
 async def get_current_user_required(
-    token: str = Depends(oauth2_scheme),
+    token: Optional[str] = Security(cookie_scheme),
     db: Session = Depends(get_db)
 ) -> User:
     """获取当前用户（必须认证）"""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="无法验证凭据",
-        headers={"WWW-Authenticate": "Bearer"},
     )
 
     if not token:
@@ -99,7 +99,7 @@ async def get_current_user_required(
         raise credentials_exception
 
     user = get_user_by_id(db, token_data.user_id)
-    if user is None:
+    if user is None or user.token_version != token_data.token_version:
         raise credentials_exception
 
     if not user.is_active:
@@ -111,9 +111,10 @@ async def get_current_user_required(
     return user
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     user_data: UserCreate,
+    response: Response,
     db: Session = Depends(get_db)
 ):
     """用户注册"""
@@ -143,18 +144,17 @@ async def register(
 
     # 生成 Token
     access_token = create_access_token(
-        data={"sub": str(user.id), "username": user.username}
+        data={"sub": str(user.id), "username": user.username, "token_version": user.token_version}
     )
 
-    return TokenResponse(
-        access_token=access_token,
-        user=UserResponse.model_validate(user)
-    )
+    set_login_cookie(response, access_token)
+    return AuthResponse(user=UserResponse.model_validate(user))
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=AuthResponse)
 async def login(
     user_data: UserLogin,
+    response: Response,
     db: Session = Depends(get_db)
 ):
     """用户登录"""
@@ -163,7 +163,6 @@ async def login(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="用户名或密码错误",
-            headers={"WWW-Authenticate": "Bearer"},
         )
 
     if not user.is_active:
@@ -173,48 +172,24 @@ async def login(
         )
 
     access_token = create_access_token(
-        data={"sub": str(user.id), "username": user.username}
+        data={"sub": str(user.id), "username": user.username, "token_version": user.token_version}
     )
 
-    return TokenResponse(
-        access_token=access_token,
-        user=UserResponse.model_validate(user)
-    )
-
-
-@router.post("/token", response_model=TokenResponse)
-async def login_for_token(
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db)
-):
-    """OAuth2 兼容的登录接口"""
-    user = authenticate_user(db, form_data.username, form_data.password)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户名或密码错误",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    access_token = create_access_token(
-        data={"sub": str(user.id), "username": user.username}
-    )
-
-    return TokenResponse(
-        access_token=access_token,
-        user=UserResponse.model_validate(user)
-    )
+    set_login_cookie(response, access_token)
+    return AuthResponse(user=UserResponse.model_validate(user))
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_me(current_user: User = Depends(get_current_user_required)):
+async def get_me(response: Response, current_user: User = Depends(get_current_user_required)):
     """获取当前用户信息"""
+    response.headers["Cache-Control"] = "no-store"
     return UserResponse.model_validate(current_user)
 
 
 @router.post("/change-password")
 async def change_password(
     password_data: PasswordChange,
+    response: Response,
     current_user: User = Depends(get_current_user_required),
     db: Session = Depends(get_db)
 ):
@@ -225,13 +200,37 @@ async def change_password(
             detail="旧密码错误"
         )
 
-    current_user.hashed_password = get_password_hash(password_data.new_password)
+    if password_data.new_password == password_data.old_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新密码不能与当前密码相同")
+
+    new_hash = get_password_hash(password_data.new_password)
+    new_version = current_user.token_version + 1
+    access_token = create_access_token(data={
+        "sub": str(current_user.id), "username": current_user.username,
+        "token_version": new_version,
+    })
+    # 数据库仅允许仍持有当前版本的请求同时更新密码和版本。
+    # 若另一请求已完成改密码，本请求不能覆盖它的新密码，也不能获得有效 Cookie。
+    updated = db.query(User).filter(
+        User.id == current_user.id,
+        User.token_version == current_user.token_version,
+    ).update({
+        User.hashed_password: new_hash,
+        User.token_version: User.token_version + 1,
+    }, synchronize_session=False)
+    if updated != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录凭证已失效，请重新登录")
+
+    # commit 成功后数据库才持久保存新密码与版本；随后让浏览器替换旧 Cookie。
     db.commit()
+    set_login_cookie(response, access_token)
 
     return {"message": "密码修改成功"}
 
 
 @router.post("/logout")
-async def logout(current_user: User = Depends(get_current_user_required)):
-    """用户登出（前端清除 Token 即可）"""
+async def logout(response: Response):
+    """清除浏览器凭证；过期登录也能退出，写请求来源仍由中间件检查。"""
+    clear_login_cookie(response)
     return {"message": "登出成功"}

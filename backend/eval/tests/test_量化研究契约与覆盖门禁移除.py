@@ -41,6 +41,10 @@ class RemovedCoverageTests(unittest.IsolatedAsyncioTestCase):
                  "outline": [{"id": "s1", "title": "算法比较"}], "errors": [],
                  "research_contract": {"critical_sections": ["missing"], "required_metrics": [{"name": "准确率", "entity_scope": list("算法"), "years": list("2019–2024")}]},
                  "calculation_checks": {"blocking_reasons": ["旧计算缺失"]}}
+        from test_Writer论断引用结构 import make_state
+        material = make_state()
+        state.update(facts=material['facts'], raw_sources=material['raw_sources'], outline=material['outline'][:1])
+        state['facts'][0]['related_sections']=['sec_1']
         with patch.dict(os.environ, {"RESEARCH_CONTRACT_ENABLED": "true", "RESEARCH_GATE_COVERAGE_ENABLED": "true", "RESEARCH_GATE_REQUIRE_DECLARED_METRICS": "true"}):
             await writer._write_report(state)
         writer._write_section.assert_awaited_once()

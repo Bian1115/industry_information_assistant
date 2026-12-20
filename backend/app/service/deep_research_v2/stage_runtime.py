@@ -77,7 +77,7 @@ def ensure_runtime_budget(state: Dict[str, Any]) -> Dict[str, Any]:
 
 def make_execute_stage(
     *,
-    run_id: str,
+    task_id: str,
     session_id: str,
     check_lease: Optional[Callable[[], Awaitable[bool]]] = None,
     agents_of: Optional[Callable[[str], Any]] = None,
@@ -86,16 +86,20 @@ def make_execute_stage(
     """构造本次运行专用的 ``execute_stage``。
 
     Args:
-        run_id / session_id: 取消标志与租约都按 run 维度判断。
+        task_id / session_id: 取消标志与租约都按 run 维度判断。
         check_lease: 返回 False 表示本执行器已失去租约，必须停止推进。
         agents_of: 按阶段返回执行该阶段的 Agent，用于统计其 token 消耗。
     """
 
     async def cancelled() -> bool:
-        if is_research_cancelled(run_id, session_id):
+        from service.任务执行上下文 import current_execution
+        execution = current_execution()
+        if execution is not None:
+            await execution.refresh()
+        if is_research_cancelled(task_id, session_id):
             return True
         if check_lease is not None and not await check_lease():
-            raise LeaseLostDuringStage(f"run {run_id} 的执行租约已失效")
+            raise LeaseLostDuringStage(f"run {task_id} 的执行租约已失效")
         return False
 
     async def execute_stage(
@@ -149,9 +153,9 @@ def make_execute_stage(
             else:
                 total_elapsed = elapsed_before + phase_elapsed
                 tokens = completed_tokens + int(getattr(agent, "llm_total_tokens", 0) or 0) - tokens_before
-            if phase_elapsed > phase_limit:
+            if phase_limit > 0 and phase_elapsed > phase_limit:
                 raise StageBudgetExceeded(f"{agent_name} 阶段超过 {phase_limit}s 预算")
-            if total_elapsed > total_limit:
+            if total_limit > 0 and total_elapsed > total_limit:
                 raise StageBudgetExceeded(f"研究任务超过 {total_limit}s 总预算")
             if token_limit > 0 and tokens > token_limit:
                 raise StageBudgetExceeded(f"研究任务超过 {token_limit} token 预算")
@@ -160,10 +164,10 @@ def make_execute_stage(
             while not task.done():
                 try:
                     await check_budget()
-                except StageBudgetExceeded:
+                except StageBudgetExceeded as exc:
                     token = get_current_cancellation_token()
                     if token:
-                        token.cancel()
+                        token.cancel(exc)
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise
@@ -202,6 +206,11 @@ def make_execute_stage(
             await check_budget()
             ending = "completed"
             return result
+        except StageBudgetExceeded as exc:
+            token = get_current_cancellation_token()
+            if token:
+                token.cancel(exc)
+            raise
         except (ResearchCancelledError, asyncio.CancelledError):
             ending = "cancelled"
             raise
@@ -216,12 +225,15 @@ def make_execute_stage(
             phase_elapsed = round(time.monotonic() - started, 3)
             calls = int(getattr(agent, "llm_call_count", 0) or 0) - calls_before
             tokens = int(getattr(agent, "llm_total_tokens", 0) or 0) - tokens_before
-            if budget_store is not None:
+            from service.任务执行上下文 import current_execution
+            execution = current_execution()
+            may_settle = execution is None or execution.stop_reason not in {'lost', 'shutdown'}
+            if budget_store is not None and may_settle:
                 work["runtime_budget"] = await budget_store.finish(attempt_id, phase_elapsed, ending, tokens, calls)
                 if ending == "completed":
                     result["runtime_budget"] = work["runtime_budget"]
                     result["node_attempts"] = work["node_attempts"]
-            else:
+            elif budget_store is None:
                 phase_stats["runs"].append({
                     "phase": phase, "elapsed_seconds": phase_elapsed, "completed": ending == "completed",
                     "llm_calls": calls, "llm_tokens": tokens,

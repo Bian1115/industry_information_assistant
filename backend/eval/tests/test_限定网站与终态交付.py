@@ -123,15 +123,16 @@ class SourceScopeRules(unittest.TestCase):
 
     def test_followup_keeps_other_sites_in_whole_web_mode(self):
         state = create_initial_state("追问", "session", [])
-        inherit_artifacts(state, {
-            "report_hash": "parent",
-            "raw_sources": [{"id": "s1", "url": "https://www.nhs.uk/a", "content": "原文"}],
-            "facts": [{"id": "f1", "source_id": "s1"}],
-            "references": [{"url": "https://www.nhs.uk/a"}],
-        })
+        from test_Writer论断引用结构 import make_state
+        from service.deep_research_v2.state import GRAPH_VERSION
+        parent = make_state()
+        parent.update(graph_version=GRAPH_VERSION, report_hash='parent', references=[{'url':parent['raw_sources'][0]['url']}])
+        state['outline']=parent['outline']
+        inherit_artifacts(state, parent)
         self.assertEqual(len(state["raw_sources"]), 1)
         self.assertEqual(len(state["facts"]), 1)
         self.assertEqual(len(state["references"]), 1)
+
 
 
 class ScopedSearchEntry(unittest.IsolatedAsyncioTestCase):
@@ -166,15 +167,15 @@ class ScopedSearchEntry(unittest.IsolatedAsyncioTestCase):
         await scout._execute_search("site:evil.com 阿尔茨海默 治疗", state=state)
         self.assertEqual([q for q, _ in recorded], ["site:who.int 阿尔茨海默 治疗"])
 
-    async def test_empty_scope_searches_whole_web_without_site_prefix(self):
+    async def test_empty_scope_preserves_model_site_filter(self):
         recorded = []
         scout = make_scout(recorded)
         results = await scout._execute_search(
             "site:who.int 阿尔茨海默 治疗", state={"allowed_domains": [], "messages": []}
         )
-        self.assertEqual(recorded, [("阿尔茨海默 治疗", 10)])
+        self.assertEqual(recorded, [("site:who.int 阿尔茨海默 治疗", 10)])
         self.assertEqual(len(results), 3)
-        self.assertIn("https://www.nhs.uk/a", [r["url"] for r in results])
+        self.assertIn("https://www.who.int/a", [r["url"] for r in results])
 
     async def test_unrecorded_scope_searches_whole_web(self):
         recorded = []
@@ -210,10 +211,12 @@ class ReaderScopeGuard(unittest.IsolatedAsyncioTestCase):
     async def test_every_hop_is_checked_including_redirect_targets(self):
         reader = WebReaderService.__new__(WebReaderService)
         reader.allowed_domains = ["who.int"]
-        self.assertEqual(
-            await WebReaderService.validate_url(reader, "https://who.int/a"),
-            "https://who.int/a",
-        )
+        # 域名范围单测不依赖本机 DNS；地址仍是公开 IPv4，保留 SSRF 检查。
+        with patch('socket.getaddrinfo', return_value=[(2,1,6,'',('8.8.8.8',443))]):
+            self.assertEqual(
+                await WebReaderService.validate_url(reader, "https://who.int/a"),
+                "https://who.int/a",
+            )
         with self.assertRaises(UnsafeURL):
             await WebReaderService.validate_url(reader, "https://elsewhere.com/a")
 
@@ -284,9 +287,9 @@ class TerminalDeliveryPayload(unittest.TestCase):
                 "references": [{"url": "https://who.int/a", "source": "WHO"}],
                 "facts": [{"source_url": "https://who.int/a", "content": "内容"}],
             },
-            run_id="run-1",
-            checkpoint_id="cp-1",
-        )
+            task_id="run-1",
+            checkpoint_id="cp-1", attempt=1,
+        )["payload"]
         self.assertEqual(payload["completion_reason"], "revision_limit")
         self.assertEqual(payload["quality_verdict"], "major_issues")
         self.assertEqual(payload["citation_verification"]["status"], "not_executed")

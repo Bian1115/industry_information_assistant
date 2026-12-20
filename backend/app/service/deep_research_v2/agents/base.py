@@ -10,12 +10,17 @@ DeepResearch V2.0 - Agent 基类
 import json
 import logging
 import asyncio
+import os
 import random
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Dict, Any, Optional, List, Union
 from datetime import datetime
+import httpx
 from openai import (
     OpenAI,
     APIConnectionError,
@@ -29,15 +34,18 @@ from service.llm_client import (
     default_agent_max_attempts,
     default_fallback_model,
     default_max_output_tokens,
+    default_timeout,
 )
+from service import gpt_agent
 from service.context_policy import policy_for_scope
 from service.research_control import (
-    ResearchCancelledError,
     get_current_cancellation_token,
 )
+from ..checkpoint_events import flush_before_call
 from ..state import ResearchState, AgentLog
-from ..progress import progress_counts
+from ..调用回放 import call_scope, input_digest, next_call_id, record_hit, replay_is_bound
 from service.agent_history import current_history_scope, record_agent_message, content_hash
+from service.任务执行上下文 import current_execution
 
 try:
     from service.eval.tracer import (
@@ -58,12 +66,67 @@ except ImportError:  # pragma: no cover - 评估模块缺失时退化为无埋�
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s: %(message)s')
 
 
+from contextvars import ContextVar
+_last_finish_reason = ContextVar("research_llm_finish_reason", default=None)
+
+_SDK_RETRYABLE_ERRORS = (APIConnectionError, InternalServerError, RateLimitError)
+_HTTPX_READ_ERRORS = (httpx.NetworkError, httpx.RemoteProtocolError)
+_DeltaCallback = Callable[[str], Awaitable[None]]
+_RetryCallback = Callable[[int, Exception], Awaitable[None]]
+
+
+class _RetryableRequestError(Exception):
+    """只有模型 I/O 边界可以把错误送入应用层重试。"""
+
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
+
+
+@dataclass
+class _Completion:
+    content: str | None
+    finish_reason: str | None
+    usage: Any
+
+
+def _check_request_control(execution, token):
+    if execution is not None:
+        execution.check()
+    if token is not None:
+        if token.failure is not None:
+            raise token.failure
+        token.raise_if_cancelled()
+
+
+def _stream_request_parameters(kwargs, agent_name):
+    parameters = {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+    if kwargs["model"].startswith("gpt-"):
+        role, default = ("SCOUT", "low") if agent_name == "DeepScout" else ("WRITER", "medium")
+        key = f"RESEARCH_GPT_REASONING_{role}"
+        effort = os.getenv(key) or default
+        if effort not in {"low", "medium", "high", "xhigh"}:
+            raise ValueError(f"{key}={effort!r} 无效，允许的值为 low、medium、high、xhigh")
+        parameters["max_completion_tokens"] = parameters.pop("max_tokens")
+        parameters.pop("temperature", None)
+        parameters.update(reasoning_effort=effort, store=False)
+    return parameters
+
+
 class BaseAgent(ABC):
     """
     Agent 基类
 
     所有专家Agent继承此类，实现特定的 process 方法。
     """
+
+    @property
+    def last_finish_reason(self):
+        return _last_finish_reason.get()
+
+    @last_finish_reason.setter
+    def last_finish_reason(self, value):
+        _last_finish_reason.set(value)
 
     def __init__(
         self,
@@ -121,15 +184,15 @@ class BaseAgent(ABC):
     async def call_llm(
         self, system_prompt: str, user_prompt: str, json_mode: bool = True,
         temperature: float = 0.3, max_tokens: int = 16000,
+        model_override: Optional[str] = None,
+        *, on_delta: _DeltaCallback | None = None, on_retry: _RetryCallback | None = None,
     ) -> str:
-        """原始输入与实际发送视图分开记录，摘要不会覆盖原始输入。"""
+        """on_delta 接收文字。Chat Completions 每次切换重试前用 on_retry 通知新尝试号。"""
+        from ..研究流式输出 import stage_model_retry
+        if on_retry is None:
+            on_retry = stage_model_retry.get()
         scope = current_history_scope()
-        call_id = str(uuid.uuid4())
-        from service.agent_context import is_isolated_agent_input
-        from service.session_evidence_rag import fit_evidence_prompt
-        if not is_isolated_agent_input():
-            user_prompt = fit_evidence_prompt(system_prompt, user_prompt, scope, self.name,
-                                             min(max_tokens, self._output_limit()))
+        call_id = next_call_id("llm", self.name)
         if scope is None:
             from service.agent_context import (
                 is_evidence_batch_input, is_isolated_agent_input, protected_agent_messages,
@@ -142,25 +205,69 @@ class BaseAgent(ABC):
                 budget = scoped_input_budget(None, self.name, min(max_tokens, self._output_limit()))
                 if actual > budget:
                     raise ContextBudgetExceeded(budget, actual)
-            return await self._call_llm_impl(system_prompt, user_prompt, json_mode, temperature, max_tokens)
-        policy = policy_for_scope(scope, self.name)
-        await record_agent_message(self.name, "llm_input", {
+            await flush_before_call()
+            return await self._call_llm_impl(
+                system_prompt, user_prompt, json_mode, temperature, max_tokens,
+                model_override=model_override, on_delta=on_delta, on_retry=on_retry, _from_call_llm=True,
+            )
+        output_tokens = min(max_tokens, self._output_limit())
+        payload = {
             "system": system_prompt, "content": user_prompt,
             "contract": scope.contract,
-        }, call_id)
+            # 只用于回放和审计。真实重试降级到哪个模型不改变本次调用的身份。
+            "request": {
+                "model": model_override or self.model,
+                "json_mode": json_mode,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "effective_max_tokens": output_tokens,
+            },
+        }
+        if replay_is_bound():
+            records = await scope.store.find_call(scope, self.name, call_id)
+            digest = input_digest(payload)
+            matching = {row["invocation_id"] for row in records["inputs"] if row["content_hash"] == digest}
+            for row in reversed(records["outputs"]):
+                if row["invocation_id"] in matching:
+                    output = row["payload"]
+                    self.last_finish_reason = output.get("finish_reason")
+                    if on_retry is not None:
+                        # 成功内容可能属于该显示对象的第二次或后续尝试。
+                        for retry in output.get("display_retries", []):
+                            await on_retry(retry["attempt"], ValueError(retry["reason"]))
+                    record_hit("llm")
+                    return output["content"]
+
+        await flush_before_call()
+        policy = policy_for_scope(scope, self.name)
+        await record_agent_message(self.name, "llm_input", payload, call_id)
         try:
             from service.agent_context import AgentCallContext, prepare_agent_messages
+            display_retries = []
+
+            async def notify_retry(attempt, error):
+                display_retries.append({"attempt": attempt, "reason": str(error)})
+                await on_retry(attempt, error)
+
+            retry_callback = notify_retry if on_retry is not None else None
             call_context = AgentCallContext()
             read_attempt = 0
+            request_number = 0
             while True:
                 # 与工具/模型图中的请求中间件一致：回读后的每一次请求也重新准备。
-                messages = await prepare_agent_messages(
-                    self, scope, system_prompt, user_prompt, call_id,
-                    min(max_tokens, self._output_limit()), call_context=call_context,
-                )
+                # 回放外层调用时会跳过上下文组装，摘要只消耗本次调用的子作用域编号。
+                with call_scope(call_id):
+                    messages = await prepare_agent_messages(
+                        self, scope, system_prompt, user_prompt, call_id,
+                        output_tokens, call_context=call_context,
+                    )
+                request_number += 1
+                if request_number > 1 and retry_callback is not None:
+                    await retry_callback(request_number, ValueError("模型请求回读资料后重新生成"))
                 result = await self._call_llm_impl(
                     system_prompt, user_prompt, json_mode, temperature, max_tokens,
-                    history_call_id=call_id, prepared_messages=messages,
+                    history_call_id=call_id, prepared_messages=messages, model_override=model_override,
+                    on_delta=on_delta, on_retry=retry_callback, _from_call_llm=True,
                 )
                 try:
                     parsed = json.loads(result)
@@ -168,7 +275,12 @@ class BaseAgent(ABC):
                     parsed = None
                 read = parsed.get("_history_read") if isinstance(parsed, dict) else None
                 if not isinstance(read, dict):
-                    await record_agent_message(self.name, "llm_output", {"content": result}, call_id)
+                    output = {
+                        "content": result, "finish_reason": self.last_finish_reason,
+                    }
+                    if display_retries:
+                        output["display_retries"] = display_retries
+                    await record_agent_message(self.name, "llm_output", output, call_id)
                     return result
                 from service.agent_context import is_evidence_batch_input, is_isolated_agent_input
                 if is_isolated_agent_input():
@@ -201,7 +313,7 @@ class BaseAgent(ABC):
                 from service.agent_context import source_text
                 from service.verification_checks import source_type
                 full_text = source_text(row)
-                fragment = {"read_id": str(uuid.uuid4()), "source_id": row["source_id"], "start": start,
+                fragment = {"source_id": row["source_id"], "start": start,
                             "end": min(start + chars, len(full_text)), "total_chars": len(full_text),
                             "origin_kind": row["kind"], "origin_source_type": source_type(row),
                             "source_text_hash": content_hash(full_text), "text": full_text[start:start + chars]}
@@ -210,15 +322,98 @@ class BaseAgent(ABC):
                         "历史回读范围没有内容，请使用现有资料继续任务。", call_id, total_chars=len(full_text))
                     call_context.records.extend([intermediate, failure])
                     continue
+                read_attempt += 1
+                fragment["read_id"] = str(uuid.uuid5(uuid.UUID(call_id), str(read_attempt)))
                 fragment["text_hash"] = content_hash(fragment["text"])
                 read_record = await record_agent_message(self.name, "history_read", fragment, call_id)
                 call_context.records.extend([intermediate, read_record])
-                read_attempt += 1
         except BaseException as exc:
             await record_agent_message(self.name, "llm_error", {
                 "error_type": type(exc).__name__, "message": str(exc),
             }, call_id)
             raise
+
+    def _trace_request(self, kwargs):
+        return _stream_request_parameters(kwargs, self.name)
+
+    async def _request_completion(self, kwargs, on_delta=None):
+        parameters = _stream_request_parameters(kwargs, self.name)
+        is_gpt = kwargs["model"].startswith("gpt-")
+        execution = current_execution()
+        token = get_current_cancellation_token() or (execution.token if execution else None)
+        read_timeout = default_timeout().read
+        fragments = []
+        finish_reason = None
+        usage = None
+        saw_choice = False
+        async with AsyncExitStack() as resources:
+            client = self.client
+            if is_gpt:
+                client = gpt_agent.create_gpt_client()
+                resources.push_async_callback(client.close)
+            try:
+                stream = await client.chat.completions.create(**parameters)
+            except _SDK_RETRYABLE_ERRORS as exc:
+                raise _RetryableRequestError(exc) from exc
+
+            async def close_stream():
+                try:
+                    await stream.close()
+                except Exception:
+                    self.logger.warning("关闭模型响应流失败", exc_info=True)
+
+            resources.push_async_callback(close_stream)
+            # SDK 流持有原始 HTTP 请求，供归一后的连接或读取异常携带。
+            raw_response = getattr(stream, "response", None)
+            request = raw_response.request if raw_response is not None else httpx.Request("POST", "/chat/completions")
+            iterator = aiter(stream)
+            while True:
+                _check_request_control(execution, token)
+                # 底层 HTTP 超时监控字节；额外限制两块可解析数据之间的等待。
+                wait = asyncio.timeout(read_timeout)
+                try:
+                    async with wait:
+                        chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    break
+                except _SDK_RETRYABLE_ERRORS as exc:
+                    raise _RetryableRequestError(exc) from exc
+                except (httpx.TimeoutException, TimeoutError) as exc:
+                    if isinstance(exc, TimeoutError) and not wait.expired():
+                        raise
+                    raise _RetryableRequestError(APITimeoutError(request=request)) from exc
+                except _HTTPX_READ_ERRORS as exc:
+                    error = APIConnectionError(message=str(exc), request=request)
+                    raise _RetryableRequestError(error) from exc
+
+                _check_request_control(execution, token)
+                if chunk.usage is not None:
+                    usage = chunk.usage
+                if not chunk.choices:
+                    continue
+                saw_choice = True
+                choice = chunk.choices[0]
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
+                if is_gpt and getattr(choice.delta, "refusal", None) is not None:
+                    raise ValueError("GPT拒绝生成")
+                fragment = getattr(choice.delta, "content", None)
+                if fragment is not None:
+                    fragments.append(fragment)
+                    if fragment and on_delta is not None:
+                        _check_request_control(execution, token)
+                        await on_delta(fragment)
+        if not saw_choice:
+            raise ValueError("模型响应流未返回 choices")
+        content = "".join(fragments) if fragments else None
+        if is_gpt:
+            if finish_reason != "stop":
+                raise ValueError(f"GPT响应未完整完成：{finish_reason}")
+            if not content:
+                raise ValueError("GPT未返回正文")
+        if usage is None:
+            self.logger.warning("模型 %s 未返回流式用量，按未知用量结算", kwargs["model"])
+        return _Completion(content, finish_reason, usage)
 
     async def _call_llm_impl(
         self,
@@ -230,6 +425,9 @@ class BaseAgent(ABC):
         *, history_call_id: Optional[str] = None,
         prepared_messages: Optional[List[Dict[str, str]]] = None,
         model_override: Optional[str] = None,
+        on_delta: _DeltaCallback | None = None,
+        on_retry: _RetryCallback | None = None,
+        _from_call_llm: bool = False,
     ) -> str:
         """
         调用 LLM
@@ -248,8 +446,6 @@ class BaseAgent(ABC):
         start_time = time.time()
         max_tokens = min(max_tokens, self._output_limit())
 
-        # 上一次调用如果没走 parse_json_response，这里兜底冲刷，避免记录悬挂
-        flush_pending()
         request_model = model_override or self.model
         active_model = request_model
 
@@ -267,18 +463,34 @@ class BaseAgent(ABC):
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
 
-            retryable_errors = (
-                APIConnectionError,
-                APITimeoutError,
-                InternalServerError,
-                RateLimitError,
-            )
+            scope = current_history_scope()
+            request_hash = None
+            if history_call_id and not _from_call_llm and scope is not None:
+                # 按首次请求识别本次调用，记录的响应可以来自供应商重试。
+                request_hash = input_digest(self._trace_request(kwargs))
+                records = await scope.store.find_call(scope, self.name, history_call_id)
+                for row in reversed(records["outputs"]):
+                    output = row["payload"]
+                    if output.get("request_hash") == request_hash:
+                        record_hit("llm")
+                        return output["content"]
+
+            # 上一次调用如果没走 parse_json_response，这里兜底冲刷，避免记录悬挂。
+            flush_pending()
             max_attempts = default_agent_max_attempts()
             # 摘要等显式选模的调用重试仍使用指定模型，且不修改 Agent 本身。
-            fallback_model = request_model if model_override else default_fallback_model()
+            fallback_model = request_model if model_override or request_model.startswith("gpt-") else default_fallback_model()
             response = None
             active_model = request_model
+            execution = current_execution()
+            token = get_current_cancellation_token() or (execution.token if execution else None)
+            previous_error = None
+
             for attempt in range(max_attempts):
+                if attempt > 0 and on_retry is not None:
+                    _check_request_control(execution, token)
+                    await on_retry(attempt + 1, previous_error)
+                await flush_before_call()
                 attempt_started = time.time()
                 runtime_ticket = None
                 runtime_settled = False
@@ -302,9 +514,10 @@ class BaseAgent(ABC):
                         budget_ticket.update(call_id=history_call_id, attempt=attempt + 1)
                     if history_call_id:
                         from service.verification_trace import read_links
+                        traced_request = self._trace_request(kwargs)
                         await record_agent_message(self.name, "llm_request", {
-                            "attempt": attempt + 1, "request": kwargs,
-                            "request_hash": content_hash(kwargs), "history_read_links": read_links(kwargs["messages"]),
+                            "attempt": attempt + 1, "request": traced_request,
+                            "request_hash": content_hash(traced_request), "history_read_links": read_links(kwargs["messages"]),
                         }, history_call_id)
                     if runtime_scope is not None:
                         from service.qwen_token_counter import get_qwen_token_counter
@@ -314,23 +527,20 @@ class BaseAgent(ABC):
                             get_qwen_token_counter().count_messages(kwargs["messages"]) + kwargs["max_tokens"],
                         )
                     self.llm_call_count = getattr(self, "llm_call_count", 0) + 1
-                    token = get_current_cancellation_token()
-                    if token:
-                        token.raise_if_cancelled()
+                    _check_request_control(execution, token)
                     request_task = asyncio.create_task(
-                        self.client.chat.completions.create(**kwargs)
+                        self._request_completion(kwargs, on_delta)
                     )
                     cancel_task = asyncio.create_task(token.wait()) if token else None
                     try:
                         waiters = {request_task}
                         if cancel_task:
                             waiters.add(cancel_task)
-                        done, _ = await asyncio.wait(
+                        await asyncio.wait(
                             waiters,
                             return_when=asyncio.FIRST_COMPLETED,
                         )
-                        if cancel_task and cancel_task in done:
-                            raise ResearchCancelledError("研究已被用户取消")
+                        _check_request_control(execution, token)
                         response = await request_task
                         if runtime_ticket is not None:
                             usage = getattr(response, "usage", None)
@@ -346,16 +556,23 @@ class BaseAgent(ABC):
                         for pending_task in cleanup_tasks:
                             if not pending_task.done():
                                 pending_task.cancel()
-                        await asyncio.gather(*cleanup_tasks, return_exceptions=True)
+                        cleanup = asyncio.gather(*cleanup_tasks, return_exceptions=True)
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            # 执行器可能在本地令牌唤醒后再取消父任务；仍让请求协程关完流。
+                            await asyncio.shield(cleanup)
+                            raise
                     break
-                except retryable_errors as exc:
+                except _RetryableRequestError as failure:
+                    exc = previous_error = failure.error
                     if history_call_id:
                         await record_agent_message(self.name, "llm_attempt_error", {
                             "attempt": attempt + 1, "model": active_model,
                             "error_type": type(exc).__name__, "message": str(exc),
                         }, history_call_id)
                     if attempt == max_attempts - 1:
-                        raise
+                        raise exc from None
                     # 失败的中间尝试也进入 AgentRun，便于定位抖动和限流。
                     record_llm_call(
                         agent_name=self.name,
@@ -402,7 +619,7 @@ class BaseAgent(ABC):
             if response is None:  # pragma: no cover - 循环只可能返回或抛异常
                 raise RuntimeError("LLM 调用未返回响应")
 
-            content = response.choices[0].message.content
+            content = response.content
             usage = getattr(response, "usage", None)
             total_tokens = getattr(usage, "total_tokens", 0) if usage else 0
             try:
@@ -424,7 +641,13 @@ class BaseAgent(ABC):
                     "duration_ms": duration, "cost_usd": None, "cost_status": "unpriced",
                 }, history_call_id)
 
+            self.last_finish_reason = response.finish_reason
             self.logger.info(f"LLM call completed in {duration}ms, response length: {len(content)}")
+
+            if request_hash is not None:
+                await record_agent_message(self.name, "llm_response", {
+                    "content": content, "request_hash": request_hash, "model": active_model,
+                }, history_call_id)
 
             # json_mode 下预期调用方随后会 parse_json_response，
             # 所以先暂存，等解析结果回填后再落库，保证一次调用只落一行
@@ -593,37 +816,6 @@ class BaseAgent(ABC):
             return result
         else:
             return obj
-
-    def add_message(self, state: ResearchState, event_type: str, content: Any) -> None:
-        """Agent 统一的进度事件出口。
-
-        进度事件发往 LangGraph custom 流，由服务层落账本再推送 SSE。
-        完成通知由节点/章节包装器暂存，随 checkpoint/task 结果同事务提交。
-        ``_emit_event`` 是节点包装器为本次运行注入的函数引用，不持久化到
-        图状态；调用它只表示"已发出这条进度观察"，既不等于数据库已保存，
-        也不代表所在节点的检查点已提交。
-
-        Args:
-            state: 研究状态
-            event_type: 事件类型
-            content: 消息内容
-        """
-        message = {
-            "type": event_type,
-            "agent": self.name,
-            "node": state.get("_node", ""),
-            "iteration": int(state.get("iteration", 0) or 0),
-            "attempt": int(state.get("_attempt", 1) or 1),
-            "timestamp": datetime.now().isoformat(),
-            "content": content,
-            "progress": progress_counts(state),
-        }
-        emit_event = state.get("_emit_event")
-        if emit_event is None:
-            # 单元测试和工具级定向测试会在没有图运行上下文时调用 Agent。
-            self.logger.debug("[事件] 当前运行未注入事件出口: %s", event_type)
-            return
-        emit_event(message)
 
     def add_log(
         self,

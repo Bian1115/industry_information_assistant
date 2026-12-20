@@ -50,7 +50,7 @@ class SessionSummaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await store.load(replace(second, session_id='other-session'), name))['messages'], [])
             other_name='LeadWriter' if name == 'ChiefArchitect' else 'ChiefArchitect'
             self.assertEqual((await store.load(second, other_name))['messages'], [])
-            other_run = replace(second, run_id='run2')
+            other_run = replace(second, task_id='run2')
             isolated = await store.load(other_run, name)
             self.assertEqual((isolated['summary'], isolated['summary_version'], isolated['messages']), ('', 0, []))
             with self.assertRaises(PermissionError):
@@ -62,8 +62,8 @@ class SessionSummaryTests(unittest.IsolatedAsyncioTestCase):
         first=HistoryScope(store, 'run1', 'session', None, context_policy=policy.snapshot())
         old=await store.append(first, 'DeepScout', 'llm_input', {'content':'仍在处理' * 2000}, 'pending')
         # 模拟生产load附带的来源运行状态。
-        store.data[store.key(first, 'DeepScout')]['messages'][0]['origin_run_status']='running'
-        second=replace(first, run_id='run2', invocation_id='other')
+        store.data[store.key(first, 'DeepScout')]['messages'][0]['origin_task_status']='running'
+        second=replace(first, task_id='run2', invocation_id='other')
         summarizer=AsyncMock()
         with bind_agent_history(second), patch('service.agent_context.get_qwen_token_counter', return_value=CharCounter()), \
              patch('service.agent_context.scoped_input_budget', return_value=1000), \

@@ -1,14 +1,14 @@
-"""将完成通知随执行产物提交，并从已提交账本发送。
+"""从已提交账本发送阶段、报告和普通进度事件。
 
-节点通知绑定完整 checkpoint，章节通知绑定 task pending write。
+阶段和报告的完成通知绑定完整 checkpoint，章节完成通知随进度队列提交。
 事件账本同时作为事务发件箱；不新增另一份待发送状态。
 """
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import aclosing, contextmanager, suppress
+from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, timezone
 from uuid import uuid4
 
 from psycopg.rows import dict_row
@@ -17,66 +17,56 @@ from psycopg.types.json import Jsonb
 from service.research_events import (
     ResearchEventEnvelope, ResearchEventPersistenceError, make_research_event,
 )
+from .调用回放 import finish_replay
 
 EVENTS_CHANNEL = "checkpoint_events"
+_progress_sink = ContextVar("research_progress_sink", default=None)
+_progress_state = ContextVar("research_progress_state", default=None)
 
 
 def requires_commit(event: dict) -> bool:
-    content = event.get("content")
-    return event.get("type") in {"section_content", "report_draft", "node_completed"} or (
-        event.get("type") == "research_step" and isinstance(content, dict)
-        and content.get("status") == "completed"
-    )
+    kind, event_type = event.get("item_type"), event.get("type")
+    return event_type == "item_completed" and kind in {"stage", "report"}
 
 
 def event_intent(event: dict) -> dict:
     # ID 随产物保存。aput 重试或后续快照再次包含此意图时沿用同一 ID。
-    return {"event_id": str(uuid4()), "event": deepcopy(event)}
+    return {"intent_id": str(uuid4()), "event": deepcopy(event)}
 
 
 def envelope_from_row(row) -> ResearchEventEnvelope:
-    occurred = row["occurred_at"]
+    from core.time_utils import as_utc
     return ResearchEventEnvelope(
-        event_id=str(row["event_id"]), type=row["event_type"],
-        session_id=row["session_id"], run_id=row["run_id"],
-        turn_id=str(row["turn_id"]) if row["turn_id"] else None,
-        seq=row["seq"], timestamp=occurred.replace(tzinfo=timezone.utc).isoformat(),
-        data=row["payload"],
+        task_id=str(row["task_id"]), intent_id=str(row["intent_id"]), seq=row["seq"],
+        event_type=row["event_type"], item_id=row["item_id"], parent_item_id=row["parent_item_id"],
+        item_type=row["item_type"], attempt=row["attempt"], payload=row["payload"],
+        created_at=as_utc(row["created_at"]).isoformat(),
     )
 
 
 async def append_events(cur, lease, intents, reference, *, turn_id=None) -> int:
-    """调用方已持有 run 行锁；本函数不打开连接、不提交事务。"""
+    """saver 已锁 tasks；计数和事件随检查点一起提交或回滚。"""
+    from service.research_events import same_event
     inserted = 0
     for intent in intents:
-        event = make_research_event(
-            intent["event"], session_id=lease.session_id, run_id=lease.run_id,
-            turn_id=turn_id, seq=1, event_id=intent["event_id"],
-        )
-        await cur.execute("SELECT * FROM agent_events WHERE event_id=%s", (event.event_id,))
+        event = make_research_event(intent["event"], task_id=lease.task_id,
+                                    seq=1, intent_id=intent["intent_id"])
+        await cur.execute("SELECT * FROM task_events WHERE task_id=%s AND intent_id=%s",
+                          (lease.task_id, event.intent_id))
         existing = await cur.fetchone()
         if existing:
-            payload = dict(existing["payload"])
-            payload.pop("persistence", None)
-            if (existing["run_id"] != lease.run_id or existing["session_id"] != lease.session_id
-                    or existing["event_type"] != event.type or payload != event.data):
-                raise ResearchEventPersistenceError("完成事件 ID 与已保存内容冲突，拒绝提交产物")
+            if not same_event(envelope_from_row(existing), event):
+                raise ResearchEventPersistenceError("完成意图与已保存内容冲突")
             continue
-        await cur.execute(
-            "UPDATE research_runs SET next_event_seq=next_event_seq+1, "
-            "updated_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE run_id=%s RETURNING next_event_seq",
-            (lease.run_id,),
-        )
+        await cur.execute("UPDATE tasks SET next_event_seq=next_event_seq+1, "
+                          "updated_at=clock_timestamp() WHERE id=%s RETURNING next_event_seq", (lease.task_id,))
         event.seq = (await cur.fetchone())["next_event_seq"]
-        payload = {**event.data, "persistence": reference}
-        occurred = datetime.fromisoformat(event.timestamp.replace("Z", "+00:00"))
-        if occurred.tzinfo is not None:
-            occurred = occurred.astimezone(timezone.utc).replace(tzinfo=None)
         await cur.execute(
-            "INSERT INTO agent_events (event_id,session_id,run_id,turn_id,user_id,seq,event_type,"
-            "payload,occurred_at,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (event.event_id, lease.session_id, lease.run_id, turn_id, lease.user_id, event.seq,
-             event.type, Jsonb(payload), occurred, datetime.now(timezone.utc).replace(tzinfo=None)),
+            "INSERT INTO task_events (task_id,seq,intent_id,event_type,item_id,parent_item_id,item_type,attempt,payload) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (lease.task_id, event.seq, event.intent_id, event.event_type, event.item_id,
+             event.parent_item_id, event.item_type, event.attempt,
+             Jsonb({**event.payload, "persistence": reference})),
         )
         inserted += 1
     return inserted
@@ -87,47 +77,150 @@ async def read_committed(conn, lease, after_seq, *, limit=500):
     async with shared_connection(conn) as connection:
         async with connection.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT * FROM agent_events WHERE run_id=%s AND session_id=%s "
-                "AND user_id IS NOT DISTINCT FROM %s::uuid AND seq>%s ORDER BY seq LIMIT %s",
-                (lease.run_id, lease.session_id, lease.user_id, after_seq, limit),
+                "SELECT e.* FROM task_events e JOIN tasks t ON t.id=e.task_id "
+                "WHERE e.task_id=%s AND t.session_id=%s AND t.user_id=%s "
+                "AND e.seq>%s ORDER BY e.seq LIMIT %s",
+                (lease.task_id, lease.session_id, lease.user_id, after_seq, limit),
             )
             return [envelope_from_row(row) for row in await cur.fetchall()]
 
 
+class ProgressSink:
+    """等待者留在当前事件循环，图流通过回执编号关联等待者。"""
+
+    def __init__(self, recorder, saver):
+        self.recorder = recorder
+        self.saver = saver
+        self.waiting = {}
+
+    async def wait_for(self, emit, event):
+        from service.research_control import get_current_cancellation_token
+        intent = str(uuid4())
+        receipt = asyncio.get_running_loop().create_future()
+        self.waiting[intent] = receipt
+        token = get_current_cancellation_token()
+        stopped = asyncio.create_task(token.wait()) if token is not None else None
+        try:
+            emit({**event, "_receipt_intent": intent})
+            if stopped is not None:
+                await asyncio.wait({receipt, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                if stopped.done():
+                    check_progress()
+            result = await receipt
+            check_progress()
+            return result
+        finally:
+            self.waiting.pop(intent, None)
+            if stopped is not None:
+                stopped.cancel()
+                await asyncio.gather(stopped, return_exceptions=True)
+
+    def acknowledge(self, intent, result):
+        receipt = self.waiting.get(intent)
+        if receipt is not None and not receipt.done():
+            receipt.set_result(result)
+
+    def close(self):
+        for receipt in self.waiting.values():
+            receipt.cancel()
+        self.waiting.clear()
+
+
+def check_progress():
+    from service.research_control import get_current_cancellation_token
+    from service.任务执行上下文 import check_execution
+    check_execution(terminal=False)
+    token = get_current_cancellation_token()
+    if token is not None and token.is_cancelled():
+        if token.failure is not None:
+            raise token.failure
+        token.raise_if_cancelled()
+
+
+async def emit_with_receipt(state, event):
+    check_progress()
+    emit = state.get("_emit_event")
+    if emit is None:
+        return None
+    sink = _progress_sink.get()
+    if sink is None:
+        # 直接运行图或 Agent 的测试没有持久化消费者。
+        if event:
+            emit(event)
+        return None
+    return await sink.wait_for(emit, event)
+
+
+async def drain_progress(state):
+    """等待事件消费者将本阶段先前已排队的进度事件提交到账本。"""
+    await emit_with_receipt(state, {})
+
+
+@contextmanager
+def bind_progress_state(state):
+    marker = _progress_state.set(state)
+    try:
+        yield
+    finally:
+        _progress_state.reset(marker)
+
+
+async def flush_before_call():
+    finish_replay()
+    state = _progress_state.get()
+    if state is not None:
+        await drain_progress(state)
+
+
 async def committed_stream(stream, recorder, saver, *, after_seq):
-    """合并实时进度与事务提交唤醒，始终按账本序号输出。
-
-通知仅负责唤醒；发送前重新读取已提交数据，不依赖通知携带的事件副本。
-"""
-    if not recorder.persist:
-        async for event in stream:
-            yield recorder.record(event)
-        return
-
+    """提交进度后确认结果，再将数据库中连续的事件序号交给消费者。"""
+    from service.任务执行上下文 import database_work
+    sink = ProgressSink(recorder, saver)
     queue: asyncio.Queue = asyncio.Queue()
+
     def notify():
         queue.put_nowait(("committed", None))
 
-    saver.on_events_committed = notify
+    if recorder.persist:
+        saver.on_events_committed = notify
 
     async def pump():
+        marker = _progress_sink.set(sink)
         try:
-            async for event in stream:
-                await queue.put(("progress", event))
-        except Exception as exc:
+            async with aclosing(stream):
+                async for event in stream:
+                    await queue.put(("progress", event))
+        except (Exception, asyncio.CancelledError) as exc:
             await queue.put(("error", exc))
         else:
             await queue.put(("end", None))
+        finally:
+            _progress_sink.reset(marker)
 
     producer = asyncio.create_task(pump())
     try:
         while True:
             kind, value = await queue.get()
             if kind == "progress":
-                if requires_commit(value):
+                check_progress()
+                event = dict(value)
+                receipt = event.pop("_receipt_intent", None)
+                intent = event.pop("_progress_intent", None)
+                replay_intent = event.pop("_replay_progress_intent", None)
+                if requires_commit(event) and recorder.persist:
                     raise ResearchEventPersistenceError("完成事件绕过产物事务，拒绝直接发送")
-                await asyncio.to_thread(recorder.record, value)
-            while batch := await read_committed(saver.conn, recorder.lease, after_seq):
+                result = None
+                if event:
+                    if recorder.persist:
+                        result = await database_work(
+                            recorder.record, event, intent, progress=True, replay_intent_id=replay_intent,
+                        )
+                    else:
+                        result = recorder.record(event, intent)
+                sink.acknowledge(receipt, result)
+                if result is not None and not recorder.persist:
+                    yield result
+            while recorder.persist and (batch := await read_committed(saver.conn, recorder.lease, after_seq)):
                 for event in batch:
                     if event.seq != after_seq + 1:
                         raise ResearchEventPersistenceError("已提交事件账本存在序号缺口")
@@ -138,7 +231,8 @@ async def committed_stream(stream, recorder, saver, *, after_seq):
             if kind == "end":
                 return
     finally:
-        if saver.on_events_committed is notify:
+        sink.close()
+        if recorder.persist and saver.on_events_committed is notify:
             saver.on_events_committed = None
         producer.cancel()
         with suppress(asyncio.CancelledError):

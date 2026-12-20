@@ -57,16 +57,21 @@ async def worker(args):
 
             writer.call_llm = call_llm
         graph = graph_for(saver, writer, args.run_id)
+        restored = []
+        if args.worker == "resume":
+            stored = await saver.aget_tuple(graph_config(args.run_id))
+            restored = sorted(value["section_id"] for _, channel, value in stored.pending_writes
+                              if channel == "__return__" and isinstance(value, dict) and value.get("version") == 1)
         events = await collect(graph, pack_state(initial_state()) if args.worker == "crash" else None,
                                args.run_id)
+        assert not any(e["type"] == "item_completed" and e.get("item_type") == "section" for e in events)
         result = (await graph.aget_state(graph_config(args.run_id))).values["research"]
         save(out, "续跑进程结果.json", {
             "calls": dict(scenario.calls), "verification_calls": len(scenario.verifications),
             "status": result["status"], "quality_verdict": result["quality_verdict"],
             "draft_sections": result["draft_sections"], "section_claims": result["section_claims"],
             "references": result["references"],
-            "restored_sections": [e["content"]["section_id"] for e in events
-                                  if e["type"] == "section_content" and e["content"].get("restored")],
+            "restored_sections": restored,
         })
         (out / "续跑完成报告.txt").write_text(result["final_report"])
 

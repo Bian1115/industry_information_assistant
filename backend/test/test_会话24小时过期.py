@@ -1,10 +1,7 @@
-"""会话 TTL 的边界、消息续期、访问控制、级联清理与调度回归。"""
+"""会话 TTL 的边界、消息续期、访问控制与调度离线回归；清理集成见阶段5真实迁移用例。"""
 
 import asyncio
-import importlib.util
-import os
 import sys
-import tempfile
 import unittest
 import uuid
 from datetime import timedelta
@@ -13,21 +10,18 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from sqlalchemy import JSON, MetaData, create_engine, event, text
+from sqlalchemy import JSON, MetaData, create_engine, event
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import sessionmaker
 
 from core.time_utils import session_expiry_time, utc_now
-from models.chat import ChatAttachment, ChatMessage, ChatSession, LongTermMemory, MemoryJob
+from models.chat import ChatMessage, ChatSession
 from models.user import User
-from models.session_evidence import SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk, SessionEvidencePurge
-from models.research import ResearchRun
+from models.task import Task
 from service.conversation_service import ConversationNotFoundError, ConversationService
 from service.session_memory_service import RedisSessionMemoryService
-from service.session_retention_service import cleanup_expired_sessions
 
-MODELS = (User, ChatSession, ChatMessage, ChatAttachment, LongTermMemory, MemoryJob,
-          SessionEvidenceSpace, SessionEvidenceDocument, SessionEvidenceChunk, SessionEvidencePurge, ResearchRun)
+MODELS = (User, ChatSession, ChatMessage, Task)
 
 
 class SessionExpiryTests(unittest.TestCase):
@@ -55,17 +49,6 @@ class SessionExpiryTests(unittest.TestCase):
         self.session = self.new_session()
         self.conversation = ConversationService.__new__(ConversationService)
         self.conversation.session_memory = Mock()
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.memory = Mock()
-        for mocker in (
-            patch("service.session_retention_service.SessionLocal", self.factory),
-            patch("service.session_memory_service.get_session_memory_service", return_value=self.memory),
-            patch("service.memory_service.enqueue_memory_if_due"),
-            patch("service.semantic_context_service.enqueue_semantic_context_if_due"),
-        ):
-            mocker.start()
-            self.addCleanup(mocker.stop)
 
     def create_engine(self):
         engine = create_engine("sqlite:///:memory:")
@@ -87,11 +70,6 @@ class SessionExpiryTests(unittest.TestCase):
     def expire(self):
         self.session.expires_at = self.now
         self.db.commit()
-
-    def cleanup(self, **kwargs):
-        removed = cleanup_expired_sessions(now=self.now, **kwargs)
-        self.db.expire_all()
-        return removed
 
     def test_new_session_has_24_hour_ttl(self):
         self.assertAlmostEqual((self.session.expires_at - self.session.created_at).total_seconds(), 86400, delta=1)
@@ -160,127 +138,6 @@ class SessionExpiryTests(unittest.TestCase):
         self.session.semantic_context_summary = {"summary": "后台更新"}
         self.db.commit()
         self.assertEqual(self.session.expires_at, expiry)
-
-    def test_cleanup_at_exact_boundary_cascades_and_invalidates(self):
-        self.expire()
-        message = ChatMessage(id=uuid.uuid4(), session_id=self.session.id, role="user", content="过期原文")
-        self.db.add(message)
-        self.db.flush()
-        file = Path(self.temporary.name) / "过期附件.txt"
-        file.write_text("附件正文", encoding="utf-8")
-        self.db.add(ChatAttachment(session_id=self.session.id, message_id=message.id, user_id=self.user.id,
-                                   filename=file.name, file_type="txt", file_size=12, file_path=str(file)))
-        self.db.add(MemoryJob(user_id=self.user.id, session_id=self.session.id, operation_type="add",
-                              idempotency_key=str(uuid.uuid4())))
-        memory = LongTermMemory(user_id=self.user.id, session_id=self.session.id, summary="长期偏好",
-                                source_start_message_id=message.id, source_end_message_id=message.id)
-        self.db.add(memory)
-        self.db.commit()
-        session_id, user_id = str(self.session.id), str(self.user.id)
-        self.assertEqual(self.cleanup(), 1)
-        for model in (ChatSession, ChatMessage, ChatAttachment, MemoryJob):
-            self.assertEqual(self.db.query(model).count(), 0)
-        self.assertFalse(file.exists())
-        self.memory.invalidate.assert_called_once_with(user_id=user_id, session_id=session_id)
-        preserved = self.db.query(LongTermMemory).one()
-        self.assertIsNone(preserved.session_id)
-        self.assertIsNone(preserved.source_end_message_id)
-
-    def test_fresh_session_and_renewed_old_session_survive(self):
-        self.session.created_at = self.now - timedelta(days=10)
-        self.session.expires_at = self.now + timedelta(seconds=1)
-        self.db.commit()
-        self.assertEqual(self.cleanup(), 0)
-        self.memory.invalidate.assert_not_called()
-
-    def test_recent_summary_does_not_protect_expired_session(self):
-        self.expire()
-        self.session.semantic_context_summary = {"summary": "刚生成"}
-        self.db.commit()
-        self.assertEqual(self.cleanup(), 1)
-
-    def test_cleanup_is_batched(self):
-        self.expire()
-        self.new_session(expires_at=self.now - timedelta(seconds=1))
-        self.assertEqual(self.cleanup(batch_size=1), 1)
-        self.assertEqual(self.db.query(ChatSession).count(), 1)
-        self.assertEqual(self.cleanup(batch_size=1), 1)
-
-    def test_redis_failure_does_not_rollback_database_cleanup(self):
-        self.expire()
-        self.memory.invalidate.side_effect = RuntimeError("模拟 Redis 不可用")
-        self.assertEqual(self.cleanup(), 1)
-        self.assertEqual(self.db.query(ChatSession).count(), 0)
-
-
-@unittest.skipUnless(os.getenv("RUN_SESSION_TTL_POSTGRES") == "1", "显式启用隔离 PostgreSQL 回归")
-class PostgreSQLSessionExpiryTests(SessionExpiryTests):
-    def create_engine(self):
-        from core.database import engine as configured_engine
-        self.schema = "会话ttl验证_" + uuid.uuid4().hex
-        with configured_engine.begin() as connection:
-            connection.execute(text(f'CREATE SCHEMA "{self.schema}"'))
-        def drop_schema():
-            with configured_engine.begin() as connection:
-                connection.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
-        self.addCleanup(drop_schema)
-        return create_engine(configured_engine.url,
-                             connect_args={"options": f'-csearch_path={self.schema}'})
-
-    def test_locked_session_is_skipped_until_transaction_finishes(self):
-        self.expire()
-        with self.factory() as locker:
-            locker.query(ChatSession).filter(ChatSession.id == self.session.id).with_for_update().one()
-            self.assertEqual(self.cleanup(), 0)
-        self.assertEqual(self.cleanup(), 1)
-
-
-@unittest.skipUnless(os.getenv("RUN_SESSION_TTL_POSTGRES") == "1", "显式启用隔离 PostgreSQL 迁移回归")
-class PostgreSQLMigrationTests(unittest.TestCase):
-    def test_backfill_timezone_default_and_idempotence(self):
-        from alembic.migration import MigrationContext
-        from alembic.operations import Operations
-        from core.database import engine
-        path = Path(__file__).resolve().parents[1] / "alembic/versions/20261006_0012_会话24小时过期.py"
-        spec = importlib.util.spec_from_file_location("session_ttl_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        schema = "会话过期迁移验证_" + uuid.uuid4().hex
-        now = utc_now()
-        with engine.begin() as connection:
-            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-            for timezone in (False, True):
-                with self.subTest(timezone=timezone):
-                    kind = "TIMESTAMP WITH TIME ZONE" if timezone else "TIMESTAMP WITHOUT TIME ZONE"
-                    connection.execute(text(f'CREATE TABLE chat_sessions (id UUID PRIMARY KEY, created_at {kind}, updated_at {kind})'))
-                    connection.execute(text(f'CREATE TABLE chat_messages (session_id UUID, created_at {kind})'))
-                    session_id, empty_id = uuid.uuid4(), uuid.uuid4()
-                    created = now - timedelta(days=3)
-                    latest = now - timedelta(hours=1)
-                    connection.execute(text('INSERT INTO chat_sessions VALUES (:id, :created, :updated)'),
-                                       [{'id': session_id, 'created': created if timezone else created.replace(tzinfo=None),
-                                         'updated': now if timezone else now.replace(tzinfo=None)},
-                                        {'id': empty_id, 'created': created if timezone else created.replace(tzinfo=None),
-                                         'updated': now if timezone else now.replace(tzinfo=None)}])
-                    connection.execute(text('INSERT INTO chat_messages VALUES (:id, :time)'),
-                                       {'id': session_id, 'time': latest if timezone else latest.replace(tzinfo=None)})
-                    connection.execute(text("SET LOCAL TIME ZONE 'Asia/Singapore'"))
-                    migration.op = Operations(MigrationContext.configure(connection))
-                    migration.upgrade()
-                    rows = dict(connection.execute(text('SELECT id, expires_at FROM chat_sessions')).all())
-                    self.assertEqual(rows[session_id], session_expiry_time(latest))
-                    self.assertEqual(rows[empty_id], session_expiry_time(created))
-                    renewed = now + timedelta(days=2)
-                    connection.execute(text('UPDATE chat_sessions SET expires_at=:time WHERE id=:id'), {'id': session_id, 'time': renewed})
-                    migration.upgrade()
-                    self.assertEqual(connection.execute(text('SELECT expires_at FROM chat_sessions WHERE id=:id'), {'id': session_id}).scalar_one(), renewed)
-                    connection.execute(text('INSERT INTO chat_sessions(id) VALUES (:id)'), {'id': uuid.uuid4()})
-                    self.assertEqual(connection.execute(text('SELECT count(*) FROM chat_sessions WHERE expires_at IS NULL')).scalar(), 0)
-                    migration.downgrade()
-                    connection.execute(text('DROP TABLE chat_messages, chat_sessions'))
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-
 
 class SessionExpirySchedulerTests(unittest.IsolatedAsyncioTestCase):
     def test_cleanup_registered_every_minute(self):

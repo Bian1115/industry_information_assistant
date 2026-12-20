@@ -1,8 +1,10 @@
 # Web Framework
 fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
+starlette>=0.46.0,<2
+uvicorn[standard]==0.52.3
 python-multipart>=0.0.6
 python-dotenv>=1.0.0
+APScheduler>=3.10,<4
 
 # Database
 sqlalchemy>=2.0.0
@@ -15,6 +17,7 @@ redis>=5.0.0
 # Authentication
 python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.4
+bcrypt>=5.0.0,<6
 pydantic[email]>=2.5.0
 
 # AI/LLM
@@ -24,22 +27,31 @@ torch>=2.6,<3
 sentencepiece>=0.2,<1
 tokenizers>=0.21.0,<1
 llama-index>=0.9.0
+llama-index-core>=0.14.23,<0.15
 llama-index-postprocessor-dashscope-rerank>=0.1.0
 # LangGraph 是唯一主链路的执行引擎；下限按本次实际验证的版本锁定。
 # durability="sync"、custom 流与 langgraph.config.get_stream_writer 都需要 1.x。
 langgraph>=1.2.11,<2
+langgraph-checkpoint>=4.1,<5
 # 会话摘要复用消息序列化和裁剪，XML 格式以此实际验证版本为下限。
 langchain-core>=1.5.5,<2
 # 阿里 EnhancedSearch 使用官方 MCP SDK v2，实际验证 2.3.0；独立于 LangChain 工具适配器。
 mcp>=2.3.0,<3
+httpx2>=2.3.0,<3
+jsonschema>=4.20.0,<5
 # 图检查点走 psycopg3 异步连接，不复用 psycopg2 的 SQLAlchemy 会话。
 langgraph-checkpoint-postgres>=3.1.2,<4
 psycopg[binary,pool]>=3.3.6,<4
+psycopg-pool>=3.2.0,<4
 
 # Vector Database
 # Milvus Server 固定为 2.3.3；官方建议 2.3.x 服务端使用 2.3.7 SDK。
 # PyMilvus 2.3.7 依赖的 grpcio 不支持 Python 3.13，评测请使用 Python 3.11。
 pymilvus==2.3.7
+# PyMilvus 2.3.7 使用的 environs 9.5 依赖 marshmallow 3 中的版本接口。
+marshmallow>=3.13,<4
+# PyMilvus 2.3.7 还会从 setuptools 导入 pkg_resources。
+setuptools>=67,<81
 
 # Full-text Search (与 Milvus 组成混合检索)
 elasticsearch>=8.11.0,<9.0.0
@@ -56,9 +68,12 @@ requests>=2.31.0
 
 # Web Scraping & Text Extraction
 beautifulsoup4>=4.12.0
+# 静态网页读取依赖 Trafilatura。其 2.2.0 版本要求 lxml>=6.1.1。
 trafilatura>=2.2.0,<3.0.0
 markdownify>=1.2.3,<2
-lxml>=4.9.0
+lxml>=6.1.1
+# lxml 5.2 起 html.clean 拆为独立包，trafilatura 需要；约束文件只锁版本不负责安装，必须显式声明。
+lxml_html_clean>=0.4.5
 
 # Document Parsing
 PyPDF2>=3.0.0
@@ -66,6 +81,8 @@ python-docx>=1.0.0
 openpyxl>=3.1.0
 markdown>=3.5.0
 alibabacloud_docmind_api20220711>=1.0.0
+alibabacloud-tea-openapi>=0.4.3,<1
+alibabacloud-tea-util>=0.3.13,<1
 
 # Data Processing
 numpy>=1.24.0

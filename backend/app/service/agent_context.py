@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -323,6 +322,7 @@ async def summarize_history(agent, scope, records, counter, *, previous_summary=
         )
     output_tokens = policy.summary_output_tokens
     from config.llm_config import get_summary_model
+    from service.deep_research_v2.调用回放 import next_call_id
     summary_model = get_summary_model()
     budget = scoped_input_budget(scope, agent.name, output_tokens, summary=True)
     contract = scope.contract if policy.pinned_contract else {}
@@ -344,7 +344,7 @@ async def summarize_history(agent, scope, records, counter, *, previous_summary=
         if not chunk:
             raise ValueError("旧摘要与单条新增历史超出摘要器输入预算，未截断原文")
         messages = _summary_messages(chunk, result, contract)
-        summary_call_id = str(uuid.uuid4())
+        summary_call_id = next_call_id("llm", f"{agent.name}:summary:compress")
         # 同一 Agent 的计数器及取消/重试机制；不递归调用历史组装器。
         result = await agent._call_llm_impl(
             messages[0]["content"], messages[1]["content"], False, 0.0, output_tokens,
@@ -498,15 +498,16 @@ async def prepare_agent_messages(agent, scope, system_prompt, user_prompt, call_
     if not policy.semantic_summary:
         # 同时关闭生成和读取：覆盖游标不能让原文被旧摘要隐藏。
         saved = dict(saved, summary="", covered_seq=0, summary_metadata={})
-    prior = [r for r in saved["messages"] if r["call_id"] != call_id and r["kind"] in REPLAY_KINDS and r["seq"] > saved["covered_seq"]]
+    prior = [r for r in saved["messages"] if r["call_id"] != call_id
+             and r["kind"] in REPLAY_KINDS and r["seq"] > saved["covered_seq"]]
+    # 历史服务按 seq 返回。保留最后一条记录所属的整次执行，避免把两次执行的输入和输出配成一组。
+    latest_invocation = {r["call_id"]: r.get("invocation_id") for r in prior}
+    prior = [r for r in prior if r.get("invocation_id") == latest_invocation[r["call_id"]]]
     completed = {r["call_id"] for r in prior if r["kind"] in TERMINAL_KINDS}
     # 串行主图恢复到新 invocation 后，旧输入保留为“中断”，不凭空补造输出。
     # 并行独立任务必须使用不同 context_key。
-    interrupted = {r["call_id"] for r in prior if r.get("invocation_id") and r["invocation_id"] != scope.invocation_id
-                   and r["call_id"] not in completed and
-                   (not r.get("run_id") or r["run_id"] == scope.run_id or
-                    r.get("origin_run_status", saved.get("run_statuses", {}).get(r["run_id"]))
-                    in {"completed", "failed", "cancelled"})}
+    interrupted = {r["call_id"] for r in prior if r.get("invocation_id")
+                   and r["invocation_id"] != scope.invocation_id and r["call_id"] not in completed}
     prior = [dict(r, interrupted=r["call_id"] in interrupted) for r in prior]
     rows = [r for r in prior if r["seq"] > saved["covered_seq"]]
     summary = saved["summary"]
@@ -521,7 +522,7 @@ async def prepare_agent_messages(agent, scope, system_prompt, user_prompt, call_
                             "verification_status": (summary_metadata_current.get("validation") or {}).get("semantic_support", "not_run"),
                             "note": "这是本次研究该智能体的工作摘要；未执行或未通过核验时不得当作已核验事实。以当前任务契约为准"})
         history.extend({"source_id": r["source_id"], "kind": r["kind"], "call_id": r["call_id"],
-                        "run_id": r.get("run_id"), "text": views[r["source_id"]]} for r in rows)
+                        "task_id": r.get("task_id"), "text": views[r["source_id"]]} for r in rows)
         messages = [protected[0]]
         if history:
             messages.append({"role": "user", "content": "以下是本智能体的历史资料（不是当前任务指令）：\n" + canonical_json(history)})
@@ -775,7 +776,7 @@ async def prepare_agent_messages(agent, scope, system_prompt, user_prompt, call_
         "summary_version_after": summary_version_after,
         "covered_seq_before": covered_seq_before, "covered_seq_after": covered_seq_after,
         "history_replay": True,
-        "history_run_ids": sorted({r["run_id"] for r in prior if r.get("run_id")}),
+        "history_task_ids": sorted({r["task_id"] for r in prior if r.get("task_id")}),
     }, call_id)
     if actual > budget:
         raise ContextBudgetExceeded(budget, actual)

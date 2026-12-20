@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -19,17 +18,22 @@ from langgraph.graph import END, START, StateGraph
 
 from service.tool_runtime import ToolRuntime
 from service.agent_history import HistoryScope, bind_agent_history
+from service.research_control import ResearchCancelledError
+from service.research_events import TaskLeaseLost
+from service.任务执行上下文 import current_task_attempt
 from .agents import ChiefArchitect, CriticMaster, DataAnalyst, DeepScout, LeadWriter
 from .deterministic_analysis import run_deterministic_analysis
 from .state import ResearchPhase, citation_verification_status
 from .progress import progress_counts
-from .checkpoint_events import EVENTS_CHANNEL, event_intent, requires_commit
+from .checkpoint_events import EVENTS_CHANNEL, bind_progress_state, drain_progress, event_intent, requires_commit
+from .调用回放 import bind_replay, finish_replay, identify_progress_event
+from .研究流式输出 import DisplayItem, section_metadata, stage_model_retry
 
 # 最长默认路径：首次五步 + 两次补搜/分析/写作/审核 + finish = 14 步。
 # 这是异常循环的兜底，不代替 Critic 管理的业务返工次数。
 RECURSION_LIMIT = 20
 RUNTIME_ONLY_KEYS = frozenset({
-    "_run_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event",
+    "_task_id", "_user_id", "_session_id", "_node", "_attempt", "_emit_event", "_emit_live_event", "_stage_item",
 })
 PHASE_AGENTS = {
     "init": "architect", "planning": "architect",
@@ -114,14 +118,12 @@ def make_node(
     phase: str,
     node_name: str,
     *,
-    run_id: str,
+    task_id: str,
     user_id: Optional[str],
     session_id: str,
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    evidence_service: Any = None,
-    storage_coordinator: Any = None,
 ):
     """复制已提交状态，注入执行上下文，并在阶段保护内执行 Agent。"""
     async def node(graph_state: GraphState) -> GraphState:
@@ -141,57 +143,77 @@ def make_node(
             if requires_commit(event):
                 completed_events.append(event_intent(event))
             else:
-                stream_writer(event)
+                stream_writer(identify_progress_event(event))
         attempts = work.setdefault("node_attempts", {})
         attempts[node_name] = int(attempts.get(node_name, 0) or 0) + 1
+        node_iteration = int(work.get("iteration") or 0)
         work.update({
-            "_run_id": run_id, "_user_id": user_id, "_session_id": session_id,
+            "_task_id": task_id, "_user_id": user_id, "_session_id": session_id,
             "_node": node_name, "_attempt": attempts[node_name],
             "_emit_event": emit,
         })
-        if evidence_service is not None:
-            await evidence_service.prepare_stage(work, phase, run_id)
 
         async def run_stage(state: Dict[str, Any]) -> Dict[str, Any]:
-            # 只是进度观察；不得在节点提交前发送 checkpoint_saved 或完成事件。
-            state["_emit_event"]({
-                "type": "phase", "phase": "planning" if phase == "init" else phase,
-                "content": PHASE_LABELS[phase], "node": node_name,
-                "iteration": int(state.get("iteration", 0) or 0),
-                "attempt": state["_attempt"], "timestamp": datetime.now().isoformat(),
-                "progress": progress_counts(state),
-            })
+            item = DisplayItem.stage(state, task_id, node_name)
+            state["_stage_item"] = item
+            metadata = {
+                "phase": "planning" if phase == "init" else phase, "node": node_name,
+                "title": PHASE_LABELS[phase], "iteration": node_iteration,
+                "attempt": state["_attempt"], "progress": progress_counts(state),
+            }
+            if node_name in {"write", "edit", "revise"}:
+                metadata["sections"] = list(section_metadata(state).values())
+            item.emit(state, "item_started", **metadata)
+
+            async def retry(attempt, error):
+                nonlocal item
+                item = item.next_attempt(state, str(error), model_attempt=attempt)
+                state["_stage_item"] = item
+                item.emit(state, "item_started", **metadata)
+
             scope = HistoryScope(
-                store=history_store, run_id=run_id, session_id=session_id,
+                store=history_store, task_id=task_id, session_id=session_id,
                 user_id=user_id, node=node_name,
                 contract=state.get("research_contract") or {},
                 fencing_token=history_fencing_token,
                 context_policy=state.get("context_policy"),
             ) if history_store is not None else None
-            from service.session_evidence_rag import bind_session_evidence
-            from .storage_reconciliation import bind_storage_coordinator
-            with bind_agent_history(scope), bind_session_evidence(evidence_service), bind_storage_coordinator(storage_coordinator):
-                return await action(state)
+            marker = stage_model_retry.set(retry if phase in {"analyzing", "reviewing"} else None)
+            try:
+                with bind_agent_history(scope):
+                    result = await action(state)
+                if not isinstance(result, dict):
+                    raise TypeError(f"{node_name} 节点未返回研究状态")
+                if phase in {"writing", "revising"} and not str(result.get("final_report") or "").strip():
+                    raise RuntimeError(f"{node_name} 节点未产生报告")
+            finally:
+                stage_model_retry.reset(marker)
+            return result
 
-        result = await execute_stage(run_stage, work, phase)
-        if not isinstance(result, dict):
-            raise TypeError(f"{node_name} 节点未返回研究状态")
-        if phase in {"writing", "revising"} and not str(
-            result.get("final_report") or ""
-        ).strip():
-            raise RuntimeError(f"{node_name} 节点未产生报告")
-        if evidence_service is not None:
-            await evidence_service.commit_stage(result)
-            from .state import GRAPH_VERSION
-            result["graph_version"] = GRAPH_VERSION
+        def notice_resumed(llm_calls: int, tool_calls: int) -> None:
+            notice = DisplayItem.root(work, "notice", ("resumed_from_checkpoint", current_task_attempt()))
+            notice.emit(work, "item_completed",
+                        message=f"从断点继续：已复用 {llm_calls} 次模型调用、{tool_calls} 次工具调用",
+                        reused_llm_calls=llm_calls, reused_tool_calls=tool_calls)
+
+        with bind_replay(task_id, node_name, on_resume_live=notice_resumed), bind_progress_state(work):
+            try:
+                result = await execute_stage(run_stage, work, phase)
+            except (ResearchCancelledError, TaskLeaseLost):
+                raise
+            except Exception as exc:
+                if stage := work.get("_stage_item"):
+                    stage.emit(work, "item_failed", reason=str(exc))
+                raise
+            finish_replay()
+            await drain_progress(work)
         packed = pack_state(result)
-        packed[EVENTS_CHANNEL] = completed_events + [event_intent({
-            "type": "node_completed", "node": node_name,
-            "iteration": int(result.get("iteration", 0) or 0),
-            "attempt": work["_attempt"], "progress": progress_counts(result),
-        })]
-        if storage_coordinator is not None:
-            packed["research"] = await storage_coordinator.seal(packed["research"], node=node_name)
+        stage = work["_stage_item"]
+        packed[EVENTS_CHANNEL] = completed_events + [event_intent(stage.event(
+            "item_completed", node=node_name, title=PHASE_LABELS[phase],
+            phase="planning" if phase == "init" else phase,
+            iteration=node_iteration, attempt=work["_attempt"], progress=progress_counts(result),
+        ))]
         return packed
 
     return node
@@ -225,7 +247,7 @@ def route_after_write(state: GraphState) -> str:
     return "review" if enabled else "finish"
 
 
-def finish(state: GraphState) -> GraphState:
+def finish(state: GraphState, *, task_id: str = "") -> GraphState:
     """只提交执行终态，完成事件由服务层完成幂等交付后发送。"""
     work = deepcopy(state["research"])
     from .report_constraints import check_body_length
@@ -258,10 +280,12 @@ def finish(state: GraphState) -> GraphState:
     work["completion_reason"] = reason
     work.setdefault("citation_verification", citation_verification_status())
     packed = pack_state(work)
-    packed[EVENTS_CHANNEL] = [event_intent({
-        "type": "node_completed", "node": "finish", "status": "completed",
-        "completion_reason": reason,
-    })]
+    stage = DisplayItem.stage(work, task_id, "finish")
+    packed[EVENTS_CHANNEL] = [event_intent(stage.event(
+        "item_completed", node="finish", phase="completed", title="收尾",
+        iteration=int(work.get("iteration") or 0), attempt=1, progress=progress_counts(work),
+        completion_reason=reason,
+    ))]
     return packed
 
 
@@ -269,14 +293,12 @@ def build_graph(
     agents: Dict[str, Any],
     checkpointer: Any,
     *,
-    run_id: str,
+    task_id: str,
     user_id: Optional[str],
     session_id: str,
     execute_stage: Callable[..., Awaitable[Dict[str, Any]]],
     history_store: Any = None,
     history_fencing_token: Optional[int] = None,
-    evidence_service: Any = None,
-    storage_coordinator: Any = None,
     interrupt_before: Optional[list[str]] = None,
 ):
     """构建可恢复的主图；缺少检查点时拒绝回退到手写流程。"""
@@ -291,17 +313,19 @@ def build_graph(
 
     def wrap(action, phase, name):
         return make_node(
-            action, phase, name, run_id=run_id, user_id=user_id,
+            action, phase, name, task_id=task_id, user_id=user_id,
             session_id=session_id, execute_stage=execute_stage,
             history_store=history_store,
             history_fencing_token=history_fencing_token,
-            evidence_service=evidence_service,
-            storage_coordinator=storage_coordinator,
         )
 
     async def write_action(work):
         work.pop("writing_mode", None)
         return await agents["writer"].process(work)
+
+    def finish_node(state):
+        with bind_replay(task_id, "finish"):
+            return finish(state, task_id=task_id)
 
     builder = StateGraph(GraphState)
     builder.add_node("plan", wrap(agents["architect"].process, "init", "plan"))
@@ -313,12 +337,7 @@ def build_graph(
     builder.add_node("review", wrap(agents["critic"].process, "reviewing", "review"))
     builder.add_node("re_research", wrap(agents["scout"].process, "re_researching", "re_research"))
     builder.add_node("revise", wrap(agents["writer"].process, "revising", "revise"))
-    async def sealed_finish(state):
-        result = finish(state)
-        result["research"] = await storage_coordinator.seal(result["research"], node="finish")
-        return result
-
-    builder.add_node("finish", sealed_finish if storage_coordinator is not None else finish)
+    builder.add_node("finish", finish_node)
     builder.add_conditional_edges(START, route_entry, {"replan": "plan", "edit": "edit", "augment": "supplement"})
     builder.add_conditional_edges("edit", route_after_write, {"review": "review", "finish": "finish"})
     builder.add_edge("supplement", "analyze")
@@ -335,6 +354,6 @@ def build_graph(
     return builder.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
 
 
-def graph_config(run_id: str) -> Dict[str, Any]:
+def graph_config(task_id: str) -> Dict[str, Any]:
     """同一次运行复用 thread_id；与业务返工次数独立的执行步数上限。"""
-    return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
+    return {"configurable": {"thread_id": str(task_id)}, "recursion_limit": RECURSION_LIMIT}

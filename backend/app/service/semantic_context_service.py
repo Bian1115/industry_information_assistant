@@ -17,15 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from core.time_utils import as_utc, utc_now
-from models.chat import ChatMessage, ChatSession, MemoryJob
+from models.chat import ChatMessage, ChatSession
 from service.session_summarization import SessionSummarizer, SessionSummaryConfig, summary_message
 from prompts.session_summary import PROMPT_VERSION as ROLLING_PROMPT_VERSION
 
 
 logger = logging.getLogger(__name__)
 
-SEMANTIC_JOB_TYPE = "semantic_context"
-ACTIVE_JOB_STATUSES = ("pending", "running", "retry")
 LEGACY_PROMPT_VERSION = "semantic-context-v1"
 
 SemanticCategory = Literal[
@@ -339,7 +337,6 @@ def prepare_semantic_context(
                         session.semantic_context_last_message_id = _as_uuid(last["id"])
                         session.semantic_context_model = state.model
                         session.semantic_context_status = "ready"
-                        session.semantic_context_last_error = None
                         session.semantic_context_updated_at = utc_now()
                         db.flush()
                     db.commit()
@@ -372,19 +369,3 @@ def prepare_semantic_context(
         semantic_context_version=state.version, last_message_id=last_id,
         metrics=metrics, config_fingerprint=service.config.fingerprint,
     )
-
-
-def enqueue_semantic_context_if_due(db, user_id, session_id, *, force=False):
-    """滚动摘要改为模型调用前执行；不再创建回应后的异步摘要任务。"""
-    return None
-
-
-def execute_semantic_context_job(db: Session, job: MemoryJob) -> ChatSession:
-    """旧 Outbox 任务安全退役，禁止覆盖新策略摘要或推进覆盖游标。"""
-    session = db.query(ChatSession).filter(
-        ChatSession.id == job.session_id, ChatSession.user_id == job.user_id,
-    ).first()
-    if not session:
-        raise RuntimeError("语义摘要任务的会话与用户不匹配")
-    logger.info("忽略旧会话摘要任务 %s；摘要现由模型调用前准备", job.id)
-    return session

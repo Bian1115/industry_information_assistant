@@ -27,6 +27,7 @@ async def summarize_prose_first(agent, scope, records, counter, *, previous_summ
     from service.agent_context import scoped_input_budget, source_text
     from service.claimify import generate_prose, prose_messages, saved_prose
     from service.context_policy import policy_for_scope
+    from service.deep_research_v2.调用回放 import next_call_id
     from service.summary_hierarchy import BATCH_POLICY, fragments_for_records, hierarchical_summary
 
     policy = policy_for_scope(scope, agent.name)
@@ -47,7 +48,7 @@ async def summarize_prose_first(agent, scope, records, counter, *, previous_summ
 
     async def call_stage(messages, stage):
         nonlocal input_context
-        call_id = str(uuid.uuid4())
+        call_id = next_call_id("llm", f"{agent.name}:summary:{stage}")
         context = None
         if settings.claimify_enabled:
             from service.summary_input_context import number_input_context

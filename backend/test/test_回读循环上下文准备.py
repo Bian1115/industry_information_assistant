@@ -5,7 +5,6 @@ import asyncio
 import json
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -21,6 +20,7 @@ from service.verification_checks import source_type
 from service.verification_trace import read_links
 from test_智能体独立历史 import CharCounter, MemoryStore, make_agent, summary_text
 from test_逐智能体压缩配置 import policy
+from test_流式步骤4模型调用 import sdk_stream
 
 MEASUREMENTS = []
 EMPTY_SUMMARY = ("## SESSION INTENT\nNone\n\n## SUMMARY\nNone\n\n## ARTIFACTS\nNone"
@@ -28,7 +28,7 @@ EMPTY_SUMMARY = ("## SESSION INTENT\nNone\n\n## SUMMARY\nNone\n\n## ARTIFACTS\nN
 
 
 def response(text):
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], usage=None)
+    return sdk_stream(text)
 
 
 class ReadLoopContextTests(unittest.IsolatedAsyncioTestCase):

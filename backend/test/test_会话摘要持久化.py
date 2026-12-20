@@ -17,11 +17,12 @@ from unittest.mock import patch
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND / "app"))
 
+from models.task import Task
 from models.chat import ChatMessage, ChatSession
 from models.user import User
 from service.semantic_context_service import (
-    SemanticContextError, SemanticContextService, execute_semantic_context_job,
-    enqueue_semantic_context_if_due, prepare_semantic_context,
+    SemanticContextError, SemanticContextService,
+    prepare_semantic_context,
 )
 from service.session_summarization import SessionSummaryConfig
 from test_会话滚动摘要 import FakeTokenCounter
@@ -51,6 +52,7 @@ class SessionSummaryPostgresTests(unittest.TestCase):
         with cls.engine.begin() as db:
             User.__table__.create(db)
             ChatSession.__table__.create(db)
+            Task.__table__.create(db)
             ChatMessage.__table__.create(db)
 
     @classmethod
@@ -157,17 +159,6 @@ class SessionSummaryPostgresTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(ChatSession, self.session_id).semantic_context_version, 1)
 
-    def test_old_queued_job_cannot_overwrite_rolling_summary(self):
-        self.prepare()
-        with self.sessions() as db:
-            session = db.get(ChatSession, self.session_id)
-            previous = dict(session.semantic_context_summary)
-            execute_semantic_context_job(db, SimpleNamespace(id=uuid.uuid4(), user_id=self.user_id,
-                session_id=self.session_id, payload={"message_ids": [str(self.message_ids[-1])]}))
-            self.assertIsNone(enqueue_semantic_context_if_due(db, str(self.user_id), str(self.session_id)))
-            db.commit()
-            self.assertEqual(db.get(ChatSession, self.session_id).semantic_context_summary, previous)
-            self.assertEqual(db.get(ChatSession, self.session_id).semantic_context_last_message_id, self.message_ids[9])
 
     def test_other_user_cannot_read_or_summarize_this_session(self):
         with self.sessions() as db:

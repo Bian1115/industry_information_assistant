@@ -22,7 +22,7 @@ async function loadApi(path) {
   return load(compile(await readFile(new URL(path, import.meta.url), 'utf8'))
     .replace(/import \{ request \} from ['"]\.\/request['"];?/, 'const request = globalThis.__parallelResearchRequest;'))
 }
-const { getMedicalResearch } = await loadApi('../src/api/medical.ts')
+const { getResearchBundle } = await loadApi('../src/api/session.ts')
 const { getResearchRunState } = await loadApi('../src/api/session.ts')
 
 function deferredAdapter() {
@@ -40,13 +40,13 @@ function deferredAdapter() {
 }
 
 for (const [name, calls] of [
-  ['页面资料读取和恢复状态读取并发时均成功', [getMedicalResearch, getResearchRunState]],
-  ['恢复状态先请求时不会被页面资料读取取消', [getResearchRunState, getMedicalResearch]],
-  ['自动刷新和手动重新读取并发时均成功', [getMedicalResearch, getMedicalResearch]],
+  ['页面资料读取和恢复状态读取并发时均成功', [getResearchBundle, getResearchRunState]],
+  ['恢复状态先请求时不会被页面资料读取取消', [getResearchRunState, getResearchBundle]],
+  ['自动刷新和手动重新读取并发时均成功', [getResearchBundle, getResearchBundle]],
 ]) {
   test(name, async () => {
     const pending = deferredAdapter()
-    const outcomes = Promise.allSettled(calls.map(fn => fn('parallel-run')))
+    const outcomes = Promise.allSettled(calls.map(fn => fn('session', 'parallel-run')))
     await new Promise(resolve => setImmediate(resolve))
     pending.forEach(item => item.finish())
     const results = await outcomes
@@ -54,7 +54,7 @@ for (const [name, calls] of [
     assert.equal(pending.length, 2)
     for (let i = 0; i < results.length; i++) {
       const value = results[i].value
-      assert.equal(calls[i] === getMedicalResearch ? value.final_report : value.data.state.draft.final_report, '已保存内容')
+      assert.equal(calls[i] === getResearchBundle ? value.final_report : value.data.state.draft.final_report, '已保存内容')
     }
   })
 }
@@ -67,6 +67,6 @@ test('真实HTTP错误和网络错误继续抛出，不能伪装成读取成功'
         undefined, status ? { status, data: { detail: '读取被拒绝' }, config, headers: {} } : undefined)
       throw error
     }
-    await assert.rejects(getMedicalResearch('failure-run'), e => e === error)
+    await assert.rejects(getResearchBundle('session', 'failure-run'), e => e === error)
   }
 })

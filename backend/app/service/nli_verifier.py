@@ -1,4 +1,4 @@
-"""Qwen三分类NLI：只核验引用对最终分句的支持，不判断医学真实性或遗漏。"""
+"""API三分类NLI：只核验引用对最终分句的支持，不判断医学真实性或遗漏。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from service.context_policy import NLISettings
+from service.context_policy import NLISettings, REMOTE_NLI_MODELS
 
 WEIGHTS_SHA256 = "65af59b1ff4450b09ecbf13ca35c840dbf038b26ff8e10e5ea89ca724828ed1e"
 _INFERENCE_LOCK = threading.Lock()
@@ -53,7 +53,7 @@ def execution_error(exc):
 
 
 def pair_fits(model, premise, claim, settings):
-    if isinstance(model, QwenNLI):
+    if isinstance(model, RemoteNLI):
         return model.count_pairs([(premise, claim)]) <= model.input_limit(settings)
     # 历史离线工具和机制测试仍可使用原模型的分词接口。
     limit = min(settings.max_length, model.model.config.max_position_embeddings)
@@ -149,12 +149,12 @@ def get_local_nli(directory, revision):
 
 
 def get_nli(settings):
-    if settings.model_id != "qwen3-max":
-        raise RetiredNLIBackendError("mDeBERTa核验后端已停用；请用qwen3-max配置创建新运行")
-    return QwenNLI()
+    if settings.model_id not in REMOTE_NLI_MODELS:
+        raise RetiredNLIBackendError("mDeBERTa核验后端已停用；请用当前 API 核验模型配置创建新运行")
+    return RemoteNLI()
 
 
-class QwenNLI:
+class RemoteNLI:
     """每次只发送当前证据/论断；按实际消息预算组批，不注入智能体历史。"""
 
     def __init__(self):
@@ -174,6 +174,8 @@ class QwenNLI:
 
     @staticmethod
     def input_limit(settings):
+        # 本地计数仍使用 Qwen 分词器作保守预估，不代表 DeepSeek 的实际 usage。
+        # 保留原来的输入控制区间；这里不是对 DeepSeek 模型上下文上限的声明。
         return min(settings.max_length, 258048, 262144 - settings.output_tokens - settings.safety_tokens)
 
     @staticmethod
@@ -203,7 +205,7 @@ class QwenNLI:
                                        "score_method": "llm_self_reported_v1"}
             return [indexed[i] for i in range(count)]
         except (ValueError, TypeError, KeyError) as exc:
-            raise NLIResponseError("Qwen NLI返回格式不合法：" + str(exc)) from exc
+            raise NLIResponseError("API NLI返回格式不合法：" + str(exc)) from exc
 
     def predict(self, pairs, settings):
         results = [None] * len(pairs)
@@ -216,11 +218,9 @@ class QwenNLI:
                 eligible.append((i, pair, length))
         if not eligible:
             return results
-        from config.llm_config import LLMConfig
+        from service.nli_api import resolve_nli_api
         from service.llm_client import create_openai_client
-        config = LLMConfig()
-        if not config.api_key:
-            raise ValueError("Qwen NLI缺少DASHSCOPE_API_KEY")
+        config = resolve_nli_api(settings.model_id)
         deadline = time.monotonic() + settings.timeout_seconds
         with create_openai_client(api_key=config.api_key, base_url=config.base_url,
                                   read_timeout=settings.timeout_seconds, max_retries=0) as client:
@@ -236,21 +236,23 @@ class QwenNLI:
                 messages = self.messages([e[1] for e in batch])
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError("Qwen NLI核验超过总时间预算")
+                    raise TimeoutError("API NLI核验超过总时间预算")
                 response = client.chat.completions.create(
-                    model="qwen3-max", messages=messages, temperature=0,
+                    model=settings.model_id, messages=messages, temperature=0,
                     max_tokens=settings.output_tokens, response_format={"type": "json_object"},
-                    extra_body={"enable_thinking": False}, timeout=remaining,
+                    extra_body=config.extra_body, timeout=remaining,
                 )
                 choice = response.choices[0]
                 if choice.finish_reason != "stop":
-                    raise NLIResponseError("Qwen NLI输出未完整结束：" + str(choice.finish_reason))
+                    raise NLIResponseError("API NLI输出未完整结束：" + str(choice.finish_reason))
                 predictions = self.parse_response(choice.message.content, len(batch))
                 call_index = len(self.calls)
-                self.calls.append({"model": "qwen3-max", "response_model": response.model,
+                self.calls.append({"model": settings.model_id, "response_model": response.model,
+                                   "provider": config.provider, "base_url": config.base_url,
                                    "request_id": response.id, "input_sha256": hashlib.sha256(
                                        json.dumps(messages, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
                                    "estimated_input_tokens": self.counter.count_messages(messages),
+                                   "token_estimator": "qwen_tokenizer",
                                    "usage": response.usage.model_dump() if response.usage else None,
                                    "finish_reason": choice.finish_reason, "pair_count": len(batch)})
                 for (i, _, length), prediction in zip(batch, predictions):
@@ -260,13 +262,13 @@ class QwenNLI:
 
 def backend_metadata(model, settings):
     return {"model_id": settings.model_id, "revision": settings.revision,
-            "settings": settings.model_dump(), "device": "remote_api" if settings.model_id == "qwen3-max" else "cpu",
-            "dtype": None if settings.model_id == "qwen3-max" else "float32",
-            "api_calls": model.calls if isinstance(model, QwenNLI) else []}
+            "settings": settings.model_dump(), "device": "remote_api" if settings.model_id in REMOTE_NLI_MODELS else "cpu",
+            "dtype": None if settings.model_id in REMOTE_NLI_MODELS else "float32",
+            "api_calls": model.calls if isinstance(model, RemoteNLI) else []}
 
 
 def evidence_confidence(result, settings):
-    """最大分类分数未经校准；Qwen自评分数与本地softmax明确区分。"""
+    """最大分类分数未经校准；API模型自评分数与本地softmax明确区分。"""
     if result["status"] != "scored":
         return {"predicted_label": None, "confidence": None, "needs_review": True,
                 "review_reasons": ["not_scored"]}
@@ -339,7 +341,7 @@ def aggregate_claims(claims, predictions, settings):
     accepted = all(item["status"] in {"supported", "unverified"} for item in results)
     return {"status": "passed" if accepted else "rejected", "claims": results,
             "execution_status": "completed" if completed_execution([e for c in results for e in c["evidence"]]) else "incomplete",
-            "confidence_method": "min_pair_max_llm_self_reported_v1" if settings.model_id == "qwen3-max" else "min_pair_max_softmax_v1",
+            "confidence_method": "min_pair_max_llm_self_reported_v1" if settings.model_id in REMOTE_NLI_MODELS else "min_pair_max_softmax_v1",
             "confidence_calibration": "not_calibrated",
             "review_confidence_threshold": settings.review_confidence_threshold,
             "needs_review": any(item["needs_review"] for item in results),
@@ -359,8 +361,8 @@ def verify_claims_sync(claims, settings):
         started = time.monotonic()
         # 即使没有引用，也拒绝再次执行旧后端配置；空证据不发API请求。
         model = get_nli(settings) if pairs else None
-        if settings.model_id != "qwen3-max":
-            raise RetiredNLIBackendError("mDeBERTa核验后端已停用；请用qwen3-max配置创建新运行")
+        if settings.model_id not in REMOTE_NLI_MODELS:
+            raise RetiredNLIBackendError("mDeBERTa核验后端已停用；请用当前 API 核验模型配置创建新运行")
         predictions = []
         expanded, plans = [], []
         for item in claims:

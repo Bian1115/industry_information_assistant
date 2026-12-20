@@ -96,7 +96,7 @@ def build_tool_call_context(
     tool_metadata.update(metadata or {})
     return ToolCallContext(
         session_id=str(state.get("session_id") or "") or None,
-        run_id=str(state.get("_run_id") or state.get("session_id") or "") or None,
+        task_id=str(state.get("_task_id") or "") or None,
         user_id=str(state.get("_user_id") or "") or None,
         approved=approved,
         metadata=tool_metadata,

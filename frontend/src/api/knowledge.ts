@@ -82,7 +82,7 @@ export function deleteKnowledgeBase(kbId: string) {
 export function uploadDocument(kbId: string, file: File) {
   const formData = new FormData()
   formData.append('file', file)
-  return request.post<{ status: string; id: string; filename: string; process_status: string; message: string }>(
+  return request.post<{ id: string; filename: string; process_status: string; message: string }>(
     `/knowledge-bases/${kbId}/documents`,
     formData,
     {

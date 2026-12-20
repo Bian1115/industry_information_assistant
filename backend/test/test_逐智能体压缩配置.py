@@ -93,7 +93,7 @@ class SettingsTests(unittest.TestCase):
             self.assertIsNone(selected_policy().agent_compression)
 
     def test_api_accepts_partial_typed_overrides_and_rejects_unknown_agents(self):
-        from router.research_router import ResearchRequest
+        from service.任务提交服务 import ResearchRequest
         params = {"query": "研究", "session_id": "00000000-0000-0000-0000-000000000001",
                   "turn_id": "00000000-0000-0000-0000-000000000002"}
         value = ResearchRequest(**params, agent_compression={"LeadWriter": {"enabled": True}})
@@ -218,21 +218,18 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("嵌套字段", view)
         json.loads(view)
 
-    async def test_writer_revision_template_externalizes_old_body_but_keeps_feedback(self):
-        from service.deep_research_v2.agents.writer import LeadWriter
+    async def test_writer_isolated_input_does_not_replay_old_body_or_feedback(self):
+        from service.agent_context import isolated_agent_input
         root = policy().with_agent_compression({"LeadWriter": {"enabled": True,
             "reference_materials": True, "artifact_offload": False, "semantic_summary": False}})
         scope = self.scope(root)
-        original = LeadWriter.SECTION_REVISION_PROMPT.format(query="当前研究", section_id="sec_1",
-            section_title="项目", original_content="旧章节全文" * 12000, feedback="修改要求：保留审阅意见",
-            new_info="补充事实", claim_evidence="[]", claim_instructions="引用要求", min_section_chars=600,
-            max_section_chars=1200)
-        row = await self.append(scope, "LeadWriter", original)
-        messages = await self.prepare(scope, "LeadWriter", "本轮原章节正文和证据")
-        self.assertIn("修改要求：保留审阅意见", messages[1]["content"])
-        self.assertNotIn("旧章节全文" * 5, messages[1]["content"])
-        self.assertIn(row["source_id"], messages[1]["content"])
-        self.assertIn("本轮原章节正文和证据", messages[-1]["content"])
+        await self.append(scope, "LeadWriter", "旧章节全文" * 12000 + "旧修改意见")
+        with isolated_agent_input():
+            messages = await self.prepare(scope, "LeadWriter", "本轮全部章节与当前意见")
+        sent = str(messages)
+        self.assertNotIn("旧章节全文", sent)
+        self.assertNotIn("旧修改意见", sent)
+        self.assertIn("本轮全部章节与当前意见", sent)
 
 
 if __name__ == "__main__":

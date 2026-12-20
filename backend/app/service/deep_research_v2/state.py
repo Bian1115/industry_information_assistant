@@ -8,18 +8,17 @@ DeepResearch V2.0 - 状态管理模块
 使用 TypedDict 确保类型安全，与 LangGraph 完美兼容。
 """
 
-import uuid
-from typing import TypedDict, List, Dict, Any, Optional, Literal, Tuple, NotRequired
+from typing import TypedDict, List, Dict, Any, Optional, Literal, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
+from service.agent_history import content_hash
 from .source_scope import normalize_allowed_domains
-from .hypothesis_policy import resolve_hypothesis_enabled
 
 # 图拓扑与状态字段的版本号。恢复时用它判断旧检查点能否直接续跑；
-# 改变节点、边或必需字段时必须同时升版本；service显式适配无路由配置的v1恢复。
-GRAPH_VERSION = "single-main-v7-review-4d-100"
+# 改变证据契约必须同时升级版本；旧版本只允许查看历史报告。
+GRAPH_VERSION = "outline-evidence-v1-review-3d"
 
 
 class ResearchPhase(str, Enum):
@@ -52,7 +51,7 @@ class Section:
 
 @dataclass
 class Fact:
-    """结构化事实；假设关联与极性只保存在 HypothesisEvidence 中。"""
+    """唯一事实证据：程序绑定来源版本、原句摘录与大纲章节。"""
     id: str
     content: str
     source_id: str                         # 关联 raw_sources 中唯一原文记录
@@ -61,18 +60,19 @@ class Fact:
     related_sections: List[str] = field(default_factory=list)  # 关联章节ID
     metadata: Dict[str, Any] = field(default_factory=dict)
     document_id: Optional[str] = None       # 正文版本编号
-    sentence_ids: List[str] = field(default_factory=list)  # 支持句编号，原句按来源索引回读
+    sentence_ids: List[str] = field(default_factory=list)
+    content_sha256: str = ""
+    source_url: str = ""
+    source_title: str = ""
+    requirement_ids: List[str] = field(default_factory=list)
+    supporting_quotes: List[Dict[str, Any]] = field(default_factory=list)
+    quote_sha256: str = ""
+    scope: Dict[str, Any] = field(default_factory=dict)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    extraction_status: str = "pending"
+    support_status: str = "not_checked"
 
 
-class HypothesisEvidence(TypedDict):
-    """事实—假设关系。一个 fact_id 可对应多条不同 hypothesis_id 的关系。"""
-    id: str
-    fact_id: str
-    hypothesis_id: str
-    evidence_type: Literal["supports", "refutes", "inconclusive"]
-    summary: str
-    evidence_quote: str
-    recorded_at: str
 
 
 @dataclass
@@ -146,10 +146,9 @@ class ResearchState(TypedDict):
     original_query: str                     # 本轮用户原话
     resolved_query: str                     # 结合历史补全后的独立研究问题
     conversation_context: List[Dict[str, Any]]  # 当前会话近期上下文
-    memory_context: List[Dict[str, Any]]     # 语义召回的长期记忆
     context_resolution: Dict[str, Any]       # 指代消解与上下文审计信息
     context_policy: Dict[str, Any]           # 创建运行时冻结的压缩配置及哈希；续跑沿用
-    parent_run_id: Optional[str]
+    parent_task_id: Optional[str]
     parent_checkpoint_id: Optional[str]
     parent_report_hash: str
     session_parent: Dict[str, Any]
@@ -181,9 +180,6 @@ class ResearchState(TypedDict):
     mind_map: Dict[str, Any]                # 知识图谱/思维导图
     key_entities: List[str]                 # 关键实体
     research_questions: List[str]           # 待研究的子问题
-    hypotheses: List[Dict[str, Any]]        # 研究假设（假设驱动研究）
-    hypothesis_enabled: bool               # 每次运行冻结，默认开启；独立于引用核验
-    hypothesis_evidence: List[HypothesisEvidence]  # 事实—假设关系账本，极性的唯一来源
     knowledge_graph: Dict[str, Any]         # 知识图谱 {nodes: [], edges: []}
     research_contract: Dict[str, Any]       # 研究需求契约（实体/指标/年份/来源/验收口径）
 
@@ -191,9 +187,6 @@ class ResearchState(TypedDict):
     facts: List[Dict[str, Any]]             # 结构化事实库
     data_points: List[Dict[str, Any]]       # 数据点
     raw_sources: List[Dict[str, Any]]       # 启用会话RAG时仅来源引用；离线兼容入口使用本地来源
-    evidence_space: Dict[str, Any]         # 会话临时库定位；正文和证据块保存在库中
-    storage_protocol: NotRequired[str]     # 旧检查点缺省；新产物使用独立的依赖协议版本
-    storage_manifest: NotRequired[Dict[str, Any]]  # 与节点/章节结果一起持久化的不可变依赖清单
     research_material_context: List[Dict[str, Any]]  # 本轮规划的有界段落/表格视图，仅运行期使用
     evidence_rag_metrics: List[Dict[str, Any]]       # 入库、两层召回与请求预算测量
     retrieved_citation_bindings: List[Dict[str, Any]] # 可回读的引用候选，不代表核验通过
@@ -211,6 +204,8 @@ class ResearchState(TypedDict):
     insights: List[str]                     # 数据洞察
 
     # 写作输出
+    writer_feedback_responses: List[Dict[str, Any]]  # 模型自主选择位置的本轮意见回应
+    writer_synthesis_feedback: List[Dict[str, Any]]  # 等待首尾处理的意见
     draft_sections: Dict[str, str]          # 章节草稿 {section_id: content}
     section_claims: Dict[str, List[Dict[str, Any]]]  # 各章待核验的论断与原文引用声明
     synthesis_claims: List[Dict[str, Any]]   # 摘要、结论与展望的引用声明
@@ -219,7 +214,6 @@ class ResearchState(TypedDict):
     report_claim_extraction: Dict[str, Any]   # 独立提取单元覆盖与调用轨迹
     final_report: str                       # 最终报告
     references: List[Dict[str, Any]]        # 参考文献
-    conclusion_evidence_map: List[Dict[str, Any]]  # 结论 -> 假设 -> 正反/不确定证据映射
 
     # 审核反馈
     critic_feedback: List[Dict[str, Any]]   # 评论家反馈
@@ -276,8 +270,8 @@ def create_initial_state(
     allowed_domains: List[str],
     research_context: Optional[Dict[str, Any]] = None,
     max_iterations: int = 2,
-    hypothesis_enabled: Optional[bool] = None,
     critic_enabled: bool = True,
+    max_total_searches: int = 0,
 ) -> ResearchState:
     """创建唯一主链路的初始状态
 
@@ -287,6 +281,7 @@ def create_initial_state(
         allowed_domains: 后端解析并验证过的允许搜索网站；空列表表示全网，运行期固定不变
         research_context: 指代消解与多轮上下文
         max_iterations: 业务返工上限（审核不通过时最多返工几轮）
+        max_total_searches: 本轮搜索次数上限，0 表示不限；状态保存后续跑沿用该值
     """
     if type(critic_enabled) is not bool:
         raise ValueError("critic_enabled 必须是布尔值")
@@ -305,12 +300,10 @@ def create_initial_state(
         original_query=original_query,
         resolved_query=resolved_query,
         conversation_context=list(context.get("conversation_context") or []),
-        memory_context=list(context.get("memory_context") or []),
         context_resolution={
             key: context.get(key)
             for key in (
                 "is_follow_up",
-                "used_memory_ids",
                 "assumptions",
                 "unresolved_references",
                 "token_counts",
@@ -324,9 +317,9 @@ def create_initial_state(
         max_iterations=max(0, int(max_iterations)),
         critic_enabled=critic_enabled,
         search_budget={
-            "limit": 20,
+            "limit": max(0, int(max_total_searches)),
             "used": 0,
-            "remaining": 20,
+            "remaining": max_total_searches if max_total_searches > 0 else None,
             "exhausted": False,
             "skipped": 0,
             "queries": [],
@@ -335,9 +328,6 @@ def create_initial_state(
         mind_map={},
         key_entities=[],
         research_questions=[],
-        hypotheses=[],  # 假设驱动研究
-        hypothesis_enabled=resolve_hypothesis_enabled(hypothesis_enabled),
-        hypothesis_evidence=[],
         knowledge_graph={"nodes": [], "edges": []},  # 知识图谱
         research_contract={},
         facts=[],
@@ -367,10 +357,11 @@ def create_initial_state(
         report_claim_extraction={},
         final_report="",
         references=[],
-        conclusion_evidence_map=[],
         critic_feedback=[],
         critic_history=[],
         writer_revision_records=[],
+        writer_feedback_responses=[],
+        writer_synthesis_feedback=[],
         revision_original_sections={},
         issue_search_results={},
         unresolved_issues=0,
@@ -446,7 +437,7 @@ def data_point_key(
     """
     生成数据点的去重键（canonical key / 规范化键）
 
-    直接比较两个数据点的 dict 是没用的：它们的 id 是随机生成的、confidence 由
+    直接比较两个数据点的 dict 是没用的：它们的 id 由内容派生、confidence 由
     LLM 每次现打、字段数量还可能不一样，所以 a == b 几乎永远是 False。
     这里只挑"决定身份"的五个字段，并把它们捏成统一形状，让写法不同但含义
     相同的数据点得到同一个键。
@@ -473,6 +464,16 @@ def data_point_key(
         value = str(raw_value).strip().lower()
 
     return (entity, name, year, unit, value)
+
+
+def _available_content_id(prefix, content, used_ids):
+    base = prefix + content_hash(content)[:8]
+    candidate = base
+    serial = 2
+    while candidate in used_ids:
+        candidate = f"{base}_{serial}"
+        serial += 1
+    return candidate
 
 
 def add_data_points(
@@ -507,6 +508,7 @@ def add_data_points(
 
     bucket = state["data_points"]
     existing_keys = {data_point_key(dp) for dp in bucket}
+    existing_ids = {str(dp.get("id") or "") for dp in bucket}
 
     added = 0
     skipped = 0
@@ -530,11 +532,13 @@ def add_data_points(
         dp.setdefault("year", None)
         dp.setdefault("source", "")
         dp.setdefault("confidence", 0.5)
-        # id 一律重新发号
-        dp["id"] = f"dp_{uuid.uuid4().hex[:8]}"
+        # 用补齐后的内容发号，忽略模型给出的临时 ID。
+        content = {key: value for key, value in dp.items() if key != "id"}
+        dp["id"] = _available_content_id("dp_", content, existing_ids)
 
         bucket.append(dp)
         existing_keys.add(key)
+        existing_ids.add(dp["id"])
         added += 1
 
     return (added, skipped)
@@ -657,7 +661,8 @@ def normalize_graph_nodes(
 
         node_id = str(node.get("id") or "").strip()
         if not node_id or node_id in seen_ids:
-            node_id = f"node_{uuid.uuid4().hex[:8]}"
+            content = {key: value for key, value in node.items() if key not in {"id", "discovered_at"}}
+            node_id = _available_content_id("node_", content, seen_ids)
         node["id"] = node_id
 
         result.append(node)

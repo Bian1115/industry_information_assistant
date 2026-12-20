@@ -4,3 +4,5 @@
  */
 
 export * from './enum'
+
+export const 证据默认显示条数 = 2

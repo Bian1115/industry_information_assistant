@@ -188,11 +188,8 @@ def sentence_records(source: Mapping[str, Any]) -> list[dict]:
 
 
 def source_available(source: Mapping[str, Any]) -> bool:
-    """已入库的来源引用沿用准入元数据，正文仅由RAG按需提供。"""
-    if source.get("evidence_document_ref"):
-        return bool(source.get("document_id") and source.get("content_sha256")
-                    and source.get("rag_usable") is True)
-    return source_usable(source)
+    return bool(source.get("document_id") and source.get("content_sha256")
+                and source.get("extraction_status") in {"completed", "partial"})
 
 
 def source_usable(source: Mapping[str, Any]) -> bool:

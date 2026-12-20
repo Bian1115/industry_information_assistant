@@ -2,8 +2,16 @@
 # 未经授权，禁止转售或仿制。
 
 from contextlib import asynccontextmanager
+from pathlib import Path
+import sys
+
+# 模型调用记录等运行时代码在 backend/eval/ 下；按 README 以 `python app/app_main.py` 启动时，
+# 只有 backend/app 在模块搜索路径中，需补上 backend/。
+_BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if _BACKEND_DIR not in sys.path:
+    sys.path.append(_BACKEND_DIR)
+
 from fastapi import Depends, FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 import logging
 
@@ -14,13 +22,12 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-from router import document_router, search_router, chat_router, research_router
+from router import document_router, search_router
 from router.auth_router import router as auth_router
 from router.auth_router import get_current_user_required
 from router.session_router import router as session_router
 from router.knowledge_router import router as knowledge_router
-from router.attachment_router import router as attachment_router
-from router.memory_router import router as memory_router
+from router.任务路由 import router as task_router
 # 注册 ORM 元数据；历史业务模型仍保留，取消入口不等于删除历史数据表。
 import models  # noqa: F401
 
@@ -53,31 +60,38 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning("Redis 会话工作记忆不可用，将降级为 PostgreSQL 上下文重建")
 
-    # 仅启动记忆与语义上下文维护任务，不再启动行业资讯自动采集。
-    try:
-        from service.scheduler_service import init_scheduler
-        await init_scheduler()
-        logger.info("记忆维护调度器启动成功")
-    except Exception as e:
-        logger.error(f"定时任务调度器启动失败: {e}")
-
     # LangGraph 检查点是研究执行位置的权威来源，连接不可用时不应放行研究请求。
     # checkpoint-postgres 走 psycopg3 异步连接，不复用现有的 psycopg2 会话。
     # 建表是独立部署步骤（python -m service.deep_research_v2.checkpointer）。
     from service.deep_research_v2.checkpointer import checkpointer_lifespan
 
     async with checkpointer_lifespan(app):
-        yield
+        # 数据库检查成功后才启动会修改数据的定时维护任务。
+        try:
+            from service.scheduler_service import init_scheduler
+            await init_scheduler()
+            logger.info("后台定时任务调度器启动成功")
+        except Exception as e:
+            logger.error(f"定时任务调度器启动失败: {e}")
+        from service.任务执行器 import TaskExecutor
+        executor = TaskExecutor(app.state.research_checkpointer)
+        app.state.task_executor = executor
+        try:
+            await executor.start()
+            yield
+        finally:
+            await executor.stop()
+            app.state.task_executor = None
+            logger.info("应用关闭中...")
+            try:
+                from service.scheduler_service import get_scheduler_service
+                get_scheduler_service().stop()
+            except Exception as e:
+                logger.error(f"定时任务调度器关闭失败: {e}")
 
-    # 关闭时执行
-    logger.info("应用关闭中...")
-    try:
-        from service.scheduler_service import get_scheduler_service
-        scheduler = get_scheduler_service()
-        scheduler.stop()
-    except Exception as e:
-        logger.error(f"定时任务调度器关闭失败: {e}")
 
+# 停机时等待普通请求的秒数；Dockerfile 与部署命令使用同一值。
+GRACEFUL_SHUTDOWN_SECONDS = 5
 
 app = FastAPI(
     title="深度研究助手 API",
@@ -86,14 +100,9 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 添加 CORS 中间件
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # 允许所有源，生产环境中应该设置具体的源
-    allow_credentials=True,
-    allow_methods=["*"],  # 允许所有方法
-    allow_headers=["*"],  # 允许所有头
-)
+from core.cookie_auth import configure_browser_security
+
+configure_browser_security(app)
 
 # 注册路由
 app.include_router(auth_router)
@@ -101,23 +110,19 @@ app.include_router(auth_router)
 private_dependencies = [Depends(get_current_user_required)]
 app.include_router(session_router, dependencies=private_dependencies)
 app.include_router(knowledge_router, dependencies=private_dependencies)
-app.include_router(attachment_router, dependencies=private_dependencies)
-app.include_router(memory_router, dependencies=private_dependencies)
 app.include_router(document_router, dependencies=private_dependencies)
 app.include_router(search_router, dependencies=private_dependencies)
-app.include_router(chat_router, dependencies=private_dependencies)
-app.include_router(research_router, dependencies=private_dependencies)
+app.include_router(task_router, dependencies=private_dependencies)
 
 @app.get("/hello")
 async def hello_world():
     """
     Simple hello world endpoint for network verification
     """
-    return {
-        "status": "success",
-        "message": "Hello World! The API is working correctly."
-    }
+    return {"message": "Hello World! The API is working correctly."}
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # 订阅连接（SSE）不会自行结束；不限时的话，停机会一直等到所有研究完成。
+    # 超时后 uvicorn 断开剩余连接，再执行 lifespan 收尾（执行器归还租约），浏览器自动重连。
+    uvicorn.run(app, host="0.0.0.0", port=8000, timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS)

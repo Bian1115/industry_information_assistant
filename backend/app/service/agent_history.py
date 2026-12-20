@@ -8,6 +8,7 @@ ContextVar 只传递本次执行身份，不把数据库连接放进 LangGraph �
 from __future__ import annotations
 
 import asyncio
+from service.任务执行上下文 import database_work
 import hashlib
 import json
 import logging
@@ -20,12 +21,18 @@ from typing import Any
 from sqlalchemy import select, update, func, text
 from sqlalchemy.dialects.postgresql import insert
 
+from core.time_utils import db_now, utc_now, as_utc
 from core.database import SessionLocal
 from models.agent_history import AgentContext, AgentMessage
-from models.research import ResearchRun
+from models.task import Task
 from service.context_policy import storage_context_key
 
 logger = logging.getLogger(__name__)
+CALL_RECORD_GROUPS = {
+    "llm_input": "inputs", "tool_input": "inputs",
+    "llm_output": "outputs", "llm_response": "outputs", "tool_output": "outputs",
+    "llm_error": "errors", "tool_error": "errors",
+}
 
 
 def sanitize_history_payload(value: Any) -> tuple[Any, int]:
@@ -71,7 +78,7 @@ class AgentHistoryError(RuntimeError):
 @dataclass(frozen=True)
 class HistoryScope:
     store: Any
-    run_id: str
+    task_id: str
     session_id: str
     user_id: str | None
     node: str = ""
@@ -106,93 +113,46 @@ def agent_subtask(context_key: str):
         yield
 
 
-def session_history_scope_id(scope):
-    """只用于识别旧版会话共享记录，不作为新模型历史的读取边界。"""
-    if not scope.session_id:
-        raise ValueError("会话历史要求session_id")
-    return "session:" + content_hash([str(scope.user_id) if scope.user_id else None, scope.session_id])
-
-
-def research_history_scope_id(scope):
-    if not scope.run_id or not scope.session_id:
-        raise ValueError("研究内历史要求run_id和session_id")
-    return "research:" + content_hash([
-        str(scope.user_id) if scope.user_id else None, scope.session_id, scope.run_id,
-    ])
-
-
 class PostgresAgentHistory:
-    def __init__(self, session_factory=SessionLocal):
-        self.session_factory = session_factory
+    def __init__(self, session_factory=None):
+        from core.database import SessionLocal as current_factory
+        self.session_factory = session_factory or current_factory
+
+    @contextmanager
+    def _transaction(self, scope):
+        with self.session_factory.begin() as db:
+            yield db
+            self._authorize(db, scope)  # 提交前复检当前令牌及本地停止标记，失权则回滚历史/摘要。
 
     @staticmethod
     def _authorize(db, scope):
+        from service.任务执行上下文 import check_execution, register_transaction
+        execution = check_execution(scope.task_id, scope.fencing_token)
+        if execution is not None:
+            register_transaction(db, execution)
         # 与租约接管共用 run 行锁，防止验证后旧执行器仍然提交摘要。
-        run = db.execute(select(ResearchRun).where(ResearchRun.run_id == scope.run_id).with_for_update()).scalar_one_or_none()
+        from service.research_events import lock_task
+        run = lock_task(db, scope.task_id)
         owner = str(run.user_id) if run and run.user_id else None
-        if not run or run.session_id != scope.session_id or owner != (str(scope.user_id) if scope.user_id else None):
+        if not run or str(run.session_id) != str(scope.session_id) or owner != (str(scope.user_id) if scope.user_id else None):
             raise PermissionError("智能体历史不属于当前研究运行/用户")
-        if scope.fencing_token is not None and run.fencing_token != scope.fencing_token:
+        if scope.fencing_token is None or run.fencing_token != scope.fencing_token or run.status != "running":
             raise AgentHistoryError("智能体执行租约已被新执行器接管")
 
-    def _context(self, db, scope, agent):
+    def _context(self, db, scope, agent, *, create=True):
         self._authorize(db, scope)
         if not agent or len(agent) > 64 or not scope.context_key or len(scope.context_key) > 128:
             raise ValueError("智能体或子任务标识不合法")
         context_key = storage_context_key(scope)
-        history_scope_id = research_history_scope_id(scope)
-        # 同一研究/智能体的创建、旧记录导入和写入共用事务锁。
-        lock_key = int.from_bytes(hashlib.sha256(canonical_json(
-            [history_scope_id, agent, context_key]).encode()).digest()[:8], "big", signed=True)
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
-        context_id = uuid.uuid5(uuid.NAMESPACE_URL, canonical_json([history_scope_id, agent, context_key]))
-        db.execute(insert(AgentContext).values(
-            id=context_id, run_id=scope.run_id, agent_name=agent,
-            history_scope_id=history_scope_id, context_key=context_key,
-        ).on_conflict_do_nothing(index_elements=["history_scope_id", "agent_name", "context_key"]))
-        ctx = db.execute(select(AgentContext).where(
-            AgentContext.history_scope_id == history_scope_id,
-            AgentContext.agent_name == agent,
-            AgentContext.context_key == context_key,
-        ).with_for_update()).scalar_one()
-        self._adopt_legacy_contexts(db, scope, agent, context_key, ctx)
-        return ctx
-
-    def _adopt_legacy_contexts(self, db, scope, agent, context_key, ctx):
-        """仅导入当前run的旧记录；混合多个run的旧摘要保留在旧context供审计。"""
-        legacy = db.execute(select(AgentContext).where(
-            AgentContext.id != ctx.id,
-            AgentContext.history_scope_id.in_([
-                "run:" + scope.run_id, session_history_scope_id(scope),
-            ]),
-            AgentContext.agent_name == agent, AgentContext.context_key == context_key,
-            AgentContext.id.in_(select(AgentMessage.context_id).where(
-                AgentMessage.run_id == scope.run_id)),
-        ).order_by(AgentContext.created_at, AgentContext.id)
-            .with_for_update()).scalars().all()
-        for old in legacy:
-            rows = db.execute(select(AgentMessage).where(
-                AgentMessage.context_id == old.id, AgentMessage.run_id == scope.run_id,
-            ).order_by(AgentMessage.seq)).scalars().all()
-            total = db.execute(select(func.count()).select_from(AgentMessage).where(
-                AgentMessage.context_id == old.id)).scalar_one()
-            offset = ctx.next_seq
-            # 只有独立旧run且完整序号不变，才允许沿用其摘要和覆盖游标。
-            preserve_summary = (offset == 0 and ctx.summary_version == 0
-                and old.history_scope_id == "run:" + scope.run_id
-                and total == len(rows) == old.next_seq
-                and [row.seq for row in rows] == list(range(1, len(rows) + 1)))
-            for number, row in enumerate(rows, start=1):
-                row.context_id, row.seq = ctx.id, offset + number
-            ctx.next_seq += len(rows)
-            source_ids = {str(row.id) for row in rows}
-            ctx.offloaded_source_ids = sorted(set(ctx.offloaded_source_ids) |
-                (set(old.offloaded_source_ids) & source_ids))
-            if preserve_summary:
-                ctx.summary, ctx.summary_version = old.summary, old.summary_version
-                ctx.covered_seq, ctx.summary_metadata = old.covered_seq, old.summary_metadata
-            # 原记录UUID和payload不变；旧context及其旧摘要不删除。
-            db.flush()
+        task_uuid = uuid.UUID(str(scope.task_id))
+        if create:
+            context_id = uuid.uuid5(task_uuid, canonical_json([agent, context_key]))
+            db.execute(insert(AgentContext).values(id=context_id, task_id=task_uuid,
+                agent_name=agent, context_key=context_key).on_conflict_do_nothing(
+                    index_elements=["task_id", "agent_name", "context_key"]))
+        result = db.execute(select(AgentContext).where(AgentContext.task_id == task_uuid,
+            AgentContext.agent_name == agent, AgentContext.context_key == context_key).with_for_update())
+        return result.scalar_one() if create else result.scalar_one_or_none()
 
     @staticmethod
     def _message(row):
@@ -200,7 +160,7 @@ class PostgresAgentHistory:
             "source_id": str(row.id), "seq": row.seq, "kind": row.kind,
             "call_id": str(row.call_id), "invocation_id": str(row.invocation_id),
             "node": row.node, "payload": row.payload, "content_hash": row.content_hash,
-            "run_id": row.run_id,
+            "task_id": str(row.task_id),
         }
 
     def _append(self, scope, agent, kind, payload, call_id, event_id):
@@ -210,25 +170,25 @@ class PostgresAgentHistory:
         if removed:
             logger.warning(
                 "工作历史空字符清洗 run=%s agent=%s kind=%s call_id=%s removed=%d raw_sha256=%s",
-                scope.run_id, agent, kind, call_id, removed, content_hash(payload),
+                scope.task_id, agent, kind, call_id, removed, content_hash(payload),
             )
         payload = cleaned
         digest = content_hash(payload)
-        with self.session_factory.begin() as db:
+        with self._transaction(scope) as db:
             ctx = self._context(db, scope, agent)
             # 原子分配序号；同一上下文的并发写在此行锁上串行化。
             seq = db.execute(update(AgentContext).where(AgentContext.id == ctx.id).values(
-                next_seq=AgentContext.next_seq + 1, updated_at=func.now(),
+                next_seq=AgentContext.next_seq + 1, updated_at=db_now(),
             ).returning(AgentContext.next_seq)).scalar_one()
             existing = db.get(AgentMessage, uuid.UUID(event_id))
             if existing:
-                if existing.context_id != ctx.id or existing.run_id != scope.run_id or existing.content_hash != digest or existing.kind != kind or str(existing.call_id) != call_id:
+                if existing.context_id != ctx.id or str(existing.task_id) != str(scope.task_id) or existing.content_hash != digest or existing.kind != kind or str(existing.call_id) != call_id:
                     raise ValueError("历史幂等键对应的原文发生变化")
                 # 重复提交不消耗一个新序号。
-                db.execute(update(AgentContext).where(AgentContext.id == ctx.id).values(next_seq=seq - 1))
+                db.execute(update(AgentContext).where(AgentContext.id == ctx.id).values(next_seq=seq - 1, updated_at=db_now()))
                 return self._message(existing)
             row = AgentMessage(
-                id=uuid.UUID(event_id), context_id=ctx.id, run_id=scope.run_id, seq=seq, kind=kind,
+                id=uuid.UUID(event_id), context_id=ctx.id, task_id=uuid.UUID(str(scope.task_id)), seq=seq, kind=kind,
                 call_id=uuid.UUID(call_id), invocation_id=uuid.UUID(scope.invocation_id),
                 node=scope.node, payload=payload, content_hash=digest,
             )
@@ -238,20 +198,20 @@ class PostgresAgentHistory:
 
     async def append(self, scope, agent, kind, payload, call_id, *, event_id=None):
         try:
-            return await asyncio.to_thread(self._append, scope, agent, kind, payload, str(call_id), event_id or str(uuid.uuid4()))
+            return await database_work(self._append, scope, agent, kind, payload, str(call_id), event_id or str(uuid.uuid4()))
         except (PermissionError, ValueError):
             raise
         except Exception as exc:
             raise AgentHistoryError("智能体工作历史保存失败") from exc
 
     def _load(self, scope, agent, replay_only=False):
-        with self.session_factory.begin() as db:
+        with self._transaction(scope) as db:
             ctx = self._context(db, scope, agent)
             # 一致视图：短暂锁定 context，与 append/save_summary 共用同一锁。
             db.refresh(ctx, with_for_update=True)
             query = select(AgentMessage).where(
                 AgentMessage.context_id == ctx.id,
-                AgentMessage.run_id == scope.run_id,
+                AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
             )
             if replay_only:
                 query = query.where(AgentMessage.kind.in_([
@@ -260,53 +220,76 @@ class PostgresAgentHistory:
                     "input_history_view",  # 旧版缓存保留审计，不直接作为对话回放。
                 ]), AgentMessage.seq > ctx.covered_seq)
             rows = db.execute(query.order_by(AgentMessage.seq)).scalars().all()
-            run_ids = {row.run_id for row in rows}
-            statuses = dict(db.execute(select(ResearchRun.run_id, ResearchRun.status).where(
-                ResearchRun.run_id.in_(run_ids))).all()) if run_ids else {}
+            task_ids = {row.task_id for row in rows}
+            statuses = dict(db.execute(select(Task.id, Task.status).where(
+                Task.id.in_(task_ids))).all()) if task_ids else {}
             return {
                 "context_id": str(ctx.id), "summary": ctx.summary,
                 "summary_version": ctx.summary_version, "covered_seq": ctx.covered_seq,
                 "summary_metadata": ctx.summary_metadata,
                 "offloaded_source_ids": ctx.offloaded_source_ids,
-                "run_statuses": statuses,
+                "task_statuses": {str(k): v for k, v in statuses.items()},
                 "messages": [self._message(row) for row in rows],
             }
 
     async def load(self, scope, agent, *, replay_only=False):
-        return await asyncio.to_thread(self._load, scope, agent, replay_only)
+        return await database_work(self._load, scope, agent, replay_only)
+
+    def _find_call(self, scope, agent, call_id):
+        records = {"inputs": [], "outputs": [], "errors": []}
+        with self._transaction(scope) as db:
+            ctx = self._context(db, scope, agent, create=False)
+            if ctx is None:
+                return records
+            query = select(AgentMessage.kind, AgentMessage.invocation_id, AgentMessage.payload,
+                           AgentMessage.content_hash).where(
+                AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
+                AgentMessage.call_id == uuid.UUID(str(call_id)),
+                AgentMessage.kind.in_(CALL_RECORD_GROUPS),
+                AgentMessage.context_id == ctx.id,
+            ).order_by(AgentMessage.seq)
+            for kind, invocation_id, payload, digest in db.execute(query):
+                records[CALL_RECORD_GROUPS[kind]].append({
+                    "invocation_id": str(invocation_id), "payload": payload, "content_hash": digest,
+                })
+        return records
+
+    async def find_call(self, scope, agent, call_id):
+        """按调用编号读取当前任务、智能体和子任务的记录，保留每次执行的身份。"""
+        return await database_work(self._find_call, scope, agent, call_id)
 
     async def load_tool_sources(self, scope, agent, *, through_seq):
         """仅供本地引用匹配回查已覆盖的工具结果，不把旧正文重新加入模型上下文。"""
         def read():
-            with self.session_factory.begin() as db:
+            with self._transaction(scope) as db:
                 ctx = self._context(db, scope, agent)
                 rows = db.execute(select(AgentMessage).where(
                     AgentMessage.context_id == ctx.id,
-                    AgentMessage.run_id == scope.run_id,
+                    AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
                     AgentMessage.kind == "tool_output",
                     AgentMessage.seq <= through_seq,
                 ).order_by(AgentMessage.seq)).scalars().all()
                 return [self._message(row) for row in rows]
-        return await asyncio.to_thread(read)
+        return await database_work(read)
 
     async def read_source(self, scope, agent, source_id):
         """内部受控回读：仅当前run、当前agent/subtask的原文。"""
         def read():
-            with self.session_factory.begin() as db:
+            with self._transaction(scope) as db:
                 ctx = self._context(db, scope, agent)
                 row = db.execute(select(AgentMessage).where(
                     AgentMessage.id == uuid.UUID(source_id),
                     AgentMessage.context_id == ctx.id,
-                    AgentMessage.run_id == scope.run_id,
+                    AgentMessage.task_id == uuid.UUID(str(scope.task_id)),
                 )).scalar_one_or_none()
                 if row is None:
                     raise PermissionError("无法读取其他上下文的原文")
                 return self._message(row)
-        return await asyncio.to_thread(read)
+        return await database_work(read)
 
     async def save_summary(self, scope, agent, *, expected_version, covered_seq, summary, metadata):
         def save():
-            with self.session_factory.begin() as db:
+            with self._transaction(scope) as db:
                 ctx = self._context(db, scope, agent)
                 result = db.execute(update(AgentContext).where(
                     AgentContext.id == ctx.id,
@@ -315,38 +298,49 @@ class PostgresAgentHistory:
                     AgentContext.next_seq >= covered_seq,
                 ).values(summary=summary, covered_seq=covered_seq,
                          summary_version=expected_version + 1,
-                         summary_metadata=metadata, updated_at=func.now()))
+                         summary_metadata=metadata, updated_at=db_now()))
                 return result.rowcount == 1
-        return await asyncio.to_thread(save)
+        return await database_work(save)
 
     async def mark_offloaded(self, scope, agent, source_ids):
         def save():
-            with self.session_factory.begin() as db:
+            with self._transaction(scope) as db:
                 ctx = self._context(db, scope, agent)
                 db.refresh(ctx, with_for_update=True)
+                ctx.updated_at = utc_now()
                 ctx.offloaded_source_ids = sorted(set(ctx.offloaded_source_ids) | set(source_ids))
-        await asyncio.to_thread(save)
+        await database_work(save)
 
     async def update_summary_metadata(self, scope, agent, *, expected_version, expected_summary_hash, metadata):
         """核验只注释已经保存的同一版本正文，不覆盖并发产生的新摘要。"""
         def save():
-            with self.session_factory.begin() as db:
+            with self._transaction(scope) as db:
                 ctx = self._context(db, scope, agent)
                 db.refresh(ctx, with_for_update=True)
                 if ctx.summary_version != expected_version or content_hash(ctx.summary) != expected_summary_hash:
                     return False
+                ctx.updated_at = utc_now()
                 ctx.summary_metadata = json.loads(canonical_json(metadata))
                 return True
-        return await asyncio.to_thread(save)
+        return await database_work(save)
 
 
-async def record_agent_message(agent, kind, payload, call_id, *, scope=None):
+async def record_agent_message(agent, kind, payload, call_id, *, scope=None, event_id=None):
     scope = scope or current_history_scope()
     if scope is None:
         return None  # 无研究运行身份的离线调用由调用方显式注入 scope。
     try:
+        if event_id is not None:
+            return await scope.store.append(scope, agent, kind, payload, call_id, event_id=event_id)
         return await scope.store.append(scope, agent, kind, payload, call_id)
     except AgentHistoryError:
         raise
     except Exception as exc:
         raise AgentHistoryError("智能体历史保存或归属校验失败") from exc
+
+
+async def record_summary_source(scope, agent, kind, payload, call_id):
+    """相同调用与同一份摘要材料复用原文行，模型看到的来源编号也保持相同。"""
+    identity = (str(scope.task_id), agent, scope.context_key, str(call_id), kind, content_hash(payload))
+    event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_json(identity)))
+    return await record_agent_message(agent, kind, payload, call_id, scope=scope, event_id=event_id)

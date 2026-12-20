@@ -32,7 +32,7 @@ import atexit
 import logging
 import threading
 import contextvars
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -103,12 +103,14 @@ class trace_context:
         user_id: Optional[str] = None,
         query: Optional[str] = None,
         state: Optional[Dict[str, Any]] = None,
+        task_id: Optional[str] = None,
     ):
         self._payload = {
             "session_id": session_id,
             "user_id": user_id,
             "query": query,
             "state": state,
+            "task_id": task_id,
         }
         self._token = None
 
@@ -142,7 +144,7 @@ def _current_context() -> Dict[str, Any]:
 
         return {
             "session_id": ctx.get("session_id"),
-            "run_id": state.get("_run_id") if isinstance(state, dict) else None,
+            "task_id": ctx.get("task_id") or (state.get("_task_id") if isinstance(state, dict) else None),
             "user_id": ctx.get("user_id"),
             "query": ctx.get("query") or (state.get("query") if isinstance(state, dict) else None),
             "phase": phase,
@@ -165,14 +167,27 @@ _dropped = 0
 def _write_one(record: Dict[str, Any]) -> None:
     """把一条记录写进 agent_runs 表。"""
     from core.database import SessionLocal
-    from eval.models import AgentRun
+    from models.agent_run import AgentRun
 
     db = SessionLocal()
     try:
-        db.add(AgentRun(**record))
-        db.commit()
+        from service.任务执行上下文 import bind_execution
+        from service.research_events import lock_task, validate_task_lease
+        execution = record.get('_execution')
+        if execution is None:
+            raise ValueError('任务追踪缺少执行令牌')
+        with bind_execution(execution):
+            execution.check(terminal=True)
+            if getattr(execution, 'trace_closed', False):
+                raise ValueError('本次追踪队列已关闭')
+            task = lock_task(db, record['task_id'])
+            validate_task_lease(db, task, execution.lease)
+            db.add(AgentRun(**{k: v for k, v in record.items() if not k.startswith('_')}))
+            validate_task_lease(db, task, execution.lease)
+            db.commit()
     except Exception as e:
         db.rollback()
+        _drop(record)
         logger.warning(f"[EvalTracer] 写入 agent_runs 失败: {e}")
     finally:
         db.close()
@@ -193,6 +208,7 @@ def _worker_loop() -> None:
         except Exception as e:
             logger.warning(f"[EvalTracer] 后台写入异常: {e}")
         finally:
+            _finished(record)
             try:
                 _queue.task_done()
             except Exception:
@@ -244,9 +260,12 @@ from .langfuse_tracing import (  # noqa: E402
 
 
 def _export_langfuse(record, system_prompt, user_prompt, output):
+    execution = record.get('_execution')
+    if execution is None or execution.stop_reason in {'lost', 'shutdown'}:
+        return
     record_generation(
-        record, system_prompt, user_prompt, output,
-        run_id=_current_context().get("run_id"),
+        {k: v for k, v in record.items() if not k.startswith('_')}, system_prompt, user_prompt, output,
+        task_id=str(record["task_id"]),
     )
 
 
@@ -301,20 +320,22 @@ def record_llm_call(
             completion_tokens = getattr(usage, "completion_tokens", None)
             total_tokens = getattr(usage, "total_tokens", None)
 
-        user_id = ctx.get("user_id")
-        # user_id 存的是字符串，写库前交给 SQLAlchemy 转 UUID；
-        # 格式非法时直接置空，不能让脏数据把整条追踪记录搞挂
-        if user_id is not None:
-            try:
-                import uuid as _uuid
-                user_id = _uuid.UUID(str(user_id))
-            except (ValueError, AttributeError, TypeError):
-                user_id = None
-
+        import uuid as _uuid
+        # 在发起模型调用的线程捕获任务身份，队列线程不能再读取 ContextVar。
+        task_id = ctx.get("task_id")
+        if task_id is None:
+            return  # 澄清/预处理与工具实验没有业务任务，不伪造外键。
+        task_id = _uuid.UUID(str(task_id))
+        from service.任务执行上下文 import current_execution
+        execution = current_execution()
+        if execution is None or execution.lease.task_id != str(task_id):
+            return
+        if execution.stop_reason in {'lost', 'shutdown'}:
+            execution.trace_dropped += 1
+            return
         record = {
-            "session_id": ctx.get("session_id") or "unknown",
-            "user_id": user_id,
-            "query": ctx.get("query"),
+            '_execution': execution,
+            "task_id": task_id,
             "agent_name": agent_name,
             "model": model,
             "phase": ctx.get("phase"),
@@ -332,7 +353,7 @@ def record_llm_call(
             "parse_strategy": parse_strategy,
             "input_preview": _truncate(f"[system]\n{system_prompt}\n\n[user]\n{user_prompt}"),
             "output_preview": _truncate(output),
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
 
         if defer_parse:
@@ -394,22 +415,50 @@ def flush_pending() -> None:
         logger.debug(f"[EvalTracer] 冲刷暂存记录失败（忽略）: {e}")
 
 
-def _enqueue(record: Dict[str, Any]) -> None:
-    """投递到后台写入队列。队列满时丢最旧的，绝不阻塞调用方。"""
+def _drop(record):
+    execution = record.get('_execution') if record else None
+    if execution is not None:
+        with execution._lock:
+            execution.trace_dropped += 1
+
+
+def _finished(record):
+    execution = record.get('_execution') if record else None
+    if execution is not None:
+        with execution._lock:
+            execution.trace_pending -= 1
+
+
+def _enqueue(record):
+    execution = record.get('_execution')
+    if execution is None or execution.stop_reason in {'lost', 'shutdown'} or getattr(execution, 'trace_closed', False):
+        _drop(record)
+        return
+    with execution._lock:
+        execution.trace_pending += 1
     try:
         _ensure_worker()
         try:
             _queue.put_nowait(record)
         except queue.Full:
-            # 队列满说明写库跟不上产生速度。丢最旧的，保最新的。
-            global _dropped
-            _dropped += 1
             try:
-                _queue.get_nowait()
-                _queue.put_nowait(record)
-            except Exception:
+                old = _queue.get_nowait()
+                _drop(old)
+                _finished(old)
+                _queue.task_done()
+            except queue.Empty:
                 pass
-            if _dropped % 50 == 1:
-                logger.warning(f"[EvalTracer] 队列积压，已丢弃 {_dropped} 条追踪记录")
-    except Exception as e:
-        logger.debug(f"[EvalTracer] 投递失败（忽略）: {e}")
+            _queue.put_nowait(record)
+    except Exception:
+        _drop(record)
+        _finished(record)
+
+
+async def drain_execution(execution):
+    """交付前等待本任务的消费者完成；追踪故障不改变业务成败。"""
+    import asyncio
+    flush_pending()
+    while execution.trace_pending:
+        execution.check()
+        await asyncio.sleep(0.01)
+    logger.info('任务追踪已排空 task=%s dropped=%s', execution.lease.task_id, execution.trace_dropped)

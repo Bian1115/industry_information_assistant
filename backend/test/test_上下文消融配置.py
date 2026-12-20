@@ -30,11 +30,41 @@ def runnable_policy(**overrides):
 
 class NamespacedStore(MemoryStore):
     def key(self, scope, agent):
-        from service.agent_history import research_history_scope_id
-        return research_history_scope_id(scope), agent, storage_context_key(scope)
+        return (scope.task_id, scope.session_id, scope.user_id), agent, storage_context_key(scope)
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_writer_model_window_reserves_answer_and_reasoning_without_changing_other_agents(self):
+        settings = {
+            "AGENT_CONTEXT_WINDOW_LEADWRITER": "1000000",
+            "AGENT_CONTEXT_MAX_INPUT_LEADWRITER": "983616",
+            "AGENT_REASONING_RESERVE_TOKENS_LEADWRITER": "262144",
+            "LLM_MAX_OUTPUT_TOKENS_LEADWRITER": "32768",
+        }
+        with patch.dict(os.environ, settings, clear=True):
+            policy = legacy_policy()
+        writer = policy.stage_budgets["LeadWriter"]
+        self.assertEqual(writer.context_window, 1000000)
+        self.assertEqual(writer.available(32768), 1000000 - 262144 - 32768 - 1024)
+        self.assertEqual(policy.stage_budgets["DeepScout"].max_input, 65536)
+        self.assertEqual(policy.summary_budget.max_input, 65536)
+        self.assertEqual(ContextPolicy.from_snapshot(policy.snapshot()).fingerprint, policy.fingerprint)
+
+    def test_writer_override_still_obeys_model_input_limit(self):
+        with patch.dict(os.environ, {
+            "AGENT_CONTEXT_WINDOW_LEADWRITER": "1000000",
+            "AGENT_CONTEXT_MAX_INPUT_LEADWRITER": "100000",
+        }, clear=True):
+            policy = legacy_policy()
+        self.assertEqual(policy.stage_budgets["LeadWriter"].available(60000), 100000)
+
+    def test_writer_override_rejects_insufficient_generation_space(self):
+        with patch.dict(os.environ, {
+            "AGENT_CONTEXT_WINDOW_LEADWRITER": "100000",
+            "AGENT_REASONING_RESERVE_TOKENS_LEADWRITER": "262144",
+        }, clear=True), self.assertRaises(ValueError):
+            legacy_policy()
+
     def test_writer_60000_default_historical_presets_and_explicit_override(self):
         from config.llm_config import AgentsConfig
         from service.llm_client import default_max_output_tokens
@@ -229,7 +259,7 @@ class SwitchRuntimeTests(unittest.IsolatedAsyncioTestCase):
         data["output_limits"]["DeepScout"] = 777
         p = ContextPolicy.model_validate(data)
         scope = replace(self.scope, context_policy=p.snapshot())
-        agent = make_agent(response='{"_history_read":{"source_id":"anything"}}')
+        agent = make_agent(response='{"_history_read":{"source_id":"00000000-0000-0000-0000-000000000001"}}')
         with bind_agent_history(scope), patch.dict(os.environ, {"LLM_MAX_OUTPUT_TOKENS_DEEPSCOUT": "9999"}), self.assertRaisesRegex(ValueError, "回读次数"):
             await agent.call_llm("s", "q")
         self.assertEqual(agent.client.chat.completions.create.call_args.kwargs["max_tokens"], 777)

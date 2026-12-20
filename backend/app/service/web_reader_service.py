@@ -38,7 +38,7 @@ from service.web_document_structure import limit_body_preserving_tables
 from service.web_content_selection import enrich_html_body
 
 logger = logging.getLogger(__name__)
-HTML_EXTRACTION_VERSION = "semantic-body-source-tables-v5"
+HTML_EXTRACTION_VERSION = "complete-body-v6"
 
 WEB_READER_FAILURE_CATEGORIES = (
     "http_403",
@@ -108,6 +108,7 @@ class WebReadResult:
     from_cache: bool = False
     fetched_at: float = 0.0
     body_quality: Dict[str, Any] = field(default_factory=dict)
+    completeness: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def success(self) -> bool:
@@ -134,7 +135,7 @@ class WebReaderService:
         self.enabled = _env_bool("WEB_READER_ENABLED", True)
         self.timeout = _env_int("WEB_READER_TIMEOUT_SECONDS", 15)
         self.max_bytes = _env_int("WEB_READER_MAX_BYTES", 10 * 1024 * 1024)
-        self.max_chars = _env_int("WEB_READER_MAX_CHARS", 30000)
+        self.max_chars = _env_int("WEB_READER_RESOURCE_MAX_CHARS", 5000000)
         self.min_chars = _env_int("WEB_READER_MIN_CHARS", 500)
         self.max_redirects = _env_int("WEB_READER_MAX_REDIRECTS", 5)
         self.cache_ttl = _env_int("WEB_READER_CACHE_TTL_SECONDS", 7 * 86400)
@@ -219,7 +220,7 @@ class WebReaderService:
 
     def _cache_key(self, url: str) -> str:
         # 新提取策略不复用旧 BeautifulSoup / raw_markdown 正文缓存。
-        return hashlib.sha256(f"{HTML_EXTRACTION_VERSION}\n{url}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{HTML_EXTRACTION_VERSION}|{self.max_bytes}|{self.max_chars}\n{url}".encode("utf-8")).hexdigest()
 
     def _cache_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.json"
@@ -272,6 +273,18 @@ class WebReaderService:
     def _validate_body(self, result: WebReadResult, page_title: str = "") -> WebReadResult:
         # 覆盖旧缓存和浏览器/OCR 兜底路径，先清洗再核对正文哈希。
         self._sanitize_content(result)
+        if len(result.content) > self.max_chars:
+            result.fetch_status = "failed"
+            result.failure_category = "response_too_large"
+            result.error = "网页正文超过解析资源上限，未向抽取模型提交部分正文"
+            result.completeness = {"status":"resource_limit", "chars":len(result.content), "truncated":False}
+            return result
+        if result.fetch_status == "success":
+            result.completeness = {"status":"complete_extracted_body", "chars":len(result.content),
+                                   "truncated":False, "extraction_version":HTML_EXTRACTION_VERSION}
+        elif not result.completeness:
+            result.completeness = {"status":"failed", "chars":len(result.content), "truncated":False}
+
         if (result.fetch_status == "success" and isinstance(result.body_quality, dict)
                 and result.body_quality.get("text_sanitization") and result.content.strip()
                 and len(result.content.strip()) < self.min_chars):
@@ -440,6 +453,7 @@ class WebReaderService:
             result.content_type = content_type
             is_pdf = "pdf" in content_type or final_url.lower().endswith(".pdf")
             if is_pdf:
+                result.body_quality["html_snapshots"] = [self._save_html_snapshot(body, final_url, content_type, kind="pdf_response")]
                 result.content = self._extract_pdf(body)
                 result.extractor = "pypdf2"
             else:
@@ -479,7 +493,11 @@ class WebReaderService:
                     result.body_quality["html_snapshots"] = snapshots
 
             self._sanitize_content(result)
-            result.content = limit_body_preserving_tables(result.content.strip(), self.max_chars)
+            result.content = result.content.strip()
+            if len(result.content) > self.max_chars:
+                raise ValueError("网页正文超过资源上限，未截断冒充全文")
+            result.completeness = {"status": "complete_extracted_body", "chars": len(result.content),
+                                   "truncated": False, "extraction_version": HTML_EXTRACTION_VERSION}
             if len(result.content) >= self.min_chars:
                 result.fetch_status = "success"
                 result.failure_category = None
@@ -676,7 +694,7 @@ class WebReaderService:
         return {
             "title": str(getattr(metadata, "title", "") or ""),
             "published_at": str(getattr(metadata, "date", "") or ""),
-            "content": limit_body_preserving_tables(content, self.max_chars),
+            "content": content,
             "extractor": "trafilatura+semantic-dom" if selection["profile"] not in {"article", "blocked_page"} or any(
                 selection[key] for key in ["replaced_tables", "recovered_tables", "flat_tables_restored"]
             ) else "trafilatura",
@@ -688,13 +706,13 @@ class WebReaderService:
             return ""
         reader = PdfReader(BytesIO(body))
         parts: List[str] = []
-        for page_number, page in enumerate(reader.pages[:100], start=1):
+        for page_number, page in enumerate(reader.pages, start=1):
             text = (page.extract_text() or "").strip()
             if text:
                 parts.append(f"[第{page_number}页]\n{text}")
-            if sum(len(item) for item in parts) >= self.max_chars:
-                break
-        return "\n\n".join(parts)[:self.max_chars]
+            if sum(len(item) for item in parts) > self.max_chars:
+                raise ValueError("PDF正文超过资源上限")
+        return "\n\n".join(parts)
 
     async def _read_with_ocr(
         self, url: str, body: bytes, title: str
@@ -715,7 +733,7 @@ class WebReaderService:
             if len(content) < self.min_chars:
                 return None
             return WebReadResult(
-                url=url, final_url=url, title=title, content=limit_body_preserving_tables(content, self.max_chars),
+                url=url, final_url=url, title=title, content=content,
                 extractor="ocr-sidecar", fetch_status="success", fetched_at=time.time(),
             )
         except Exception as exc:

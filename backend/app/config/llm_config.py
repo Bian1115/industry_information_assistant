@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 def _primary_model() -> str:
     """复杂 Agent 共用的主模型，允许部署环境统一切换。"""
-    return os.getenv("OPENAI_MODEL", "qwen3-max").strip() or "qwen3-max"
+    return os.getenv("OPENAI_MODEL", "deepseek-v4-pro").strip() or "deepseek-v4-pro"
 
 
 def _agent_model(agent_name: str, default: str) -> str:
@@ -38,7 +38,7 @@ def _agent_model(agent_name: str, default: str) -> str:
 
 def get_summary_model() -> str:
     """历史摘要单独选模，不随 Scout 的检索模型或全局备用模型切换。"""
-    return _agent_model("summary", "qwen3-max")
+    return _agent_model("summary", "deepseek-v4-pro")
 
 
 @dataclass
@@ -70,7 +70,7 @@ class AgentsConfig:
 
     # 侦察员 - 深度搜索（使用较快的模型）
     scout: AgentModelConfig = field(default_factory=lambda: AgentModelConfig(
-        model=_agent_model("scout", "qwen-plus"),  # 搜索阶段用快速模型
+        model=_agent_model("scout", "deepseek-v4-pro"),  # 搜索阶段用快速模型
         temperature=0.5,
         max_tokens=3000
     ))
@@ -99,7 +99,7 @@ class AgentsConfig:
 
     # 首席写手 - 报告撰写
     writer: AgentModelConfig = field(default_factory=lambda: AgentModelConfig(
-        model=_agent_model("writer", _primary_model()),
+        model=_agent_model("writer", "deepseek-v4-pro"),
         temperature=0.7,
         # 单章 JSON 还包含 claims 与原文引句，预留空间避免末尾截断。
         max_tokens=60000
@@ -115,9 +115,9 @@ class ResearchConfig:
         0, min(5, int(os.getenv("RESEARCH_MAX_ITERATIONS", "2")))
     ))
 
-    # 单篇报告的联网搜索硬预算；初始检索、换源、深搜和审核补搜共享。
+    # 单篇报告搜索次数上限；0 表示不限次数，仍累计初搜、换源、深搜和补搜用量。
     max_total_searches: int = field(default_factory=lambda: max(
-        1, min(20, int(os.getenv("RESEARCH_MAX_TOTAL_SEARCHES", "20")))
+        0, int(os.getenv("RESEARCH_MAX_TOTAL_SEARCHES", "0"))
     ))
 
     # 每个章节最多两个初始查询；换源与来源追溯使用各自已有规则。
@@ -151,10 +151,10 @@ class LLMConfig:
     集中管理所有配置，支持从环境变量读取
     """
     # API 配置
-    api_key: str = field(default_factory=lambda: os.getenv("DASHSCOPE_API_KEY", ""))
+    api_key: str = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""))
     base_url: str = field(default_factory=lambda: os.getenv(
-        "LLM_BASE_URL",
-        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        "DEEPSEEK_BASE_URL",
+        "https://api.deepseek.com"
     ))
 
     # 搜索 API
@@ -171,7 +171,7 @@ class LLMConfig:
     ))
 
     # 默认模型（用于未单独配置的场景）
-    default_model: str = "deepseek-v3.2"
+    default_model: str = "deepseek-v4-pro"
 
     # Agent 配置
     agents: AgentsConfig = field(default_factory=AgentsConfig)

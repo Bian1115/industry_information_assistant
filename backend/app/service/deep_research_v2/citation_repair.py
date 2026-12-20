@@ -118,28 +118,15 @@ def parse_edits(response, packet):
         claims = normalize_claims(value["claims"])
         if len(claims) != len(value["claims"]) or (content and not claims) or (not content and claims):
             raise ValueError("改写正文与论断声明不一致")
-        allowed = {}
-        for original in expected[uid]["claims"]:
-            for ref in original.get("evidence", []):
-                document = allowed.setdefault(ref.get("document_id", ""), {"sentence_ids": set(), "evidence_unit_ids": set()})
-                for field in document:
-                    document[field].update(ref.get(field, []))
-        def valid_ref(ref):
-            document = ref.get("document_id")
-            if not isinstance(document, str) or document not in allowed:
-                return False
-            fields = [field for field in ("sentence_ids", "evidence_unit_ids") if ref.get(field)]
-            if len(fields) != 1:
-                return False
-            field = fields[0]
-            ids = ref[field]
-            return (isinstance(ids, list) and all(isinstance(i, str) and i in allowed[document][field] for i in ids)
-                    and len(set(ids)) == len(ids))
+        allowed = {ident for original in expected[uid]["claims"]
+                   for ident in original.get("evidence_ids", [])}
+        for original in expected[uid].get("original_evidence", []):
+            allowed.update(ref["evidence_id"] for ref in original.get("references", []) if ref.get("evidence_id"))
         for claim in claims:
+            ids = claim.get("evidence_ids", [])
             if (not claim.get("report_quote") or claim["report_quote"] not in content
-                    or not claim["evidence"] or any(
-                        not valid_ref(ref)
-                        for ref in claim["evidence"])):
+                    or not ids or not all(isinstance(i, str) and i in allowed for i in ids)
+                    or len(set(ids)) != len(ids)):
                 raise ValueError("改写论断缺失正文定位或新增未提供的证据编号")
         old = expected[uid]["text"]
         if content and (re.search(r"(?m)^#{1,6}\s", content) or len(text_units(content)) != 1):
@@ -183,14 +170,11 @@ async def repair_report_citations(state, *, call, assemble, verify=verify_stage_
         audit["status"] = "unresolved" if failed else "not_needed"
         return initial
     audit.update(before_report=state["final_report"], before_claims=deepcopy(work["claims"]))
-    from service.session_evidence_rag import current_session_evidence
-    rag = current_session_evidence()
     if independent:
         from .report_citation_inputs import report_claim_inputs
-        resolved = await report_claim_inputs(work, work["claims"], rag)
+        resolved = await report_claim_inputs(work, work["claims"])
     else:
-        resolved = (await rag.claim_inputs(work) if rag is not None and action == "rewrite_once"
-                    else _claims_for_stage(work, "report_claims"))
+        resolved = _claims_for_stage(work, "report_claims")
     packet = []
     for uid in target_ids:
         indexes = [i for i, bound in bindings.items() if bound == uid]
@@ -207,8 +191,8 @@ async def repair_report_citations(state, *, call, assemble, verify=verify_stage_
 保留核验通过的事实，缩小失败论断的主体、时间、分母或因果范围；不能凭常识补事实。
 仅可使用该单元原有 evidence 编号及原有行内来源URL。保留列表标记、表格列数及原有行内引用。
 不能支持的内容删除；若整单元无可保留内容，content为空且claims=[]。
-返回所有单元一次，JSON {"edits":[{"unit_id":"输入编号","content":"完整改写单元","claims":[{"claim":"原子事实","report_quote":"逐字复制改写单元","evidence":[{"document_id":"原有编号","sentence_ids":["原有句号"]}]}]}]}。
-若原有引用使用evidence_unit_ids，则沿用evidence_unit_ids而非sentence_ids；不得把表格转换成散句引用。
+返回所有单元一次，JSON {"edits":[{"unit_id":"输入编号","content":"完整改写单元","claims":[{"claim":"原子事实","report_quote":"逐字复制改写单元","evidence_ids":["原有证据ID"]}]}]}。
+只引用原有证据ID；不得把表格转换成缺少表头和单位的散句。
 claims必须覆盖改写中所有外部事实，不能漏报来规避核验。\n""" + json.dumps(group, ensure_ascii=False)
             audit["rewrite_calls"] += 1
             try:

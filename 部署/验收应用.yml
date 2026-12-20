@@ -1,0 +1,27 @@
+# 最后追加，让两个后端加载本轮环境并加入 PostgreSQL 和 Redis 所在网络。
+x-acceptance: &acceptance
+  env_file: !override
+    - path: ${STEP6_BACKEND_ENV_FILE:?请通过步骤6联调驱动生成环境文件}
+      format: raw
+  environment:
+    STEP6_ACCEPTANCE: "1"
+    STEP6_EXPECTED_DB: ${STEP6_EXPECTED_DB:?请通过步骤6联调驱动传递本轮库名}
+    LANGFUSE_ENABLED: "0"
+    CRAWL4AI_ENDPOINT: ""
+  depends_on:
+    step6-redis:
+      condition: service_healthy
+
+services:
+  backend-a:
+    <<: *acceptance
+    networks:
+      step6-db:
+  backend-b:
+    <<: *acceptance
+    networks:
+      step6-db:
+  nginx:
+    environment:
+      STEP6_TRACE_UPSTREAM: "1"
+

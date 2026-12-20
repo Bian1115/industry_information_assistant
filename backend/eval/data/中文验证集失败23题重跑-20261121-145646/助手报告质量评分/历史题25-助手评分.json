@@ -1,0 +1,205 @@
+{
+  "题号": 25,
+  "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+  "来源运行": "阿里MCP中文验证集-20261117-145121",
+  "report_sha256": "0d7f426dd0acbb4808dfb9e689287309356a7faab83e71b9220fc55922e252cd",
+  "评分日期": "2026-11-21",
+  "scores": [
+    {
+      "criterion_id": "comprehensiveness:01",
+      "score": 6.5,
+      "reason": "覆盖2023—2025相关研究线索，但仅5项来源，多为新闻和综述，近期研究谱系较窄。",
+      "evidence_quote": "Age-induced alterations of granulopoiesis"
+    },
+    {
+      "criterion_id": "comprehensiveness:02",
+      "score": 4.5,
+      "reason": "急慢性期均有章节，但慢性期主要用14天和3—7天材料，数月变化缺少依据。",
+      "evidence_quote": "慢性期（>7天至数月）"
+    },
+    {
+      "criterion_id": "comprehensiveness:03",
+      "score": 4,
+      "reason": "涵盖ROS、MMP、促凝及修复，NETosis、吞噬和适应性免疫互作未系统讨论。",
+      "evidence_quote": "活性氧和基质金属蛋白酶"
+    },
+    {
+      "criterion_id": "comprehensiveness:04",
+      "score": 4.5,
+      "reason": "有CD14/CD62L表型表格，但DAM归属未给出定义证据，耗竭态也混入亚群表。",
+      "evidence_quote": "耗竭态中性粒细胞"
+    },
+    {
+      "criterion_id": "comprehensiveness:05",
+      "score": 4.5,
+      "reason": "内皮与血小板较具体，星形胶质浅述，小胶质与神经元主要留作未来工作。",
+      "evidence_quote": "未来需解析中性粒细胞亚群与小胶质细胞、T细胞"
+    },
+    {
+      "criterion_id": "comprehensiveness:06",
+      "score": 5,
+      "reason": "涉及水肿、微循环、感染与恢复，但长期认知及功能结局指标不足。",
+      "evidence_quote": "微血管阻塞、再灌注差"
+    },
+    {
+      "criterion_id": "comprehensiveness:07",
+      "score": 7,
+      "reason": "基础模型、纵向队列与干预建议都有，覆盖研究层面较广。",
+      "evidence_quote": "实验范式"
+    },
+    {
+      "criterion_id": "insight:01",
+      "score": 4.5,
+      "reason": "ROS/MMP和促凝链路明确，但功能转换的调控机制没有展开。",
+      "evidence_quote": "此时中性粒细胞发生功能重编程"
+    },
+    {
+      "criterion_id": "insight:02",
+      "score": 4,
+      "reason": "多数互作停留在细胞名称和结果，缺少可检验的配体受体及亚群特异预测。",
+      "evidence_quote": "星形胶质细胞"
+    },
+    {
+      "criterion_id": "insight:03",
+      "score": 4.5,
+      "reason": "说明血管损害与感染权衡，但动物机制和临床因果层次未充分区分。",
+      "evidence_quote": "此类互作直接导向差异化临床结局"
+    },
+    {
+      "criterion_id": "insight:04",
+      "score": 6,
+      "reason": "指出跨物种、纵向跟踪和因果证据不足，但未逐研究比较争议与样本局限。",
+      "evidence_quote": "人类与小鼠中性粒细胞亚群定义的跨物种可比性未经验证"
+    },
+    {
+      "criterion_id": "insight:05",
+      "score": 5.5,
+      "reason": "空间组学等方向相关，直接建议RCT却缺少前临床验证及安全性推进顺序。",
+      "evidence_quote": "开展靶向CXCR2/CXCR4/LOX-1的亚群特异性干预RCT研究"
+    },
+    {
+      "criterion_id": "insight:06",
+      "score": 5,
+      "reason": "神经保护与免疫防御平衡有启发，尚未形成可检验的整合模型。",
+      "evidence_quote": "兼顾神经保护与免疫稳态"
+    },
+    {
+      "criterion_id": "instruction_following:01",
+      "score": 5,
+      "reason": "回应整合任务，但研究文献少且重复，没有系统梳理动态变化。",
+      "evidence_quote": "功能与表型动态变化"
+    },
+    {
+      "criterion_id": "instruction_following:02",
+      "score": 4,
+      "reason": "明确标出急慢性，但将3—7天证据放入定义为>7天的慢性部分。",
+      "evidence_quote": "DAM亚群在中风后3至7天数量较高"
+    },
+    {
+      "criterion_id": "instruction_following:03",
+      "score": 7,
+      "reason": "引用可见近期年份，不因当前日期外推额外时效要求。",
+      "evidence_quote": "20250213"
+    },
+    {
+      "criterion_id": "instruction_following:04",
+      "score": 4.5,
+      "reason": "列出亚群互作表，然而预测与已知发现混写，多个细胞仅列未来研究。",
+      "evidence_quote": "预测互作对象"
+    },
+    {
+      "criterion_id": "instruction_following:05",
+      "score": 5,
+      "reason": "明确连接到临床结局，但缺少不同亚群与具体指标的完整比较。",
+      "evidence_quote": "导向临床结局"
+    },
+    {
+      "criterion_id": "instruction_following:06",
+      "score": 8,
+      "reason": "专章及表格列出未来工作，任务第三部分回应充分。",
+      "evidence_quote": "当前研究缺口与未来关键工作方向分析"
+    },
+    {
+      "criterion_id": "instruction_following:07",
+      "score": 6,
+      "reason": "总体聚焦中性粒细胞与脑缺血，DAM及耗竭态的类别边界需澄清。",
+      "evidence_quote": "DAM亚群"
+    },
+    {
+      "criterion_id": "readability:01",
+      "score": 8,
+      "reason": "顺序符合整合、互作、结局和未来工作，标题易定位。",
+      "evidence_quote": "## 3 中性粒细胞亚群与其他免疫/非免疫细胞的互作网络及其临床结局关联"
+    },
+    {
+      "criterion_id": "readability:02",
+      "score": 6,
+      "reason": "表达流畅，但因果与相关语气混合，慢性时间界限前后冲突。",
+      "evidence_quote": "显著相关"
+    },
+    {
+      "criterion_id": "readability:03",
+      "score": 5,
+      "reason": "ROS、MMP部分解释，DAM、LOX-1及亚群命名缺少定义。",
+      "evidence_quote": "DAM亚群"
+    },
+    {
+      "criterion_id": "readability:04",
+      "score": 5.5,
+      "reason": "多次重复CD62L、感染及未来队列，压缩了机制讨论空间。",
+      "evidence_quote": "CD62Llo"
+    },
+    {
+      "criterion_id": "readability:05",
+      "score": 7.5,
+      "reason": "段落主题明确，急慢性过渡可以理解。",
+      "evidence_quote": "慢性期浸润与功能重编程"
+    },
+    {
+      "criterion_id": "readability:06",
+      "score": 6,
+      "reason": "表格便于比较，但亚群、耗竭干预状态混列，误导分类。",
+      "evidence_quote": "耗竭态中性粒细胞"
+    },
+    {
+      "criterion_id": "readability:07",
+      "score": 8.5,
+      "reason": "标题、表格和参考链接格式清楚；不对未渲染字体评分。",
+      "evidence_quote": "## 参考文献"
+    },
+    {
+      "criterion_id": "readability:08",
+      "score": 6,
+      "reason": "适合有背景读者快速了解，缩写和证据层次需要额外解释。",
+      "evidence_quote": "NPAs"
+    }
+  ],
+  "dimensions": {
+    "comprehensiveness": 4.925,
+    "insight": 4.775,
+    "instruction_following": 5.3500000000000005,
+    "readability": 6.45
+  },
+  "dimension_weight": {
+    "readability": 0.12,
+    "insight": 0.38,
+    "comprehensiveness": 0.3,
+    "instruction_following": 0.2
+  },
+  "weighted_total": 5.136,
+  "strengths": [
+    "明确呈现促炎与免疫防御的权衡",
+    "未来工作覆盖基础与临床"
+  ],
+  "weaknesses": [
+    "慢性期证据与时间定义不匹配",
+    "细胞亚群类别和假设/事实边界不清",
+    "机制预测具体性不足"
+  ],
+  "fact_risks": [
+    "DAM归属于中性粒细胞的表述需对原始论文核查，未在本评分中确认为事实错误",
+    "耗竭感染P值的来源及动物/临床对象待核查"
+  ],
+  "overall_comment": "结构完整但关键细胞分类、慢性期证据和可检验互作预测仍不足，不能仅凭排版作为可靠机制综述。",
+  "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+}

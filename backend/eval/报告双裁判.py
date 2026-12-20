@@ -44,6 +44,8 @@ def configuration():
         'claude': {'model': os.getenv('CLAUDE_RELAY_MODEL', 'claude-opus-5'),
                    'base_url': os.getenv('CLAUDE_RELAY_BASE_URL', '').rstrip('/'), 'max_tokens': 12000},
         'score_scale': [0, 10], 'dimensions': list(DIMENSIONS),
+        'gpt_explicit_proxy_enabled': bool(os.getenv('EVAL_GPT_PROXY')),
+        'claude_explicit_proxy_enabled': bool(os.getenv('EVAL_CLAUDE_PROXY')),
         'aggregation': '维度内细则权重归一化，官方维度权重加权；先均每位裁判两次，再等权均两裁判',
     }
 
@@ -169,9 +171,32 @@ def fetch_judgment(provider, payload, config, packet):
     if not key or not base:
         raise ValueError('缺少裁判配置：' + key_name + '或服务地址')
     headers = {'Authorization': 'Bearer ' + key}
-    with httpx.Client(timeout=httpx.Timeout(240, connect=25), trust_env=False, follow_redirects=False) as client:
+    # 仅裁判客户端使用显式代理，网页读取与系统/TUN配置不受影响。
+    proxy = os.getenv('EVAL_GPT_PROXY' if provider == 'gpt' else 'EVAL_CLAUDE_PROXY') or None
+    packet['network_trace'] = []
+    def trace(name, info):
+        entry = {'event': name, 'elapsed_s': round(time.monotonic() - packet['_started'], 3)}
+        if 'exception' in info:
+            entry['exception_type'] = type(info['exception']).__name__
+            entry['error'] = safe_error(info['exception'])
+        # info 中可能有请求头；只保存阶段、时间和已脱敏的异常。
+        packet['network_trace'].append(entry)
+
+    def record_headers(response):
+        packet['http_status'] = response.status_code
+        # GPT post() 返回时已读完正文；不能把这个时刻冒充响应头到达时刻。
+        timing_key = 'response_received_at_s' if provider == 'gpt' else 'response_headers_at_s'
+        packet[timing_key] = round(time.monotonic() - packet['_started'], 3)
+        packet['response_headers'] = {
+            key: value for key in ('x-request-id', 'request-id', 'cf-ray', 'content-type')
+            if isinstance(value := response.headers.get(key), str)
+        }
+
+    with httpx.Client(timeout=httpx.Timeout(240, connect=25), trust_env=False,
+                      proxy=proxy, follow_redirects=False) as client:
         if provider == 'gpt':
-            response = client.post(base + '/responses', headers=headers, json=payload)
+            response = client.post(base + '/responses', headers=headers, json=payload, extensions={'trace': trace})
+            record_headers(response)
             if response.status_code != 200:
                 raise RuntimeError('GPT HTTP ' + str(response.status_code))
             body = response.json()
@@ -181,7 +206,8 @@ def fetch_judgment(provider, payload, config, packet):
         url = base + '/messages' if base.endswith('/v1') else base + '/v1/messages'
         packet.update(raw_response=[], usage={}, completion_event=None, stop_reason=None)
         text = []
-        with client.stream('POST', url, headers=headers, json=payload) as response:
+        with client.stream('POST', url, headers=headers, json=payload, extensions={'trace': trace}) as response:
+            record_headers(response)
             if response.status_code != 200:
                 raise RuntimeError('Claude HTTP ' + str(response.status_code))
             for line in response.iter_lines():
@@ -190,6 +216,8 @@ def fetch_judgment(provider, payload, config, packet):
                 if not line.startswith('data:'):
                     continue
                 event = json.loads(line[5:].strip())
+                packet.setdefault('first_event_at_s', round(time.monotonic() - packet['_started'], 3))
+                packet['last_event_at_s'] = round(time.monotonic() - packet['_started'], 3)
                 packet['raw_response'].append(event)
                 kind = event.get('type')
                 if kind == 'message_start':
@@ -236,6 +264,7 @@ def grade_once(task, provider, repeat, common, config, output):
         packet.update(status='completed', result=result, scores=weighted(task, result))
     except Exception as exc:
         packet['error'] = safe_error(exc)
+        packet['exception_type'] = type(exc).__name__
     finally:
         packet['elapsed_s'] = round(time.monotonic() - packet.pop('_started'), 3)
         save_json(directory / f'{provider}-第{repeat}次-尝试{time.time_ns()}.json', packet)

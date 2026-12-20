@@ -4,9 +4,6 @@ from copy import deepcopy
 import hashlib
 import json
 
-from service.session_evidence_rag import current_session_evidence
-from .citation_verification import _numbered_report_references
-from .report_sentence_evidence import narrow_reference
 
 
 async def build_critic_evidence(state):
@@ -32,7 +29,6 @@ async def build_critic_evidence(state):
     for source in state.get("raw_sources") or []:
         if source.get("document_id"):
             documents.setdefault(source["document_id"], []).append(source)
-    rag = current_session_evidence()
     resolved_cache, excerpt_ids = {}, {}
 
     async def read_reference(ref):
@@ -42,41 +38,9 @@ async def build_critic_evidence(state):
         if not isinstance(ref, dict):
             return [], ["invalid_citation_structure"]
         try:
-            if rag is not None:
-                if ref.get("evidence_unit_ids"):
-                    values = await rag.resolve_units(state, ref.get("document_id"), ref["evidence_unit_ids"])
-                else:
-                    values = await rag.sentence_references(state, ref.get("document_id"), ref.get("sentence_ids"))
-                errors = [] if values else ["citation_excerpt_unavailable"]
-            else:
-                # 单元编号必须由原证据库解析，不能信任模型自报的quote或另造分块。
-                if ref.get("evidence_unit_ids"):
-                    values, errors = [], ["evidence_unit_store_unavailable"]
-                elif ref.get("sentence_selection") and ref.get("source_spans"):
-                    from service.web_document import sentence_records
-                    from service.summary_evidence_units import render_spans
-                    sources = documents.get(ref.get("document_id"), [])
-                    if len(sources) != 1 or not sentence_records(sources[0]):
-                        raise ValueError("选句原文不可用")
-                    source = sources[0]
-                    spans = ref["source_spans"]
-                    if any(type(s.get("start")) is not int or type(s.get("end")) is not int
-                           or not 0 <= s["start"] < s["end"] <= len(source["content"]) for s in spans):
-                        raise ValueError("选句原文位置无效")
-                    values, errors = [{**ref, "source_id": source["id"],
-                        "source_url": source.get("url") or source.get("source_url", ""),
-                        "source_title": source.get("title", ""),
-                        "quote": render_spans(source["content"], spans)}], []
-                else:
-                    values, errors = _numbered_report_references(ref, documents)
-                    for value in values:
-                        source = documents[value["document_id"]][0]
-                        value.update(source_url=source.get("url") or source.get("source_url", ""),
-                                     source_title=source.get("title", ""))
-            if ref.get("sentence_selection") and not errors:
-                if len(values) != 1:
-                    raise ValueError("选句的父证据块不唯一")
-                values = [narrow_reference(values[0], ref["sentence_selection"])]
+            from .outline_evidence import references_for_ids
+            values = references_for_ids(state, [ref.get("evidence_id")])
+            errors = [] if values else ["citation_excerpt_unavailable"]
         except (ValueError, KeyError, TypeError):
             values, errors = [], ["citation_excerpt_unavailable"]
         resolved_cache[key] = values, errors

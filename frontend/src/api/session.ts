@@ -3,7 +3,6 @@
  * 未经授权，禁止转售或仿制。
  */
 
-import { AxiosRequestConfig } from 'axios'
 import { request } from './request'
 
 // ============ 新的会话管理 API ============
@@ -21,9 +20,10 @@ export interface Message {
   id: string
   session_id: string
   turn_id?: string | null
-  execution_mode: 'chat' | 'research'
-  run_id?: string | null
-  research_status?: 'running' | 'completed' | 'failed' | 'cancelled' | null
+  /** 本轮对应的任务；研究澄清等不建任务的消息为空。 */
+  task_id?: string | null
+  task_type?: TaskType | null
+  task_status?: TaskStatus | null
   role: 'user' | 'assistant' | 'system'
   content: string
   thinking?: string
@@ -87,195 +87,71 @@ export function getMessages(sessionId: string, params?: { limit?: number; offset
   return request.get<Message[]>(`/sessions/${sessionId}/messages`, { params })
 }
 
-export function chat(
-  params: {
-    session_id: string
-    turn_id: string
-    question: string
-    search_knowledge: boolean
-    search_web: boolean
-    /** 限定检索的知识库 ID；不传或空数组表示检索用户的全部知识库 */
-    kb_ids?: string[]
-  },
-  options?: AxiosRequestConfig,
+// ============ 任务 API（提交 → 订阅 → 查询 / 取消） ============
+
+export type TaskType = 'chat' | 'research'
+export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface ChatTaskInput {
+  question: string
+  search_knowledge: boolean
+  search_web: boolean
+  /** 限定检索的知识库 ID；不传表示检索用户的全部知识库 */
+  kb_ids?: string[]
+}
+
+export interface ResearchTaskInput {
+  query: string
+  /** 在后端配置的来源范围内进一步收窄本次研究的网站；范围外会被拒绝。 */
+  allowed_domains?: string[]
+}
+
+export type SubmitTaskResult =
+  | { kind: 'task'; task_id: string; status: TaskStatus; created: boolean }
+  | { kind: 'clarification'; message_id: string }
+
+export interface TaskView {
+  task_id: string
+  task_type: TaskType
+  status: TaskStatus
+  attempt: number
+  last_seq: number
+  error_code: string | null
+  error_message: string | null
+  cancel_requested: boolean
+  answer_message_id: string | null
+}
+
+/** 提交问题，立即返回任务编号；同一 turn_id 重复提交返回已有任务。 */
+export function submitTask(
+  sessionId: string,
+  params: { turn_id: string } & ({ task_type: 'chat'; input: ChatTaskInput } | { task_type: 'research'; input: ResearchTaskInput }),
 ) {
-  return request.post<ReadableStream>('/chat/completion', params, {
-    headers: {
-      Accept: 'text/event-stream',
-    },
-    responseType: 'stream',
-    adapter: 'fetch',
-    loading: false,
-    ...options,
-  })
+  return request.post<SubmitTaskResult>(`/sessions/${sessionId}/tasks`, params, { loading: false })
 }
 
-export function deepsearch(
-  params: {
-    query: string
-    session_id: string
-    turn_id: string
-    /**
-     * 可选：在后端配置的来源范围内进一步收窄本次研究的网站。
-     * 不传表示使用后端配置的全部允许网站；传入范围外的域名会被后端拒绝。
-     */
-    allowed_domains?: string[]
-    /** 假设机制开关；未传使用后端默认值，单次运行固定。 */
-    hypothesis_enabled?: boolean
-    agent_compression?: Partial<Record<'ChiefArchitect' | 'DeepScout' | 'DataAnalyst' | 'LeadWriter' | 'CriticMaster', {
-      enabled?: boolean
-      reference_materials?: boolean
-      artifact_offload?: boolean
-      semantic_summary?: boolean
-      semantic_verification?: boolean
-    }>>
-  },
-  options?: AxiosRequestConfig,
-) {
-  return request.post<ReadableStream>('/research/stream', params, {
-    headers: {
-      Accept: 'text/event-stream',
-    },
-    responseType: 'stream',
-    adapter: 'fetch',
-    loading: false,
-    ...options,
-  })
+export function getTask(sessionId: string, taskId: string) {
+  return request.get<TaskView>(`/sessions/${sessionId}/tasks/${taskId}`, { loading: false, cancelRepeat: false })
 }
 
-// ============ 附件 API ============
-
-export interface Attachment {
-  id: string
-  session_id: string
-  message_id?: string
-  filename: string
-  file_type: string
-  file_size: number
-  status: 'pending' | 'processing' | 'completed' | 'failed'
-  error_message?: string
-  created_at: string
-}
-
-export interface AttachmentListResponse {
-  attachments: Attachment[]
-  total: number
-}
-
-/**
- * 上传附件
- */
-export function uploadAttachment(sessionId: string, file: File) {
-  const formData = new FormData()
-  formData.append('file', file)
-  formData.append('session_id', sessionId)
-  return request.post<Attachment>('/attachments', formData, {
-    headers: {
-      'Content-Type': 'multipart/form-data',
-    },
-  })
-}
-
-/**
- * 获取附件详情
- */
-export function getAttachment(attachmentId: string) {
-  return request.get<Attachment>(`/attachments/${attachmentId}`)
-}
-
-/**
- * 获取会话的所有附件
- */
-export function getSessionAttachments(sessionId: string) {
-  return request.get<AttachmentListResponse>(`/attachments/session/${sessionId}`)
-}
-
-/**
- * 删除附件
- */
-export function deleteAttachment(attachmentId: string) {
-  return request.delete(`/attachments/${attachmentId}`)
-}
-
-/**
- * 带附件的聊天
- */
-export function chatWithAttachments(
-  params: {
-    session_id: string
-    turn_id: string
-    question: string
-    attachment_ids?: string[]
-    search_knowledge: boolean
-    search_web: boolean
-    /** 限定检索的知识库 ID；不传或空数组表示检索用户的全部知识库 */
-    kb_ids?: string[]
-  },
-  options?: AxiosRequestConfig,
-) {
-  return request.post<ReadableStream>('/chat/completion/v3', params, {
-    headers: {
-      Accept: 'text/event-stream',
-    },
-    responseType: 'stream',
-    adapter: 'fetch',
-    loading: false,
-    ...options,
-  })
-}
-
-// ============ 研究控制 API ============
-
-/**
- * 取消正在进行的研究任务
- */
-export function cancelResearch(sessionId: string, runId: string) {
-  const query = `?run_id=${encodeURIComponent(runId)}`
-  return request.post<{ success: boolean; message: string; run_id?: string }>(
-    `/research/cancel/${sessionId}${query}`,
-    {},
-    { loading: false },
+/** 只写取消请求；任务真正停止以订阅中的 task_failed(cancelled) 为准。 */
+export function cancelTask(sessionId: string, taskId: string) {
+  return request.post<{ task_id: string; status: TaskStatus }>(
+    `/sessions/${sessionId}/tasks/${taskId}/cancel`, {}, { loading: false },
   )
+}
+
+/** EventSource 订阅地址；同源请求自动携带登录 Cookie。 */
+export function taskStreamUrl(sessionId: string, taskId: string, afterSeq = 0) {
+  const query = afterSeq > 0 ? `?after_seq=${afterSeq}` : ''
+  return `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stream${query}`
 }
 
 // ============ 研究检查点 API ============
 
-export interface ResearchStep {
-  type: string
-  status: 'pending' | 'running' | 'completed'
-  stats?: Record<string, number>
-}
-
-export interface ResearchUIState {
-  research_steps: ResearchStep[]
-  search_results: unknown[]
-  charts: unknown[]
-  knowledge_graph: unknown | null
-  streaming_report: string
-  references?: unknown[]
-}
-
-export interface ResearchCheckpoint {
-  id: string
-  session_id: string
-  run_id: string | null
-  last_event_seq: number
-  user_id: string | null
-  query: string
-  phase: string
-  iteration: number
-  status: 'running' | 'paused' | 'completed' | 'failed'
-  error_message: string | null
-  final_report: string | null
-  state_json?: Record<string, unknown>
-  ui_state_json?: ResearchUIState
-  created_at: string
-  updated_at: string
-}
-
 export interface ResearchRunState {
   progress?: { counts: { queries: number; sources: number; facts: number; references: number }; basis: 'in_progress'; node: string; attempt: number } | null
-  pipeline?: 'graph' | 'legacy'
+  pipeline?: 'graph'
   run_status?: string
   error?: string
   query?: string
@@ -296,7 +172,6 @@ export interface ResearchRunState {
   quality_verdict: string
   /** 独立报告论断与引用核验审计；开关关闭时为 not_executed。 */
   citation_verification: Record<string, unknown>
-  hypothesis_enabled: boolean
   allowed_domains: string[]
   final_report: string
   outline: unknown[]
@@ -314,75 +189,29 @@ export interface ResearchRunState {
   }
 }
 
-/**
- * 读取一次研究的图状态：业务底稿 + 执行位置。
- *
- * 页面恢复以这里的资料和报告为底稿；进度事件另按 seq 用 getResearchEvents
- * 重放。两者游标职责分开，不要用事件序号推断执行位置。
- */
-export function getResearchRunState(runId: string) {
-  return request.get<{ success: boolean; state: ResearchRunState }>(
-    `/research/runs/${encodeURIComponent(runId)}/state`,
-    // 页面资料读取与恢复状态读取是独立消费者，不能互相中止请求。
-    { loading: false, cancelRepeat: false },
+/** 研究工作台资料：来源、事实、检索记录、报告（检查点只读视图）。 */
+export function getResearchRunState(sessionId: string, taskId: string) {
+  return request.get<{ state: ResearchRunState }>(
+    `/sessions/${sessionId}/tasks/${encodeURIComponent(taskId)}/research-state`,
+    // 资料读取独立于订阅，失败由工作台提示。
+    { loading: false, cancelRepeat: false, errorToast: false },
   )
 }
 
-/**
- * 读取历史研究快照（LangGraph 接管执行之前写入的完整快照，只读）。
- * 这些运行不能续跑，只能查看和导出。
- */
-export function getLegacyResearchCheckpoint(sessionId: string, runId?: string) {
-  return request.get<{ success: boolean; read_only: boolean; checkpoint?: ResearchCheckpoint; message?: string }>(
-    `/research/legacy/checkpoint/${sessionId}`,
-    { params: runId ? { run_id: runId } : undefined, loading: false }
-  )
+export interface ResearchBundle {
+  fetched_at?: string
+  graph_state?: ResearchRunState
+  run_status?: string
+  final_report?: string
 }
 
-export interface ResearchEventsResponse {
-  run_id: string
-  events: Array<Record<string, unknown>>
-  last_seq: number
-  has_more: boolean
-}
-
-/** 读取 Checkpoint 游标之后的追加式事件。 */
-export function getResearchEvents(runId: string, afterSeq: number, limit = 2000) {
-  return request.get<ResearchEventsResponse>(
-    `/research/runs/${encodeURIComponent(runId)}/events`,
-    { params: { after_seq: afterSeq, limit }, loading: false },
-  )
-}
-
-/**
- * 从图检查点续接一次技术中断的研究；服务端会先补发游标之后的事件。
- * 旧版本运行没有本图可用的检查点，会返回 legacy_run_not_resumable，
- * 需要由用户明确重新发起，而不是假装断点恢复。
- */
-export function resumeResearch(
-  runId: string,
-  afterSeq: number,
-  options?: AxiosRequestConfig,
-) {
-  return request.post<ReadableStream>(
-    `/research/resume/${encodeURIComponent(runId)}?after_seq=${afterSeq}`,
-    {},
-    {
-      headers: { Accept: 'text/event-stream' },
-      responseType: 'stream',
-      adapter: 'fetch',
-      loading: false,
-      ...options,
-    },
-  )
-}
-
-/**
- * 获取历史研究快照列表（只读，不能据此续跑）。
- */
-export function listLegacyResearchCheckpoints(params?: { status?: string; limit?: number }) {
-  return request.get<{ success: boolean; read_only: boolean; checkpoints: ResearchCheckpoint[]; total: number }>(
-    '/research/legacy/checkpoints',
-    { params }
-  )
+/** 从当前研究接口读取页面所需的资料和报告。 */
+export async function getResearchBundle(sessionId: string, taskId: string): Promise<ResearchBundle> {
+  const { data } = await getResearchRunState(sessionId, taskId)
+  const state = data.state
+  return {
+    graph_state: state,
+    run_status: state.run_status || state.status,
+    final_report: state.draft?.final_report || state.final_report || '',
+  }
 }

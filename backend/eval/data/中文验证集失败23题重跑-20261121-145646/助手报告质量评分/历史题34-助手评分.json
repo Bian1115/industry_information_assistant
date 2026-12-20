@@ -1,0 +1,176 @@
+{
+  "题号": 34,
+  "评分者": "当前聊天助手独立逐条评阅，非人类金标、非双裁判",
+  "来源运行": "阿里MCP取消搜索阶段限时续跑-20261117-155721",
+  "report_sha256": "e0f58e8338ca146d82b8ee3b97fcc74c62b19aac9fcb73c356060cf5f3b4cd29",
+  "评分日期": "2026-11-21",
+  "scores": [
+    {
+      "criterion_id": "comprehensiveness:01",
+      "score": 7,
+      "reason": "说明MIGS、钉扎、隧穿等挑战并聚焦MoS2，但电阻分解及测量条件不足。",
+      "evidence_quote": "费米能级钉扎（FLP）"
+    },
+    {
+      "criterion_id": "comprehensiveness:02",
+      "score": 5.5,
+      "reason": "涵盖半金属、几何、缺陷和范德华，纯金低阻解释、相工程及插层较弱。",
+      "evidence_quote": "缺陷/应变工程"
+    },
+    {
+      "criterion_id": "comprehensiveness:03",
+      "score": 5,
+      "reason": "每类有机制概括，但主要依赖MBene一篇材料，未详解纯金和各策略不同条件。",
+      "evidence_quote": "Au蒸发、固有缺陷"
+    },
+    {
+      "criterion_id": "comprehensiveness:04",
+      "score": 7,
+      "reason": "明确比较界面耦合、能带和隧穿，跨策略覆盖较好。",
+      "evidence_quote": "界面化学键合、电子结构重构与载流子输运三大物理维度"
+    },
+    {
+      "criterion_id": "comprehensiveness:05",
+      "score": 6.5,
+      "reason": "有统一框架及失效场景专章，但摘要已确立与后文单一理论难覆盖不一致。",
+      "evidence_quote": "单一理论难以覆盖所有二维接触体系"
+    },
+    {
+      "criterion_id": "comprehensiveness:06",
+      "score": 7,
+      "reason": "新材料、界面洁净及工艺迁移与前文联系紧密。",
+      "evidence_quote": "面向可扩展性的下一代接触设计原则推演"
+    },
+    {
+      "criterion_id": "insight:01",
+      "score": 6,
+      "reason": "耦合与隧穿的权衡有解释力，但跨体系统计相关性没有数据集或方法支撑。",
+      "evidence_quote": "上述数据揭示了跨策略的统计相关性"
+    },
+    {
+      "criterion_id": "insight:02",
+      "score": 4.5,
+      "reason": "未给出可检验统一方程或跨方法验证，且从候选框架跳到确立理论、90%阈值，论证不自洽。",
+      "evidence_quote": "当前领域已确立跨策略的统一物理图像"
+    },
+    {
+      "criterion_id": "insight:03",
+      "score": 6,
+      "reason": "原则与机制相连，但将理论预测和跨材料验证混用，工艺可行性分析不足。",
+      "evidence_quote": "上述原则已在多种二维半导体中获验证"
+    },
+    {
+      "criterion_id": "insight:04",
+      "score": 5.5,
+      "reason": "专列失效边界是优点，但所有低阻策略、10nm底线等绝对化结论抵消谨慎性。",
+      "evidence_quote": "接触长度需与栅极间距成比例且不低于10 nm"
+    },
+    {
+      "criterion_id": "insight:05",
+      "score": 6,
+      "reason": "将界面偶极和中等耦合联系有启发，但未证明超越单篇研究结论。",
+      "evidence_quote": "界面偶极矩"
+    },
+    {
+      "criterion_id": "instruction_following:01",
+      "score": 8,
+      "reason": "直接回答共同机制并用表格展开。",
+      "evidence_quote": "解除FLP或缩短隧穿距离"
+    },
+    {
+      "criterion_id": "instruction_following:02",
+      "score": 6,
+      "reason": "直接回答统一理论问题，但未清楚区分已确立理论与作者综合候选框架。",
+      "evidence_quote": "该领域的“大一统”理论可归结为"
+    },
+    {
+      "criterion_id": "instruction_following:03",
+      "score": 8,
+      "reason": "未来材料和工艺方向均基于前文，回应明确。",
+      "evidence_quote": "功函数协同与晶格匹配"
+    },
+    {
+      "criterion_id": "instruction_following:04",
+      "score": 8,
+      "reason": "总体聚焦二维低阻接触，个别三维氧化物材料迁移缺少说明。",
+      "evidence_quote": "二维半导体"
+    },
+    {
+      "criterion_id": "instruction_following:05",
+      "score": 8,
+      "reason": "共性、统一理论和未来方向三问齐全。",
+      "evidence_quote": "### 核心结论"
+    },
+    {
+      "criterion_id": "instruction_following:06",
+      "score": 6.5,
+      "reason": "理解理论分散问题，但对题目强调的纯金接触未充分解释。",
+      "evidence_quote": "Au/Pt"
+    },
+    {
+      "criterion_id": "readability:01",
+      "score": 7,
+      "reason": "四章顺序合理，但摘要确定性和边界章节存在逻辑张力。",
+      "evidence_quote": "候选统一模型的适用边界与失效场景"
+    },
+    {
+      "criterion_id": "readability:02",
+      "score": 5,
+      "reason": "专业表达较流畅，但对齐度90%未定义，统计相关性和证实等术语使用超出展示证据。",
+      "evidence_quote": "当费米能级对齐度超90%时"
+    },
+    {
+      "criterion_id": "readability:03",
+      "score": 6.5,
+      "reason": "比较表有效，后文重复洁净界面与MBene结论较多。",
+      "evidence_quote": "原子级洁净界面"
+    },
+    {
+      "criterion_id": "readability:04",
+      "score": 5,
+      "reason": "表格有单位与出处，但不同电阻缺少载流子浓度、温度、长度等可比条件。",
+      "evidence_quote": "138 kΩ·μm"
+    },
+    {
+      "criterion_id": "readability:05",
+      "score": 6.5,
+      "reason": "MIGS、FLP有解释，Se与对齐度等参数未定义，缺少能带图。",
+      "evidence_quote": "Se≈0.58"
+    },
+    {
+      "criterion_id": "readability:06",
+      "score": 8.5,
+      "reason": "标题加粗列表规范，便于定位；未对字体字号作视觉判断。",
+      "evidence_quote": "## 参考文献"
+    }
+  ],
+  "dimensions": {
+    "comprehensiveness": 6.15,
+    "insight": 5.5,
+    "instruction_following": 7.425,
+    "readability": 6.225
+  },
+  "dimension_weight": {
+    "readability": 0.11,
+    "insight": 0.42,
+    "comprehensiveness": 0.26,
+    "instruction_following": 0.21
+  },
+  "weighted_total": 6.1530000000000005,
+  "strengths": [
+    "跨策略耦合—隧穿权衡框架有价值",
+    "列出模型边界并连接工艺方向"
+  ],
+  "weaknesses": [
+    "把候选统一图像写成已确立理论",
+    "量化阈值缺少定义及证据定位",
+    "跨材料电阻比较缺少条件"
+  ],
+  "fact_risks": [
+    "费米能级对齐度90%和隧穿提高三个数量级的出处待核查",
+    "10nm普适下限和跨体系已验证表述待核查",
+    "参考材料标题涉及超薄氧化物，正文迁移到二维接触的适用性待核查"
+  ],
+  "overall_comment": "结构和问题响应较强，但核心统一理论论证存在过度归纳，定量结论需回到原始论文核实。",
+  "边界": "按完整正文与官方逐题细则评分；不联网核实事实，未核实疑点不判定为事实错误。"
+}

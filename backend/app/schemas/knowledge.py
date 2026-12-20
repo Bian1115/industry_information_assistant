@@ -55,7 +55,6 @@ class DocumentResponse(BaseModel):
 
 class DocumentUploadResponse(BaseModel):
     """文档上传响应"""
-    status: str = Field(default="success", description="API状态")
     id: str = Field(..., description="文档ID")
     filename: str = Field(..., description="文件名")
     process_status: str = Field(..., description="处理状态")

@@ -84,19 +84,19 @@ class SafeObservation:
 
 
 @contextmanager
-def observation(name, *, as_type="span", input=None, session_id=None, run_id=None,
+def observation(name, *, as_type="span", input=None, session_id=None, task_id=None,
                 metadata=None, **attributes):
     """SDK 错误隔离于业务；业务异常及取消仍原样向外传播。"""
     manager = propagation = token = None
     local = local_trace.LocalObservation(name, as_type=as_type, input=input,
-        session_id=session_id, run_id=run_id, metadata=metadata, **attributes) if local_trace.enabled() else None
+        session_id=session_id, task_id=task_id, metadata=metadata, **attributes) if local_trace.enabled() else None
     handle = SafeObservation(local=local)
     try:
         client = get_client()
         if client is not None:
             from langfuse import propagate_attributes
             active = _active_run.get()
-            identity = run_id or active or session_id
+            identity = task_id or active or session_id
             kwargs = {}
             if identity and identity != active:
                 kwargs["trace_context"] = {
@@ -106,7 +106,7 @@ def observation(name, *, as_type="span", input=None, session_id=None, run_id=Non
             propagation.__enter__()
             manager = client.start_as_current_observation(
                 name=name, as_type=as_type, input=copy.deepcopy(input),
-                metadata={**(metadata or {}), "run_id": identity},
+                metadata={**(metadata or {}), "task_id": identity},
                 **kwargs, **attributes,
             )
             handle = SafeObservation(manager.__enter__(), local=local)
@@ -131,10 +131,10 @@ def observation(name, *, as_type="span", input=None, session_id=None, run_id=Non
                     logger.warning("Langfuse 结束记录失败，研究继续：%s", type(exc).__name__)
 
 
-def record_generation(record, system_prompt, user_prompt, output, *, run_id=None):
+def record_generation(record, system_prompt, user_prompt, output, *, task_id=None):
     with observation(
         record.get("agent_name") or "LLM", as_type="generation",
-        session_id=record.get("session_id"), run_id=run_id,
+        session_id=record.get("session_id"), task_id=task_id,
         input=[{"role": "system", "content": system_prompt},
                {"role": "user", "content": user_prompt}],
         model=record.get("model"),
@@ -170,7 +170,11 @@ def _changes(before, after):
     old, new = before["search_budget"], after["search_budget"]
     changes["search_budget"] = {"before": old, "after": new}
     for key in ("used", "remaining", "skipped"):
-        changes["search_budget"][f"{key}_delta"] = int(new.get(key, 0)) - int(old.get(key, 0))
+        previous, current = old.get(key, 0), new.get(key, 0)
+        # 不限次数时 remaining 为 None；其变化量也不应伪造为一个有限数。
+        changes["search_budget"][f"{key}_delta"] = (
+            None if previous is None or current is None else int(current) - int(previous)
+        )
     return changes
 
 
@@ -190,7 +194,7 @@ def trace_scout_process(function):
             return await function(self, state, *args, **kwargs)
         with observation(
             "DeepScout.process", as_type="agent", input=inputs,
-            session_id=state.get("session_id"), run_id=state.get("_run_id"),
+            session_id=state.get("session_id"), task_id=state.get("_task_id"),
             metadata={"phase": state.get("phase"), "iteration": state.get("iteration")},
         ) as span:
             result, completed = state, False
@@ -221,7 +225,7 @@ def trace_scout_tool(name):
                 return await function(self, args, runtime_context)
             with observation(
                 name, as_type="tool", input=args.model_dump(),
-                session_id=runtime_context.session_id, run_id=runtime_context.run_id,
+                session_id=runtime_context.session_id, task_id=runtime_context.task_id,
                 metadata=runtime_context.metadata,
             ) as span:
                 result = await function(self, args, runtime_context)

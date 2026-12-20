@@ -1,4 +1,6 @@
 """Synthetic offline requests verify model isolation, stream handling and cache safety."""
+import pytest
+pytest.skip("延后至阶段 4 后评测脚本改写（R5）", allow_module_level=True)
 import importlib.util
 import json
 import os

@@ -2,6 +2,7 @@
 # 未经授权，禁止转售或仿制。
 
 """会话管理路由"""
+import asyncio
 from typing import List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -13,7 +14,7 @@ from core.time_utils import utc_now
 from models.chat import ChatSession, ChatMessage
 from models.user import User
 from router.auth_router import get_current_user_required
-from service.session_memory_service import get_session_memory_service
+from service.session_retention_service import delete_session_with_purge
 from schemas.chat import (
     SessionCreate,
     SessionUpdate,
@@ -37,15 +38,15 @@ def session_to_response(session: ChatSession, message_count: int = 0) -> Session
     )
 
 
-def message_to_response(message: ChatMessage) -> MessageResponse:
+def message_to_response(message: ChatMessage, task=None) -> MessageResponse:
     """将消息模型转换为响应"""
     return MessageResponse(
         id=str(message.id),
         session_id=str(message.session_id),
-        turn_id=str(message.turn_id) if message.turn_id else None,
-        execution_mode=message.execution_mode or "chat",
-        run_id=message.run_id,
-        research_status=message.research_status,
+        turn_id=str(message.turn_id),
+        task_id=str(message.task_id) if message.task_id else None,
+        task_type=task.task_type if task else None,
+        task_status=task.status if task else None,
         role=message.role,
         content=message.content,
         thinking=message.thinking,
@@ -53,6 +54,13 @@ def message_to_response(message: ChatMessage) -> MessageResponse:
         image_results=message.image_results,
         created_at=message.created_at,
     )
+
+
+def messages_to_response(db, messages):
+    from models.task import Task
+    ids = {m.task_id for m in messages if m.task_id}
+    tasks = {t.id: t for t in db.query(Task).filter(Task.id.in_(ids)).all()} if ids else {}
+    return [message_to_response(m, tasks.get(m.task_id)) for m in messages]
 
 
 @router.get("", response_model=List[SessionResponse])
@@ -143,7 +151,7 @@ async def get_session(
         created_at=session.created_at,
         updated_at=session.updated_at,
         message_count=len(messages),
-        messages=[message_to_response(m) for m in messages],
+        messages=messages_to_response(db, messages),
     )
 
 
@@ -201,53 +209,13 @@ async def delete_session(
             detail="无效的会话ID格式"
         )
 
-    session = db.query(ChatSession).filter(
-        ChatSession.id == session_uuid,
-        ChatSession.user_id == current_user.id,
-        ChatSession.expires_at > utc_now(),
-    ).first()
-
-    if not session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="会话不存在"
-        )
-
-    from service.session_evidence_lifecycle import close_evidence_in_transaction
-    close_evidence_in_transaction(db, user_id=current_user.id, session_id=session.id)
-    db.delete(session)
-    db.commit()
-    get_session_memory_service().invalidate(
-        user_id=str(current_user.id),
-        session_id=session_id,
-    )
+    # 工作线程只接收标量；数据库会话由共用清理服务在线程内创建。
+    await asyncio.to_thread(delete_session_with_purge, session_uuid, str(current_user.id))
     return None
 
 
-@router.post("/{session_id}/close")
-async def close_session(session_id: str, current_user: User = Depends(get_current_user_required)):
-    """明确结束整个会话的证据生命周期；报告正文可保留，原句回读停止。"""
-    from service.session_evidence_lifecycle import close_session_evidence
-    import asyncio
-    try:
-        return await asyncio.to_thread(close_session_evidence, str(current_user.id), session_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/{session_id}/evidence/chunks/{chunk_id}")
-async def get_evidence_chunk(session_id: str, chunk_id: str, topic_id: str,
-                             layer: str = Query("context", pattern="^(context|citation)$"),
-                             radius: int = Query(1, ge=0, le=2),
-                             current_user: User = Depends(get_current_user_required)):
-    """按编号取回当前会话chunk及前后邻居；过期、其他用户和其他主题均不可读。"""
-    import asyncio
-    from service.session_evidence_store import SessionEvidenceStore
-    try:
-        return await asyncio.to_thread(SessionEvidenceStore().adjacent, str(current_user.id), session_id,
-                                       topic_id, chunk_id, layer=layer, radius=radius)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{session_id}/messages", response_model=List[MessageResponse])
@@ -284,4 +252,4 @@ async def get_messages(
         ChatMessage.session_id == session_uuid
     ).order_by(ChatMessage.created_at.asc()).offset(offset).limit(limit).all()
 
-    return [message_to_response(m) for m in messages]
+    return messages_to_response(db, messages)

@@ -7,11 +7,11 @@ import { AuthGuard } from '@/components/auth-guard'
 import { BaseLayout } from '@/layout/base'
 import NotFound from '@/pages/404'
 import LoginPage from '@/pages/auth/login'
+import ChangePasswordPage from '@/pages/account/change-password'
 import Chat from '@/pages/chat'
 import NewChat from '@/pages/chat/newchat'
 import Index from '@/pages/index'
 import KnowledgePage from '@/pages/knowledge'
-import MemoryPage from '@/pages/memory'
 import {
   Navigate,
   Outlet,
@@ -28,6 +28,10 @@ export type IRouteObject = {
 } & Omit<RouteObject, 'children'>
 
 export const routes: IRouteObject[] = [
+  {
+    path: '/account/password',
+    Component: ChangePasswordPage,
+  },
   {
     path: '/',
     Component: Index,
@@ -48,10 +52,6 @@ export const routes: IRouteObject[] = [
   {
     path: '/knowledge',
     Component: KnowledgePage,
-  },
-  {
-    path: '/memory',
-    Component: MemoryPage,
   },
   {
     path: '/404',

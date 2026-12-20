@@ -84,7 +84,7 @@ class ConfigurationTests(unittest.TestCase):
                 CitationVerificationOptions.model_validate(invalid)
 
     def test_api_accepts_per_stage_switch_and_rejects_string_booleans(self):
-        from router.research_router import ResearchRequest
+        from service.任务提交服务 import ResearchRequest
         request = {"query": "项目", "session_id": "00000000-0000-0000-0000-000000000001",
                    "turn_id": "00000000-0000-0000-0000-000000000002"}
         self.assertIsNone(ResearchRequest(**request).citation_verification)
@@ -195,7 +195,7 @@ class VerificationTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTest
             result = await verify_stage_citations(state, "report_claims")
         saved = json.loads(json.dumps(pack_state(state)))
         self.assertEqual(saved["research"]["citation_verification"], result)
-        event = build_complete_event(saved["research"], run_id="run", checkpoint_id="check")
+        event = build_complete_event(saved["research"], task_id="run", checkpoint_id="check", attempt=1)["payload"]
         self.assertEqual(event["citation_verification"], result)
         self.assertFalse(event["citation_verification_config"]["scout_facts"])
 
@@ -213,27 +213,15 @@ class VerificationTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTest
 
 class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCase):
     async def test_api_passes_explicit_options_to_service_but_preserves_omitted_defaults(self):
-        from router.research_router import ResearchRequest, stream_research
-        async def empty_stream():
-            if False:
-                yield ""
-        base = {"query": "项目", "session_id": "00000000-0000-0000-0000-000000000001",
-                "turn_id": "00000000-0000-0000-0000-000000000002"}
-        for supplied in (None, {"scout_facts": False, "report_claims": True}):
-            request = ResearchRequest(**base, citation_verification=supplied)
-            service = SimpleNamespace(resolve_allowed_domains=Mock(return_value=[]), research=Mock(return_value=empty_stream()))
-            conversations = SimpleNamespace(require_session=Mock(return_value=object()),
-                save_user_message=Mock(return_value=SimpleNamespace(content="项目")), get_turn_message=Mock(return_value=None))
-            with patch("router.research_router.get_research_service", return_value=service), \
-                 patch("router.research_router.get_conversation_service", return_value=conversations), \
-                 patch("router.research_router.get_research_context_service", return_value=SimpleNamespace(build=Mock(return_value={}))), \
-                 patch("router.research_router.acquire_research_run_lease", return_value=object()):
-                await stream_research(request, object(), SimpleNamespace(id="user"), object())
-            kwargs = service.research.call_args.kwargs
-            if supplied is None:
-                self.assertNotIn("citation_verification", kwargs)
-            else:
-                self.assertEqual(kwargs["citation_verification"], {**supplied, "report_failure_action": "audit"})
+        from service.任务提交服务 import submit_task
+        from uuid import uuid4
+        for supplied in (None, {'scout_facts':False,'report_claims':True}):
+            data={'query':'问题'}
+            if supplied is not None: data['citation_verification']=supplied
+            with patch('service.任务提交服务._existing',return_value=None),patch('service.任务提交服务._prepare',return_value=None),patch('service.research_context_service.get_research_context_service',return_value=SimpleNamespace(build=lambda **k:{})),patch('service.任务提交服务._save_submission',side_effect=lambda u,r,t,p:p):
+                payload=await submit_task(uuid4(),uuid4(),uuid4(),'research',data)
+            if supplied is None: self.assertNotIn('citation_verification',payload)
+            else: self.assertEqual(payload['citation_verification']['report_claims'],True)
 
     async def test_supplementary_scout_does_not_run_removed_fact_stage_and_invalidates_report_audit(self):
         state = make_state(scout_facts=True)
@@ -243,9 +231,7 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         scout = DeepScout.__new__(DeepScout)
         scout.name, scout.logger = "DeepScout", logging.getLogger("test.citation.scout")
         scout._bind_source_scope = lambda value: []
-        scout.add_message = Mock()
         scout._execute_search = AsyncMock(return_value=[])
-        scout._emit_search_results_event = Mock()
         with patch("service.nli_verifier.verify_claims", side_effect=supported_engine) as engine:
             await scout.process(state)
         self.assertEqual(engine.await_count, 0)
@@ -270,9 +256,7 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
             scout = DeepScout.__new__(DeepScout)
             scout.name, scout.logger = "DeepScout", logging.getLogger("test.citation.scout")
             scout._bind_source_scope = lambda value: []
-            scout.add_message = Mock()
             scout._research_section = AsyncMock()
-            scout._emit_search_results_event = Mock()
             with patch("service.nli_verifier.verify_claims", side_effect=supported_engine) as engine:
                 await scout.process(state)
             self.assertEqual(engine.await_count, 0)
@@ -293,8 +277,8 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         result = state["citation_verification"]
         self.assertEqual(result["status"], "passed")
         self.assertNotEqual(result["input_sha256"], "old")
-        event = next(e for e in emitted if e["type"] == "report_draft")
-        self.assertEqual(event["content"]["citation_verification"], result)
+        event = next(e for e in emitted if e["type"] == "item_completed" and e.get("item_type") == "report")
+        self.assertEqual(event["payload"]["citation_verification"], result)
 
     async def test_critic_keeps_actual_independent_verification(self):
         state = make_state()
@@ -303,7 +287,6 @@ class LifecycleTests(IndependentExtractionMixin, unittest.IsolatedAsyncioTestCas
         state["citation_verification"] = copy.deepcopy(audit)
         critic = CriticMaster.__new__(CriticMaster)
         critic.name, critic.logger = "CriticMaster", logging.getLogger("test.citation.critic")
-        critic.add_message = Mock()
         critic._review_content = AsyncMock(return_value={"issues": [], "overall_assessment": {"quality_score": 8, "verdict": "pass"}})
         with patch("service.deep_research_v2.agents.critic.deterministic_critic_issues", return_value=[]):
             await critic.process(state)

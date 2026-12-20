@@ -11,6 +11,7 @@ from pathlib import Path
 
 from service.agent_history import canonical_json
 from service.claimify import parse_prose, sentence_spans
+from service.context_policy import REMOTE_NLI_MODELS
 from service.summary_input_context import CONTEXT_SCOPE
 
 VERSION = 'summary-message-ids-v1'
@@ -205,7 +206,7 @@ def verify_message_claims_sync(claims, context, settings, *, max_windows=4096):
         raise NLIBusyError('本地NLI正在处理其他请求')
     started = time.monotonic()
     try:
-        if settings.model_id != "qwen3-max":
+        if settings.model_id not in REMOTE_NLI_MODELS:
             get_nli(settings)  # 旧冻结配置明确拒绝，不加载旧模型。
         model=get_nli(settings) if any(c['source_ids'] for c in claims) else None
         plan=[]

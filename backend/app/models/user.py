@@ -3,12 +3,12 @@
 
 """用户模型"""
 import uuid
-from datetime import datetime
-from sqlalchemy import Column, String, Boolean, DateTime
+from sqlalchemy import true, false, Column, String, Boolean, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from core.database import Base
+from core.time_utils import UTCDateTime, utc_now, db_now
 
 
 class User(Base):
@@ -19,13 +19,14 @@ class User(Base):
     username = Column(String(50), unique=True, nullable=False, index=True)
     email = Column(String(100), unique=True, nullable=False, index=True)
     hashed_password = Column(String(255), nullable=False)
-    is_active = Column(Boolean, default=True)
-    is_superuser = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # 数据库保存当前凭证版本；改密码后，鉴权拒绝携带旧版本的 Cookie。
+    token_version = Column(Integer, nullable=False, server_default="0")
+    is_active = Column(Boolean, server_default=true())
+    is_superuser = Column(Boolean, server_default=false())
+    created_at = Column(UTCDateTime(), server_default=db_now())
+    updated_at = Column(UTCDateTime(), server_default=db_now(), onupdate=utc_now)
 
     # 关系
     sessions = relationship("ChatSession", back_populates="user", cascade="all, delete-orphan")
     knowledge_bases = relationship("KnowledgeBase", back_populates="user", cascade="all, delete-orphan")
     documents = relationship("Document", back_populates="user", cascade="all, delete-orphan")
-    memories = relationship("LongTermMemory", back_populates="user", cascade="all, delete-orphan")

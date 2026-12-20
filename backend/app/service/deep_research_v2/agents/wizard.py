@@ -16,6 +16,7 @@ import json
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 
+from ..研究流式输出 import DisplayItem
 from .base import BaseAgent
 from ..state import ResearchState, ResearchPhase
 from service.code_sandbox import (
@@ -402,10 +403,10 @@ df = df.dropna()
                 "reason": "sandbox_disabled",
                 "message": "代码沙箱未启用，已跳过图表生成；文字分析与确定性计算继续。",
             }
-            self.add_message(state, "phase_skipped", {
-                "phase": "charting",
+            DisplayItem.root(state, "notice", "charting").emit(state, "item_completed", **{
+                "phase": "charting", "title": "图表生成",
                 "reason": "sandbox_disabled",
-                "content": "代码沙箱未启用，已跳过图表生成",
+                "message": "代码沙箱未启用，已跳过图表生成",
             })
             self.logger.info("[CodeWizard] 代码沙箱未启用，跳过全部代码生成与执行")
             return state
@@ -419,10 +420,6 @@ df = df.dropna()
                 self.logger.warning(f"[CodeWizard] ⚠️ 数据点不足 ({len(state['data_points'])} < 3)，跳过分析")
                 return state
 
-        self.add_message(state, "thought", {
-            "agent": self.name,
-            "content": f"开始数据分析，共有 {len(state['data_points'])} 个数据点..."
-        })
 
         # 执行数据分析
         self.logger.info(f"[CodeWizard] 开始执行 _analyze_data...")
@@ -515,13 +512,6 @@ df = df.dropna()
             # 使用清理后的代码
             code = cleaned_code
 
-            # 发送代码事件
-            self.add_message(state, "code", {
-                "agent": self.name,
-                "language": "python",
-                "code": code,
-                "purpose": result.get("analysis_plan", "数据分析")
-            })
 
             self.logger.info(f"[CodeWizard] 开始执行代码...")
 
@@ -545,16 +535,8 @@ df = df.dropna()
                 "timestamp": datetime.now().isoformat()
             })
 
-            # 发送执行结果
-            self.add_message(state, "code_result", {
-                "agent": self.name,
-                "success": execution_result.get("success", False),
-                "output": execution_result.get("output", "")[:500],
-                "has_chart": len(execution_result.get("charts", [])) > 0,
-                "retries": execution_result.get("retries", 0)
-            })
 
-            # 如果生成了图表，发送 chart SSE 事件
+            # 保存执行产生的图表产物。
             charts_generated = execution_result.get("charts", [])
             if charts_generated:
                 for i, chart_b64 in enumerate(charts_generated):
@@ -567,14 +549,6 @@ df = df.dropna()
                     }
                     state["charts"].append(chart_entry)
 
-                    # 发送单个图表事件到前端
-                    self.add_message(state, "chart", {
-                        "agent": self.name,
-                        "title": chart_entry["title"],
-                        "chart_type": "generated",
-                        "image_base64": chart_b64
-                    })
-                    self.logger.info(f"[CodeWizard] Sent chart event: {chart_entry['title']}")
 
     async def _execute_with_self_correction(
         self,
@@ -622,11 +596,6 @@ df = df.dropna()
                     "final_code": current_code
                 }
 
-            # 发送修复尝试消息
-            self.add_message(state, "thought", {
-                "agent": self.name,
-                "content": f"代码执行失败（第{retries + 1}次），正在自动修复: {error[:100]}..."
-            })
 
             self.logger.info(f"Attempting code self-correction (retry {retries + 1}/{max_retries})")
 
@@ -643,13 +612,6 @@ df = df.dropna()
                 current_code = fixed_code
                 self.logger.info(f"Code fixed: {fixed_result.get('fix_description', 'N/A')}")
 
-                # 发送修复后的代码
-                self.add_message(state, "code_fix", {
-                    "agent": self.name,
-                    "error_analysis": fixed_result.get("error_analysis", ""),
-                    "fix_description": fixed_result.get("fix_description", ""),
-                    "retry": retries + 1
-                })
             else:
                 self.logger.warning("Failed to get fixed code from LLM")
                 break
@@ -722,12 +684,6 @@ df = df.dropna()
                 self._save_debug_log(f"chart_{section['id']}_raw", repr(chart_code))
                 self.logger.info(f"[CodeWizard] ✅ 生成图表代码成功，长度: {len(chart_code)}")
 
-                self.add_message(state, "code", {
-                    "agent": self.name,
-                    "language": "python",
-                    "code": chart_code,
-                    "purpose": f"生成图表: {section['title']}"
-                })
 
                 # 执行并获取图表
                 self.logger.info(f"[CodeWizard] 执行图表代码...")
@@ -748,13 +704,6 @@ df = df.dropna()
                     state["charts"].append(chart_entry)
                     self.logger.info(f"[CodeWizard] 图表已添加到 state['charts']，当前总数: {len(state['charts'])}")
 
-                    self.add_message(state, "chart", {
-                        "agent": self.name,
-                        "title": section["title"],
-                        "chart_type": "generated",
-                        "image_base64": result["charts"][0] if result["charts"] else None
-                    })
-                    self.logger.info(f"[CodeWizard] ✅ 已发送 chart SSE 事件: {section['title']}")
                 else:
                     self.logger.warning(f"[CodeWizard] ⚠️ 图表执行失败或没有生成图表: success={result.get('success')}, error={result.get('error', 'N/A')[:100]}")
             else:

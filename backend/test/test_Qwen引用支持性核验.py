@@ -1,4 +1,4 @@
-"""Qwen核验的请求、预算、协议及生产入口回归；API返回使用桩。"""
+"""API核验的请求、预算、协议及生产入口回归；API返回使用桩。"""
 import asyncio
 import hashlib
 import json
@@ -7,11 +7,11 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from service.context_policy import ContextPolicy, NLISettings, runtime_nli_settings
-from service.nli_verifier import (QwenNLI, NLIResponseError, RetiredNLIBackendError,
+from service.nli_verifier import (RemoteNLI, NLIResponseError, RetiredNLIBackendError,
                                   get_nli, verify_claims, verify_claims_sync, execution_error, reference_windows)
 from service.summary_message_verification import verify_message_claims_sync
 from service.deep_research_v2.citation_verification import verify_citations
@@ -24,7 +24,7 @@ class Counter:
 
 def response(items, finish="stop"):
     return SimpleNamespace(choices=[SimpleNamespace(finish_reason=finish, message=SimpleNamespace(
-        content=json.dumps({"items": items}, ensure_ascii=False)))], model="qwen3-max", id="test-call",
+        content=json.dumps({"items": items}, ensure_ascii=False)))], model="deepseek-v4-pro", id="test-call",
         usage=SimpleNamespace(model_dump=lambda: {"prompt_tokens": 100, "completion_tokens": 30, "total_tokens": 130}))
 
 
@@ -34,12 +34,12 @@ def judgment(i, label="entailment"):
     return {"id": i, "scores": scores, "reason": "证据对应完整陈述。"}
 
 
-class QwenNLITests(unittest.TestCase):
+class RemoteNLITests(unittest.TestCase):
     def setUp(self):
         self.counter_patch = patch("service.qwen_token_counter.get_qwen_token_counter", return_value=Counter())
         self.counter_patch.start()
         self.addCleanup(self.counter_patch.stop)
-        self.env_patch = patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-only", "LLM_BASE_URL": "https://example.test/v1"})
+        self.env_patch = patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-aliyun-only", "LLM_BASE_URL": "https://aliyun.example.test/v1", "DEEPSEEK_API_KEY": "test-deepseek-only", "DEEPSEEK_BASE_URL": "https://api.deepseek.com"})
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
         self.client = Mock()
@@ -52,13 +52,15 @@ class QwenNLITests(unittest.TestCase):
         self.factory = self.factory_patch.start()
         self.addCleanup(self.factory_patch.stop)
 
-    def test_request_uses_qwen_json_and_disables_thinking_without_local_weights(self):
+    def test_request_uses_deepseek_json_and_disables_thinking_without_local_weights(self):
         with patch("service.nli_verifier.get_local_nli") as local:
             report = verify_claims_sync([{"claim": "完整陈述。", "references": [{"source_id": "s", "quote": "证据" * 1200}]}], NLISettings())
         local.assert_not_called()
+        self.assertEqual(self.factory.call_args.kwargs["api_key"], "test-deepseek-only")
+        self.assertEqual(self.factory.call_args.kwargs["base_url"], "https://api.deepseek.com")
         request = self.create.call_args.kwargs
-        self.assertEqual(request["model"], "qwen3-max")
-        self.assertEqual(request["extra_body"], {"enable_thinking": False})
+        self.assertEqual(request["model"], "deepseek-v4-pro")
+        self.assertEqual(request["extra_body"], {"thinking": {"type": "disabled"}})
         self.assertEqual(request["response_format"], {"type": "json_object"})
         self.assertEqual(request["max_tokens"], 4096)
         self.assertEqual(len(request["messages"]), 2)
@@ -71,7 +73,7 @@ class QwenNLITests(unittest.TestCase):
         self.assertEqual(report["confidence_calibration"], "not_calibrated")
 
     def test_batch_limit_applies_to_whole_request_including_prompt(self):
-        model = QwenNLI()
+        model = RemoteNLI()
         pairs = [("资料" * 100, "论断") for _ in range(3)]
         one = model.count_pairs(pairs[:1])
         two = model.count_pairs(pairs[:2])
@@ -83,7 +85,7 @@ class QwenNLITests(unittest.TestCase):
             self.assertLessEqual(Counter().count_messages(call.kwargs["messages"]), settings.max_length)
 
     def test_oversize_pair_rejected_without_api_or_truncation(self):
-        model = QwenNLI()
+        model = RemoteNLI()
         result = model.predict([("长文" * 500, "论断")], NLISettings(max_length=800))
         self.assertEqual(result[0]["status"], "input_too_long")
         self.create.assert_not_called()
@@ -97,34 +99,34 @@ class QwenNLITests(unittest.TestCase):
         self.assertEqual(report["window_count"], 1)
 
     def test_response_ids_are_reordered_and_checked(self):
-        rows = QwenNLI.parse_response(json.dumps({"items": [judgment(1, "neutral"), judgment(0)]}), 2)
+        rows = RemoteNLI.parse_response(json.dumps({"items": [judgment(1, "neutral"), judgment(0)]}), 2)
         self.assertEqual(rows[0]["scores"]["entailment"], .98)
         self.assertEqual(rows[1]["scores"]["neutral"], .98)
         for items in ([judgment(0), judgment(0)], [judgment(0)], [judgment(0), judgment(2)]):
             with self.subTest(items=items), self.assertRaises(NLIResponseError):
-                QwenNLI.parse_response(json.dumps({"items": items}), 2)
+                RemoteNLI.parse_response(json.dumps({"items": items}), 2)
 
     def test_malformed_scores_and_missing_reason_are_rejected(self):
         for scores in ({"entailment": True, "neutral": 0, "contradiction": 0},
                        {"entailment": .4, "neutral": .4, "contradiction": .4},
                        {"entailment": float("nan"), "neutral": 0, "contradiction": 0}):
             with self.subTest(scores=scores), self.assertRaises(NLIResponseError):
-                QwenNLI.parse_response(json.dumps({"items": [{**judgment(0), "scores": scores}]}), 1)
+                RemoteNLI.parse_response(json.dumps({"items": [{**judgment(0), "scores": scores}]}), 1)
         with self.assertRaises(NLIResponseError):
-            QwenNLI.parse_response('{"items":[{"id":0,"scores":{}}]}', 1)
+            RemoteNLI.parse_response('{"items":[{"id":0,"scores":{}}]}', 1)
 
     def test_incomplete_output_fails_instead_of_accepting_valid_json(self):
         self.create.side_effect = None
         self.create.return_value = response([judgment(0)], finish="length")
         with self.assertRaises(NLIResponseError):
-            QwenNLI().predict([("证据", "论断")], NLISettings())
+            RemoteNLI().predict([("证据", "论断")], NLISettings())
 
     def test_missing_evidence_skips_api_and_is_not_supported(self):
         report = verify_claims_sync([{"claim": "事实。", "references": []}], NLISettings())
         self.assertEqual(report["claims"][0]["status"], "missing_evidence")
         self.create.assert_not_called()
 
-    def test_summary_message_entry_uses_qwen_and_preserves_offsets(self):
+    def test_summary_message_entry_uses_deepseek_and_preserves_offsets(self):
         text = "完整原文。" * 150
         context = {"sources": {"m": [{"start": 2, "text": text}]},
                    "rows": {"m": {"kind": "llm_output", "payload": {"content": "前文" + text + "后文"}}}}
@@ -132,8 +134,27 @@ class QwenNLITests(unittest.TestCase):
         ref = report["claims_with_program_quotes"][0]["references"][0]
         self.assertEqual(ref["start"], 2)
         self.assertEqual(ref["quote"], text)
-        self.assertEqual(report["model_id"], "qwen3-max")
+        self.assertEqual(report["model_id"], "deepseek-v4-pro")
         self.assertEqual(report["window_count"], 1)
+
+    def test_report_extraction_and_sentence_selection_use_same_deepseek_configuration(self):
+        from service.deep_research_v2.report_claim_extraction import call_report_model
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.chat.completions.create.return_value = response([])
+        async def run():
+            with patch("service.llm_client.create_async_openai_client", return_value=client):
+                for component in ("report_claim_extraction", "report_evidence_selection"):
+                    _, metadata = await call_report_model([
+                        {"role": "user", "content": "测试内容"}
+                    ], NLISettings(), component=component)
+                    self.assertEqual(metadata["model"], "deepseek-v4-pro")
+                    self.assertEqual(metadata["token_estimator"], "qwen_tokenizer")
+        asyncio.run(run())
+        self.assertEqual(client.chat.completions.create.await_count, 2)
+        for call in client.chat.completions.create.call_args_list:
+            self.assertEqual(call.kwargs["model"], "deepseek-v4-pro")
+            self.assertEqual(call.kwargs["extra_body"], {"thinking": {"type": "disabled"}})
 
     def test_retired_model_is_never_loaded(self):
         settings = NLISettings(model_id="MoritzLaurer/mDeBERTa-v3-base-mnli-xnli", max_length=512)
@@ -156,7 +177,7 @@ class QwenNLITests(unittest.TestCase):
     def test_current_runtime_budgets_are_frozen(self):
         with patch.dict(os.environ, {"AGENT_NLI_MAX_INPUT_TOKENS": "80000", "AGENT_NLI_MAX_OUTPUT_TOKENS": "6000"}):
             settings = runtime_nli_settings()
-        self.assertEqual(settings.model_id, "qwen3-max")
+        self.assertEqual(settings.model_id, "deepseek-v4-pro")
         self.assertEqual(settings.max_length, 80000)
         self.assertEqual(settings.output_tokens, 6000)
         policy = ContextPolicy(group="Qwen配置核查", nli=settings)
@@ -164,7 +185,7 @@ class QwenNLITests(unittest.TestCase):
 
     def test_context_reserves_output_and_safety(self):
         settings = NLISettings(max_length=258048, output_tokens=60000)
-        self.assertEqual(QwenNLI.input_limit(settings), 262144 - 60000 - 1024)
+        self.assertEqual(RemoteNLI.input_limit(settings), 262144 - 60000 - 1024)
 
     def test_api_timeout_is_not_a_successful_verification(self):
         self.create.side_effect = TimeoutError("模拟超时")
